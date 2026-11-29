@@ -124,6 +124,21 @@ function cartController(images) {
         async update(values) { Object.assign(this, values); },
     };
     const models = {
+        StockConfirmationSetting: {
+            async findByPk(id) {
+                assert.equal(id, 1);
+
+                return {
+                    enabled: true,
+                    threshold: 50000,
+                    primary_phone: '0771234567',
+                    primary_whatsapp: true,
+                    secondary_phone: null,
+                    secondary_whatsapp: false
+                };
+            }
+        },
+
         Cart: {
             sequelize: { async transaction(callback) { return callback(tx); } },
             async findOne(options) { return options.transaction ? { id: 2 } : cart; },
@@ -146,6 +161,9 @@ function cartController(images) {
     };
     return proxyquire('../controllers/customerCartController', {
         '../models': models,
+        '../services/stockConfirmationService': proxyquire('../services/stockConfirmationService', {
+            '../models': models,
+        }),
         '../services/discountCampaignService': {
             getActiveCampaigns: async () => [],
             campaignTargetsItem: () => false,
@@ -171,6 +189,21 @@ function guestCheckoutController(images) {
         images: images.map(modelImage),
     };
     const models = {
+        StockConfirmationSetting: {
+            async findByPk(id) {
+                assert.equal(id, 1);
+
+                return {
+                    enabled: true,
+                    threshold: 50000,
+                    primary_phone: '0771234567',
+                    primary_whatsapp: true,
+                    secondary_phone: null,
+                    secondary_whatsapp: false
+                };
+            }
+        },
+
         sequelize: { async transaction(callback) { return callback(tx); } },
         GuestCheckoutSession: {
             async findOne() { return session; },
@@ -196,6 +229,9 @@ function guestCheckoutController(images) {
     };
     const controller = proxyquire('../controllers/guestCheckoutController', {
         '../models': models,
+        '../services/stockConfirmationService': proxyquire('../services/stockConfirmationService', {
+            '../models': models,
+        }),
         '../services/discountCampaignService': {
             getActiveCampaigns: async () => [],
             campaignTargetsItem: () => false,

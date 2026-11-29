@@ -33,7 +33,6 @@ async function loadCategoryRows() {
 
     categoryRows.value = roots
       .filter(category => category.parent_id == null)
-      .slice(0, 8)
   } catch (err) {
     console.error('Unable to load homepage category names:', err)
     categoryRowsError.value = true
@@ -84,7 +83,7 @@ function isAdjacentToCategoryRows(index) {
 function updateRowPosition(section, value) {
   const row = Number(value)
 
-  section.settings = value !== '' && Number.isInteger(row) && row >= 1 && row <= 8
+  section.settings = value !== '' && Number.isInteger(row) && row >= 1 && row <= categoryRows.value.length
     ? { after_category_row: row }
     : {}
 
@@ -353,12 +352,12 @@ onMounted(() => {
               <select
                 class="category-row-select"
                 :value="section.settings.after_category_row ?? ''"
-                :disabled="!canUpdate || saving"
+                :disabled="!canUpdate || saving || categoryRowsError || !categoryRows.length"
                 @change="updateRowPosition(section, $event.target.value)"
               >
                 <option value="">Normal position</option>
                 <option
-                  v-for="row in (categoryRowsError ? 8 : categoryRows.length)"
+                  v-for="row in categoryRows.length"
                   :key="row"
                   :value="row"
                 >

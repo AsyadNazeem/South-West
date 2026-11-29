@@ -14,6 +14,21 @@ test('two SKUs keep independent cart lines, quantities, stock and signed-in quot
     const stock = [{ variant_id: 182, quantity_on_hand: 5, quantity_reserved: 0 },
         { variant_id: 206, quantity_on_hand: 2, quantity_reserved: 0 }];
     const models = {
+        StockConfirmationSetting: {
+            async findByPk(id) {
+                assert.equal(id, 1);
+
+                return {
+                    enabled: true,
+                    threshold: 50000,
+                    primary_phone: '0771234567',
+                    primary_whatsapp: true,
+                    secondary_phone: null,
+                    secondary_whatsapp: false
+                };
+            }
+        },
+
         sequelize: { transaction },
         Item: { findByPk: () => item },
         ItemVariant: { findOne: ({ where }) => where.item_id === item.id && { id: where.id, is_active: true } },
@@ -41,6 +56,9 @@ test('two SKUs keep independent cart lines, quantities, stock and signed-in quot
     }
     const deps = {
         '../models': models,
+        '../services/stockConfirmationService': proxyquire('../services/stockConfirmationService', {
+            '../models': models,
+        }),
         '../services/auditLogService': { recordAuditLog() {} },
         '../services/discountCampaignService': { getActiveCampaigns: () => [] },
         '../services/prepaidDeliveryPricingService': { calculateDeliveryCharge: () => ({ deliveryCharge: 0 }) }
@@ -94,6 +112,21 @@ test('guest cart, method-specific quotes and simulated order agree for two SKUs 
     const prices = { cash: 3900, card: 4120, koko: 4650, mintpay: 4780 };
     let missing = false;
     const models = {
+        StockConfirmationSetting: {
+            async findByPk(id) {
+                assert.equal(id, 1);
+
+                return {
+                    enabled: true,
+                    threshold: 4000,
+                    primary_phone: '0771234567',
+                    primary_whatsapp: true,
+                    secondary_phone: null,
+                    secondary_whatsapp: false
+                };
+            }
+        },
+
         sequelize: { transaction: callback => callback ? callback(tx) : tx },
         GuestCheckoutSession: { findOne: () => ({
             ...session, cart_items: structuredClone(session.cart_items), update: patch => Object.assign(session, patch)
@@ -117,6 +150,9 @@ test('guest cart, method-specific quotes and simulated order agree for two SKUs 
     };
     const guest = proxyquire('../controllers/guestCheckoutController', {
         '../models': models,
+        '../services/stockConfirmationService': proxyquire('../services/stockConfirmationService', {
+            '../models': models,
+        }),
         '../services/auditLogService': { recordAuditLog() {} },
         './adminNotificationController': { notifyAdmins() {} },
         '../services/emailService': { sendOrderConfirmationEmail() {}, sendAdminNewOrderEmail() {} },
@@ -181,7 +217,14 @@ test('guest cart, method-specific quotes and simulated order agree for two SKUs 
     const cashFallback = await call(guest.quoteGuestCheckout, { ...address, payment_method: 'cod' });
     assert.deepEqual(cashFallback.items.map(row => row.unit_price), [4000, 4300]);
     missing = false;
-    const result = await call(guest.checkoutGuest, { ...address, payment_method: 'card' }, 201);
+    const policy = lastQuote.stock_confirmation;
+    assert.equal(policy.required, true);
+    assert.match(policy.confirmation_key, /^[a-f0-9]{64}$/);
+    const result = await call(guest.checkoutGuest, {
+        ...address,
+        payment_method: 'card',
+        stock_confirmation: { acknowledged: true, confirmation_key: policy.confirmation_key }
+    }, 201);
     assert.deepEqual(orderLines.map(row => [row.variant_id, row.unit_price, row.quantity]), [[182, 4120, 1], [206, 4420, 2]]);
     assert.equal(result.order.total_amount, lastQuote.total_amount);
     assert.equal(result.payment.amount, lastQuote.total_amount);

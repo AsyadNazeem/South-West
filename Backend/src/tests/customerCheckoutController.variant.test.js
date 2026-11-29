@@ -67,6 +67,21 @@ function createHarness(options = {}) {
     };
 
     const models = {
+        StockConfirmationSetting: {
+            async findByPk(id) {
+                assert.equal(id, 1);
+
+                return {
+                    enabled: true,
+                    threshold: 50000,
+                    primary_phone: '0771234567',
+                    primary_whatsapp: true,
+                    secondary_phone: null,
+                    secondary_whatsapp: false
+                };
+            }
+        },
+
         sequelize: {
             async transaction() {
                 calls.transactionsStarted += 1;
@@ -133,6 +148,7 @@ function createHarness(options = {}) {
 
                 const variant = {
                     id: 9,
+                    variant_name: 'Cable 2m',
                     item_id: options.variantBelongsToWrongItem ? 99 : 4,
                     is_active: true
                 };
@@ -319,6 +335,9 @@ function createHarness(options = {}) {
         '../controllers/customerCheckoutController',
         {
             '../models': models,
+            '../services/stockConfirmationService': proxyquire('../services/stockConfirmationService', {
+                '../models': models,
+            }),
 
             '../controllers/adminNotificationController': {
                 async notifyAdmins() {}
@@ -429,6 +448,7 @@ function createHarness(options = {}) {
     };
 
     return {
+        quote: controller.quote,
         checkout,
         req,
         res,
@@ -654,3 +674,17 @@ test(
         assert.equal(h.transaction.finished, 'rollback');
     }
 );
+
+test('registered checkout accepts the confirmation key from its qualifying quote', async () => {
+    const h = createHarness({ variantPrice: { id: 91, price: '60000.00' } });
+    await h.quote(h.req, h.res);
+    assert.equal(h.res.statusCode, 200, JSON.stringify(h.res.body));
+    const policy = h.res.body.quote.stock_confirmation;
+    assert.equal(policy.required, true);
+    assert.match(policy.confirmation_key, /^[a-f0-9]{64}$/);
+
+    h.req.body.stock_confirmation = { acknowledged: true, confirmation_key: policy.confirmation_key };
+    await h.checkout(h.req, h.res);
+    assert.equal(h.res.statusCode, 201, JSON.stringify(h.res.body));
+    assert.equal(h.calls.orderItems[0].unit_price, 60000);
+});

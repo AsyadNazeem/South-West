@@ -157,11 +157,10 @@ const updateSections = async (req, res) => {
 
             if (section_key !== 'category_product_rows' &&
                 settings.after_category_row !== undefined &&
-                (!Number.isInteger(settings.after_category_row) ||
-                 settings.after_category_row < 1 ||
-                 settings.after_category_row > 8)) {
+                (!Number.isSafeInteger(settings.after_category_row) ||
+                 settings.after_category_row < 1)) {
                 return res.status(400).json({
-                    message: 'Category row position must be between 1 and 8',
+                    message: 'Category row position must be a positive integer',
                 });
             }
         }

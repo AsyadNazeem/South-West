@@ -32,6 +32,7 @@ const staticPaths = [
 const urls = new Set(staticPaths)
 const seenCursors = new Set()
 const products = []
+const strictRefresh = process.env.SW_SEO_STRICT_REFRESH === '1'
 
 async function fetchProducts() {
   let seed = ''
@@ -128,6 +129,8 @@ async function fetchVariants(product) {
 
     return payload.data.filter(variant => variant?.is_active !== false)
   } catch (error) {
+    if (strictRefresh) throw error
+
     console.warn(
       `Could not retrieve variants for product ${product.id}: ${error.message}`
     )

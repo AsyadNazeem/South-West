@@ -49,8 +49,8 @@ test('swatches resolve actual SKUs including combined, absent and unavailable co
   ])
   assert.equal(choices.length, 1)
   assert.deepEqual(choiceColors(choices[0]).map(c => [c.name, c.id, c.available]),
-    [['Red + White', '1', true], ['', '2', true], ['Black', '3', false]])
-  assert.equal(chooseOption(choices[0], 'Red + White').id, '1')
+    [['Red/White', '1', true], ['', '2', true], ['Black', '3', false]])
+  assert.equal(chooseOption(choices[0], 'Red/White').id, '1')
 })
 
 test('keeps colour-only variants as swatches and omits nonexistent colour combinations', () => {

@@ -90,7 +90,7 @@ const insertedHomepageSections = computed(() => {
 
     const row = section.settings?.after_category_row
 
-    return Number.isInteger(row) && row >= 1 && row <= 8
+    return Number.isSafeInteger(row) && row >= 1
   })
 })
 

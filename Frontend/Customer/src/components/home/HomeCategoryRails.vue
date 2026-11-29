@@ -7,12 +7,10 @@ const props = defineProps({
   categories: { type: Array, default: () => [] },
   // Flat list of every category (roots + children)
   allCategories: { type: Array, default: () => [] },
-  // Safety cap so the homepage doesn't render dozens of rails
-  max: { type: Number, default: 8 },
   insertedSections: { type: Array, default: () => [] },
 })
 
-const visibleCategories = computed(() => props.categories.slice(0, props.max))
+const visibleCategories = computed(() => props.categories)
 const sectionsAfterRow = row =>
   props.insertedSections.filter(section => {
     const configuredRow = section.settings?.after_category_row
