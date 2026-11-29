@@ -53,12 +53,12 @@ test('invalid references, stale options, foreign variants, duplicates, formulas 
     assert.deepEqual(report.getWorksheet('Import Error Report').getRow(2).values.slice(1,4), ['Specifications',2,'Product Name']);
 });
 
-test('specification rows retain their own 500-row capacity alongside the original product and variant capacity', async () => {
+test('specification rows retain their own 2000-row capacity alongside the original product and variant capacity', async () => {
     const { book, sheet, service } = fixture([]);
-    for (let i = 0; i < 500; i++) sheet.addRow(['Cable', 'Long', 'text', 'x']);
-    assert.equal((await service.parseAndValidate(await book.xlsx.writeBuffer())).counts.specifications, 500);
+    for (let i = 0; i < 2000; i++) sheet.addRow(['Cable', 'Long', 'text', 'x']);
+    assert.equal((await service.parseAndValidate(await book.xlsx.writeBuffer())).counts.specifications, 2000);
     sheet.addRow(['Cable','','text','one more']);
-    await assert.rejects(service.parseAndValidate(await book.xlsx.writeBuffer()), /500 populated Specifications/);
+    await assert.rejects(service.parseAndValidate(await book.xlsx.writeBuffer()), /2000 populated Specifications/);
 });
 
 test('generated dependent validation and compact indexes survive an XLSX round trip', async () => {
@@ -73,9 +73,9 @@ test('generated dependent validation and compact indexes survive an XLSX round t
     assert.equal(v.getCell('S2').value,'USB');
     assert.deepEqual(book.definedNames.getRanges('SW_T_1').ranges, ["'_Validation'!$P$2:$P$7"]);
     let count = 0; v.eachRow(r => r.eachCell(c => { if (c.formula) count++; }));
-    assert.equal(count,2000);
+    assert.equal(count,5500);
     for (const r of [2,501]) {
-        assert.match(v.getCell('H'+r).formula, /MATCH\(.+ProductNames/);
+        assert.match(v.getCell('H'+r).formula, /SUMPRODUCT.+ProductNames/);
         assert.match(v.getCell('I'+r).formula, /SMALL\(SW_VariantKeys/);
         assert.match(v.getCell('J'+r).formula, /COUNTIFS/);
         assert.match(v.getCell('K'+r).formula, /SW_TypeLabels/);
@@ -103,4 +103,78 @@ test('a complete 500-business-row workbook accepts 500 distinct specification as
     assert.equal(summary.counts.valid, 1);
     assert.equal(summary.counts.variants, 499);
     assert.equal(summary.counts.specifications, 500);
+});
+
+test('all input rows, reference names and internal protections survive serialization', async () => {
+    const { capacity } = require('../services/standardWorkbookLayout');
+    const bytes = await harness().service.template({ categories:[], brands:[], units:[], warranties:[], locations:[], itemTypes:[] });
+    const zip = await require('jszip').loadAsync(bytes);
+    const xml = await zip.file('xl/workbook.xml').async('string');
+    assert.match(xml, /workbookProtection lockStructure="1"/);
+    assert.match(xml, /calcMode="auto"/);
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(bytes);
+    for (const { name, ranges } of book.definedNames.model) {
+        assert.ok(ranges.length, name);
+        for (const range of ranges) {
+            const match = /^'?([^'!]+)'?!\$([A-Z]+)\$(\d+)(?::\$([A-Z]+)\$(\d+))?$/.exec(range);
+            assert.ok(match, name);
+            assert.ok(book.getWorksheet(match[1]), range);
+            assert.ok(Number(match[3]) >= 2 && Number(match[5] || match[3]) <= 1048576, range);
+        }
+    }
+    const columns = { Products:'BCDEFGHJK', Variants:'AJKL', Specifications:'ABCD' };
+    for (const sheet of book.worksheets) {
+        assert.equal(sheet.sheetProtection.sheet, true);
+        assert.notEqual(sheet.getCell('A1').protection?.locked, false);
+        if (!columns[sheet.name]) continue;
+        for (let r = 2; r <= capacity[sheet.name] + 1; r++) {
+            for (const c of columns[sheet.name]) assert.ok(sheet.getCell(c + r).dataValidation, sheet.name + ' ' + c + r);
+            for (let c = 1; c <= sheet.getRow(1).cellCount; c++) assert.equal(sheet.getCell(r,c).protection.locked, false);
+        }
+    }
+    const helper = book.getWorksheet('_Validation');
+    for (let r = 2; r <= capacity.Specifications + 1; r++) {
+        for (const c of r <= capacity.Variants + 1 ? 'HIJKL' : 'KL') {
+            const formula = helper.getCell(c+r).formula;
+            assert.ok(formula);
+            assert.doesNotMatch(formula, /#REF!|(?:Products|Variants|Specifications)!/);
+        }
+    }
+});
+
+test('a damaged legacy workbook still validates literal inputs independently of missing lists and broken helpers', async () => {
+    const { book, sheet, service } = fixture([]);
+    sheet.getCell('A29').value = 'Cable';
+    sheet.getCell('B29').value = 'Single'; // belongs to Adapter
+    sheet.getCell('C29').value = 'text';
+    sheet.getCell('D29').value = 'stale';
+    const helper = book.getWorksheet('_Validation');
+    for (const [column, last] of [['H',6], ['K',11]]) {
+        for (let r = 2; r <= last; r++) helper.getCell(column+r).value = {formula:'IFERROR(#REF!,"")'};
+    }
+    const list = {type:'list',formulae:['ProductNames']};
+    book.getWorksheet('Variants').dataValidations.add('A14:A501',list);
+    sheet.dataValidations.add('A30:A512',list);
+    sheet.dataValidations.add('B9',list);
+    sheet.dataValidations.add('B30:B512',list);
+    book.definedNames.add("'_Validation'!$K$2:$K$501",'SW_RowType');
+    const bytes = await book.xlsx.writeBuffer();
+    const issues = service.summary(await service.parseAndValidate(bytes)).workbookErrors;
+    assert.deepEqual(issues.map(i=>[i.sheet,i.rowNumber,i.column]), [['Specifications',29,'Variant Name']]);
+    await assert.rejects(service.importProducts(bytes,1), /validation issues/);
+});
+
+test('required assignments accept common or per-variant facts and are checked again on confirmation', async () => {
+    const { book, sheet, service, models } = fixture([['Cable','Short','text','A'], ['Adapter','','text','B']]);
+    models.ItemTypeSpecification.findAll = async () => [{...definitions.at(-1),is_required:true}];
+    const preview = async () => service.summary(await service.parseAndValidate(await book.xlsx.writeBuffer()));
+    assert.deepEqual((await preview()).workbookErrors.map(i => [i.sheet,i.rowNumber,i.column]), [['Variants',4,'Variant Name']]);
+    sheet.addRow(['Cable','Long','text','C']);
+    assert.deepEqual((await preview()).workbookErrors, []);
+    models.ItemTypeSpecification.findAll = async ({transaction}) => transaction
+        ? [definitions.at(-1), {...definitions[1],is_required:true}] : [definitions.at(-1)];
+    const result = await service.importProducts(await book.xlsx.writeBuffer(),1);
+    assert.equal(result.imported,0);
+    assert.match(result.results[0].error,/Missing required specification/);
 });

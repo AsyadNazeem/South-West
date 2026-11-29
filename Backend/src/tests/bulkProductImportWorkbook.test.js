@@ -125,7 +125,7 @@ test('variants and products may contain spaces and punctuation',async()=>{
   assert.equal(parsed.products[0].variants[0].name,'2m, USB-A (Blue)');
 });
 
-test('configured required specifications do not block import and are left for admin editing',async()=>{
+test('legacy workbooks without required assignments can omit specifications',async()=>{
   const wb=baseWorkbook();addProduct(wb,'UGREEN Cable','Cable');addVariant(wb);
   const parsed=await service.parseAndValidate(await wb.xlsx.writeBuffer());
   assert.equal(parsed.counts.valid,1,JSON.stringify(parsed.products[0].errors));

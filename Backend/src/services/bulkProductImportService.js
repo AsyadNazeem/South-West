@@ -1,5 +1,8 @@
 'use strict';
 
+const { WorkbookValidationError } =
+    require('./workbookValidationError');
+
 const { labelChanges } = require('../utils/itemNewLabel');
 const ExcelJS = require('exceljs');
 const colors = require('./bulkVariantColors');
@@ -22,7 +25,7 @@ async function auditImportedRecord(options) {
   return recordAuditLog(options);
 }
 
-const LIMIT_ROWS = 500;
+const { businessRows: LIMIT_ROWS, capacity, protectTemplate, writeProtectedWorkbook } = require('./standardWorkbookLayout');
 const PRODUCT_HEADERS = ['Product Name','Category','Brand','Item Type','Unit of Measure','Warranty','Condition','Shipping Weight (kg)','Description','Active Status','Mark as New'];
 const LEGACY_VARIANT_HEADERS = ['Product Name','Variant Name','Cost Price','Selling Price','Cash Price','Card Price','Koko Price','Mintpay Price','Stock Quantity','Reorder Quantity','Stock Location','Default Variant','QuickBooks Item Code'];
 const VARIANT_HEADERS = [...LEGACY_VARIANT_HEADERS, ...colors.headers];
@@ -33,7 +36,7 @@ const cellValue = cell => {
   const value = cell?.value;
   if (value instanceof Date) return value.toISOString().slice(0,10);
   if (value && typeof value === 'object') {
-    if (value.formula || value.sharedFormula) return '';
+    if (value.formula || value.sharedFormula || value.error) throw new WorkbookValidationError(`${cell.worksheet.name} row ${cell.row}, ${cell.worksheet.getCell(1, cell.col).text}: enter a literal value.`);
     if (value.richText) return value.richText.map(part => part.text).join('').trim();
     if ('text' in value) return str(value.text);
     if ('result' in value) return typeof value.result === 'string' || typeof value.result === 'number' ? value.result : '';
@@ -44,9 +47,9 @@ const slugify = value => str(value).normalize('NFKD').replace(/[\u0300-\u036f]/g
 const bool = value => ['true','yes','1','active'].includes(key(value)) ? true : ['false','no','0','inactive'].includes(key(value)) ? false : null;
 
 function readRows(sheet, sheetName, headers) {
-  if (!sheet) throw new Error(`Workbook is missing the ${sheetName} sheet.`);
+  if (!sheet) throw new WorkbookValidationError(`Workbook is missing the ${sheetName} sheet.`);
   const actual = sheet.getRow(1).values.slice(1).map(key);
-  if (headers.some((header,index) => actual[index] !== key(header))) throw new Error(`Invalid headers in ${sheetName}. Download a fresh template.`);
+  if (headers.some((header,index) => actual[index] !== key(header))) throw new WorkbookValidationError(`Invalid headers in ${sheetName}. Download a fresh template.`);
   const rows=[];
   for(let n=2;n<=sheet.rowCount;n++) {
     const values={}; let nonEmpty=false;
@@ -97,9 +100,9 @@ async function parseAndValidate(buffer){
   const variantSheet = workbook.getWorksheet('Variants');
   const colored = variantSheet && colors.hasColumns(variantSheet, LEGACY_VARIANT_HEADERS.length);
   const variantRows = readRows(variantSheet, 'Variants', colored ? VARIANT_HEADERS : LEGACY_VARIANT_HEADERS);
-  if(workbook.getWorksheet('Variant Specifications'))throw new Error('The Variant Specifications sheet is no longer supported. Import the products and variants, then edit variant specifications in product administration.');
-  if(productRows.length+variantRows.length>LIMIT_ROWS)throw new Error(`Workbook exceeds ${LIMIT_ROWS} total data rows.`);
-  const specificationRows = specs.specificationRows(workbook.getWorksheet('Specifications'), LIMIT_ROWS);
+  if(workbook.getWorksheet('Variant Specifications'))throw new WorkbookValidationError('The Variant Specifications sheet is no longer supported. Import the products and variants, then edit variant specifications in product administration.');
+  if(productRows.length+variantRows.length>LIMIT_ROWS)throw new WorkbookValidationError(`Workbook exceeds ${LIMIT_ROWS} total data rows.`);
+  const specificationRows = specs.specificationRows(workbook.getWorksheet('Specifications'), capacity.Specifications);
   const refs=await references();
   const productNames=new Map();const products=[];const problems=[];
   for(const row of productRows){const v=row.values,errors=[];const name=str(v['Product Name']);if(!name)errors.push('Product Name is required.');if(name.length>255)errors.push('Product Name must be 255 characters or fewer.');
@@ -140,7 +143,7 @@ async function parseAndValidate(buffer){
   for(const product of products){if(!product.variants.length)product.errors.push('Add at least one variant for this product on the Variants sheet.');const defaults=product.variants.filter(v=>v.isDefault);if(defaults.length>1){product.errors.push('Only one variant can be marked as the default.');for(const v of defaults)v.errors.push('Only one variant can be marked as the default.');}if(product.variants.length&&defaults.length===0)product.variants[0].isDefault=true;}
   for(const product of products){const generated=new Map();for(const variant of product.variants){try{const candidate=generateVariantSku('SW-000001',variant.name,colors.skuSuffix(variant.colors)).toLowerCase();if(generated.has(candidate)){const error='This variant name would generate the same SKU as another variant. Use a more distinct name.';variant.errors.push(error);product.errors.push(error);generated.get(candidate).errors.push(error);}else generated.set(candidate,variant);}catch(error){variant.errors.push(error.message);product.errors.push(error.message);}}}
   for(const product of products){for(const variant of product.variants)if(variant.errors.length&&!product.errors.some(e=>e.startsWith(`Variants row ${variant.rowNumber}:`)))product.errors.push(...variant.errors.map(e=>`Variants row ${variant.rowNumber}: ${e}`));}
-  const definitions = specificationRows.length ? await specs.assignments(db, [...new Set(products.filter(p => p.itemType).map(p => p.itemType.id))]) : [];
+  const definitions = await specs.assignments(db, [...new Set(products.filter(p => p.itemType).map(p => p.itemType.id))]);
   const specificationIssues = specs.mapRows(specificationRows, products, definitions);
   for (const issue of specificationIssues.filter(i => !i.productRow)) problems.push({sheet:issue.sheet,rowNumber:issue.rowNumber,errors:[issue.error]});
   const counts={specifications:specificationRows.length,products:products.length,variants:variantRows.length,valid:products.filter(p=>!p.errors.length).length,invalid:products.filter(p=>p.errors.length).length,duplicates:products.filter(p=>p.errors.some(e=>/duplicat/i.test(e))).length,withVariants:products.filter(p=>p.variants.length).length};
@@ -150,7 +153,7 @@ function columnFor(message,sheet){const colorColumn=colors.headers.find(h=>messa
 function validationIssues(data){const issues=[...data.specificationIssues];for(const product of data.products)for(const original of product.errors){if(original.startsWith('Specifications row '))continue;let sheet='Products',rowNumber=product.rowNumber,error=original;const prefix=original.match(/^(Variants|Variant Specifications) row (\d+):\s*/);if(prefix){sheet=prefix[1];rowNumber=Number(prefix[2]);error=original.slice(prefix[0].length);}issues.push({sheet,rowNumber,column:columnFor(error,sheet),error,suggestion:'Check this field and correct the value using the choices or format shown in the workbook.'});}for(const problem of data.problems.filter(p=>p.sheet!=='Specifications'))for(const error of problem.errors)issues.push({sheet:problem.sheet,rowNumber:problem.rowNumber,column:columnFor(error,problem.sheet),error,suggestion:'Check the matching product and variant names, then correct this row.'});const unique=new Map(issues.map(issue=>[`${issue.sheet}:${issue.rowNumber}:${issue.column}:${issue.error}`,issue]));return [...unique.values()];}
 function summary(data){return {counts:data.counts,rows:data.products.map(p=>({rowNumber:p.rowNumber,name:p.name,category:p.category?.name||'',brand:p.brand?.name||'',unitOfMeasure:p.unit?.name||'',warranty:p.warranty?.name||'',condition:p.condition||'',shippingWeight:p.shippingWeight,isNew:p.isNew,specifications:p.specifications||[],variants:p.variants.map(v=>({name:v.name,colors:v.colors,specifications:v.specifications||[],quickbooksItemCode:v.quickbooksItemCode,sellingPrice:v.prices.selling,stock:v.stock,reorderQuantity:v.reorderQuantity,stockLocation:v.locationName})),status:p.errors.length?'Invalid':'Valid',errors:p.errors})),workbookErrors:validationIssues(data)};}
 
-async function template(refsArg){
+async function template(refsArg, sourceWorkbook){
   const refs=refsArg||await references();const wb=new ExcelJS.Workbook();wb.creator='South West Admin';wb.calcProperties={calcMode:'auto',fullCalcOnLoad:true,forceFullCalc:true};
   const add=(name,headers,rows=[])=>{const sheet=wb.addWorksheet(name);sheet.addRow(headers);sheet.views=[{state:'frozen',ySplit:1}];sheet.autoFilter={from:{row:1,column:1},to:{row:1,column:headers.length}};sheet.columns=headers.map(h=>({header:h,width:Math.max(18,h.length+4)}));const header=sheet.getRow(1);header.font={bold:true,color:{argb:'FFFFFFFF'}};header.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF17365D'}};rows.forEach(r=>sheet.addRow(r));return sheet;};
   const products=add('Products',PRODUCT_HEADERS,[['Example product',refs.categories[0]?.name||'',refs.brands[0]?.name||'',refs.itemTypes[0]?.name||'',refs.units[0]?.name||'','',CONDITION_OPTIONS[0].label,1,'Replace this example description','Active','No']]);
@@ -185,39 +188,41 @@ async function template(refsArg){
   });
   const define=(name,range)=>wb.definedNames.add(range,name);
   for(const [name,range] of defined)define(name,range);
-  define('ProductNames',"'Products'!$A$2:$A$501");
-  for(let row=2;row<=501;row++){
-    specifications.getCell(row,1).dataValidation={
+  for (const [name, sheet, col] of [
+    ['ProductNames','Products','A'], ['SW_ProductTypes','Products','D'],
+    ['SW_Parents','Variants','A'], ['SW_Names','Variants','B'],
+    ['SW_Selected','Specifications','A']
+  ]) define(name, `'${sheet}'!$${col}$2:$${col}$${capacity[sheet]+1}`);
+  function validateColumn(sheet, column, rule) {
+    const letter = sheet.getColumn(column).letter;
+    sheet.dataValidations.add(letter + '2:' + letter + (capacity[sheet.name] + 1), rule);
+  }
+  const productLists=[[2,'CategoryList'],[3,'BrandList'],[4,'ItemTypeList'],[5,'UnitList'],[6,'WarrantyList'],[7,'ConditionList']];
+  validateColumn(specifications, 1, {
       type:'list',
       formulae:['=ProductNames'],
       allowBlank:true,
       showErrorMessage:true,
       errorTitle:'Invalid product',
       error:'Choose a product from the Products worksheet.'
-    };
-    specifications.getCell(row,4).numFmt='@';
-  }
+    });
+  for(const [column,name] of productLists) validateColumn(products, column, {type:'list',formulae:[`=${name}`],allowBlank:column===6,showErrorMessage:true});
+  validateColumn(products, 10, {type:'list',formulae:['"Active,Inactive"'],allowBlank:false});
+  validateColumn(products, 11, {type:'list',formulae:['"Yes,No"'],allowBlank:true,showErrorMessage:true,errorTitle:'Invalid new-product setting',error:'Choose Yes or No.'});
+  validateColumn(products, 8, {type:'decimal',operator:'greaterThan',formulae:[0],allowBlank:false,showErrorMessage:true,errorTitle:'Shipping weight required',error:'Enter a positive shipping weight in kilograms with up to three decimal places.'});
+  validateColumn(variants, 1, {type:'list',formulae:['=ProductNames'],allowBlank:false});
+  validateColumn(variants, 10, {type:'decimal',operator:'greaterThanOrEqual',formulae:[0],allowBlank:true,showErrorMessage:true,errorTitle:'Invalid reorder quantity',error:'Enter zero or a positive quantity with up to three decimal places.'});
+  validateColumn(variants, 11, {type:'list',formulae:['=LocationList'],allowBlank:true});
+  validateColumn(variants, 12, {type:'list',formulae:['"Yes,No"'],allowBlank:false});
 
   const assignments = refsArg ? refs.assignments || [] : await specs.assignments(db, refs.itemTypes.map(t => t.id));
-  addSpecificationLists(wb, validation, specifications, { ...refs, assignments }, LIMIT_ROWS);
-  const productLists=[[2,'CategoryList'],[3,'BrandList'],[4,'ItemTypeList'],[5,'UnitList'],[6,'WarrantyList'],[7,'ConditionList']];
-  for(let row=2;row<=501;row++){
-    for(const [column,name] of productLists)products.getCell(row,column).dataValidation={type:'list',formulae:[`=${name}`],allowBlank:column===6,showErrorMessage:true};
-    products.getCell(row,10).dataValidation={type:'list',formulae:['"Active,Inactive"'],allowBlank:false};
-    products.getCell(row,11).dataValidation={type:'list',formulae:['"Yes,No"'],allowBlank:true,showErrorMessage:true,errorTitle:'Invalid new-product setting',error:'Choose Yes or No.'};
-    products.getCell(row,8).dataValidation={type:'decimal',operator:'greaterThan',formulae:[0],allowBlank:false,showErrorMessage:true,errorTitle:'Shipping weight required',error:'Enter a positive shipping weight in kilograms with up to three decimal places.'};
-    products.getCell(row,8).numFmt='0.000';
-  }
-  for(let row=2;row<=501;row++){
-    variants.getCell(row,1).dataValidation={type:'list',formulae:['=ProductNames'],allowBlank:false};
-    variants.getCell(row,3).numFmt=variants.getCell(row,4).numFmt=variants.getCell(row,5).numFmt=variants.getCell(row,6).numFmt=variants.getCell(row,7).numFmt=variants.getCell(row,8).numFmt='"LKR "#,##0.00';
-    variants.getCell(row,9).numFmt='0.000';
-    variants.getCell(row,10).dataValidation={type:'decimal',operator:'greaterThanOrEqual',formulae:[0],allowBlank:true,showErrorMessage:true,errorTitle:'Invalid reorder quantity',error:'Enter zero or a positive quantity with up to three decimal places.'};
-    variants.getCell(row,10).numFmt='0.000';
-    variants.getCell(row,11).dataValidation={type:'list',formulae:['=LocationList'],allowBlank:true};
-    variants.getCell(row,12).dataValidation={type:'list',formulae:['"Yes,No"'],allowBlank:false};
-    variants.getCell(row,13).numFmt='@';
-    variants.getCell(row,15).numFmt=variants.getCell(row,17).numFmt='@';
+  addSpecificationLists(wb, validation, specifications, { ...refs, assignments }, capacity);
+  for(let row=2;row<=capacity.Specifications+1;row++) specifications.getCell(row,4).numFmt='@';
+  for(let row=2;row<=capacity.Products+1;row++) products.getCell(row,8).numFmt='0.000';
+  for(let row=2;row<=capacity.Variants+1;row++){
+    for(let c=3;c<=8;c++) variants.getCell(row,c).numFmt='"LKR "#,##0.00';
+    for(const c of [9,10]) variants.getCell(row,c).numFmt='0.000';
+    for(const c of [13,15,17]) variants.getCell(row,c).numFmt='@';
   }
   const instructions=add('Instructions',['Step','What to do'],[
     ['1. Products','Add one row per product. Product Name must be unique in this workbook. Choose Category, Brand, and Item Type from the lists. Mark as New is optional and defaults to No. This badge setting does not make a never-stocked product visible in the storefront.'],
@@ -226,7 +231,8 @@ async function template(refsArg){
     ['4. Default','Mark one variant Yes as the default. If none is marked Yes, the first variant for that product will be used.'],
     ['5. Upload','Save as .xlsx, upload, review all messages and correct blocking errors, then confirm the import. The system creates product codes and variant SKUs automatically.'],
     ['Optional variant colours','No colours: leave the four colour cells blank. One colour: enter Black and #000000 in the first pair. Two colours: add White and #FFFFFF in the second pair. Use Reference Lists for examples or type a custom name and six-digit HEX code. Reuse the same name and code for a shared swatch.'],
-    ['6. Add specifications','On Specifications, choose Product Name. Leave Variant Name blank for a shared product fact or select a variant for a version-specific fact. Choose a specification available for the product’s Item Type. Choose an approved Select value or Yes/No, or type text, a number or a date (YYYY-MM-DD). Recheck later choices after changing a parent. This sheet is optional. You can still edit each variant to enter its configured specifications in Products > Variants.']
+    ['Editing','Paste into the input rows or clear their contents to reuse them. Pasting a formatted web table or Excel cells can remove or replace dropdowns in the pasted area. Your entered data can still be uploaded. Check the preview and correct reported rows before confirming. Download a fresh template to restore original lists.'],
+    ['6. Add specifications','On Specifications, choose Product Name. Leave Variant Name blank for a shared product fact or select a variant for a version-specific fact. Choose a specification available for the product’s Item Type. Choose an approved Select value or Yes/No, or type text, a number or a date (YYYY-MM-DD). Recheck later choices after changing a parent. Supply each required specification once for the product or separately for every variant. You can still edit each variant to enter its configured specifications in Products > Variants.']
   ]);instructions.getColumn(1).width=22;instructions.getColumn(2).width=105;
   const refsSheet=add('Reference Lists',['Categories','Brands','Item Types','Units of Measure','Warranties','Conditions','Stock Locations']);
   const max=Math.max(refs.categories.length,refs.brands.length,refs.itemTypes.length,refs.units.length,refs.warranties.length,refs.locations.length,1);
@@ -234,12 +240,13 @@ async function template(refsArg){
   for(const column of [1,2,3,4,5,7,8,10])products.getRow(1).getCell(column).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFC65911'}};
   for(const column of [1,2,4,5,6,7,8,11,12])variants.getRow(1).getCell(column).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFC65911'}};
   colors.addReferenceTable(refsSheet);
-  return wb.xlsx.writeBuffer();
+  if (sourceWorkbook) require('./standardWorkbookRecovery').transferInputs(sourceWorkbook, wb);
+  return protectTemplate(wb);
 }
-async function report(buffer){const parsed=await parseAndValidate(buffer);const wb=new ExcelJS.Workbook();await wb.xlsx.load(buffer);let reportName='Import Error Report',suffix=2;while(wb.getWorksheet(reportName))reportName=`Import Error Report ${suffix++}`;const sheet=wb.addWorksheet(reportName);sheet.addRow(['Worksheet','Excel Row','Column','Problem','Suggested correction']);for(const issue of validationIssues(parsed))sheet.addRow([issue.sheet,issue.rowNumber,issue.column,issue.error,issue.suggestion]);sheet.columns=[{width:30},{width:14},{width:24},{width:90},{width:75}];sheet.views=[{state:'frozen',ySplit:1}];sheet.autoFilter={from:{row:1,column:1},to:{row:1,column:5}};return wb.xlsx.writeBuffer();}
+async function report(buffer){const parsed=await parseAndValidate(buffer);const wb=new ExcelJS.Workbook();await wb.xlsx.load(buffer);let reportName='Import Error Report',suffix=2;while(wb.getWorksheet(reportName))reportName=`Import Error Report ${suffix++}`;const sheet=wb.addWorksheet(reportName);sheet.addRow(['Worksheet','Excel Row','Column','Problem','Suggested correction']);for(const issue of validationIssues(parsed))sheet.addRow([issue.sheet,issue.rowNumber,issue.column,issue.error,issue.suggestion]);sheet.columns=[{width:30},{width:14},{width:24},{width:90},{width:75}];sheet.views=[{state:'frozen',ySplit:1}];sheet.autoFilter={from:{row:1,column:1},to:{row:1,column:5}};return wb.getWorksheet('Products')?.sheetProtection ? writeProtectedWorkbook(wb) : wb.xlsx.writeBuffer();}
 
 async function importProducts(buffer,userId,reqMeta={},rowFilter=null){
-  const parsed=await parseAndValidate(buffer);const selected=rowFilter?parsed.products.filter(p=>rowFilter.includes(p.rowNumber)):parsed.products;if(selected.some(p=>p.errors.length)||parsed.problems.length)throw new Error('The workbook has validation issues. Correct the workbook and upload it again before importing.');const eligible=selected;const rejected=[];const results=[];
+  const parsed=await parseAndValidate(buffer);const selected=rowFilter?parsed.products.filter(p=>rowFilter.includes(p.rowNumber)):parsed.products;if(selected.some(p=>p.errors.length)||parsed.problems.length)throw new WorkbookValidationError('The workbook has validation issues. Correct the workbook and upload it again before importing.');const eligible=selected;const rejected=[];const results=[];
   for(const p of eligible){const transaction=await sequelize.transaction();try{
     await specs.checkBeforeWrite(db, p, transaction);
     const itemCode=await generateItemCode(transaction);const slug=slugify(p.name);let finalSlug=slug,suffix=2;while(await Item.findOne({where:{slug:finalSlug},transaction,attributes:['id']}))finalSlug=`${slug.slice(0,180-String(suffix).length)}-${suffix++}`;

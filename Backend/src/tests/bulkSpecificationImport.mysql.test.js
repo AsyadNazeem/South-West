@@ -7,13 +7,14 @@ const mysql = require('mysql2/promise');
 const ExcelJS = require('exceljs');
 
 const socket = process.env.BULK_SPEC_FIXTURE_SOCKET;
+const password = process.env.BULK_SPEC_FIXTURE_PASSWORD || '';
 test('Standard import commits common and variant values together with prices and receipts, and physically rolls back a failed product', { skip: !socket }, async t => {
     const database = 'sw_standard_specs_' + randomUUID().replaceAll('-', '');
-    const admin = await mysql.createConnection({ user:'root',socketPath:socket });
+    const admin = await mysql.createConnection({ user:'root',password,socketPath:socket });
     await admin.query('CREATE DATABASE ' + database);
     process.env.NODE_ENV = 'test';
     const cfg = require('../config/sequelize-config').test;
-    Object.assign(cfg, { database,username:'root',password:'',logging:false,dialectOptions:{socketPath:socket} });
+    Object.assign(cfg, { database,username:'root',password,logging:false,dialectOptions:{socketPath:socket} });
     const fs = require('node:fs/promises'), path = require('node:path');
     const uploads = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'sw-colour-images-'));
     process.env.UPLOAD_ROOT = uploads;
@@ -41,7 +42,76 @@ test('Standard import commits common and variant values together with prices and
     facts.getRow(2).values=['Module','','Memory Type','DDR4'];
     facts.getRow(3).values=['Module','Plus','Capacity',16];
     facts.getRow(4).values=['Upgrade','','Memory Type','DDR5'];
-    const bytes = await book.xlsx.writeBuffer();
+    // Verify workbook recovery before actual MySQL persistence.
+    const { inspectWorkbook } =
+        require('../services/standardWorkbookIntegrity');
+
+    const helper = book.getWorksheet('_Validation');
+
+    // Intentionally damage dropdowns and helper formulas.
+    products.dataValidations.remove('B2');
+    helper.getCell('H2').value = {
+        formula: '#REF!'
+    };
+    helper.getCell('N2').value = null;
+    helper.getCell('O2').value = null;
+
+    const damagedBytes = await book.xlsx.writeBuffer();
+
+    const damaged = new ExcelJS.Workbook();
+    await damaged.xlsx.load(damagedBytes);
+
+    const warnings = await inspectWorkbook(
+        damaged,
+        damagedBytes
+    );
+
+    assert.ok(warnings.length > 0);
+
+    // Generate a fresh workbook using actual database references.
+    const bytes = await service.template(undefined, damaged);
+
+    const repaired = new ExcelJS.Workbook();
+    await repaired.xlsx.load(bytes);
+
+    assert.deepEqual(
+        await inspectWorkbook(repaired, bytes),
+        []
+    );
+
+    // Verify that every populated input cell is preserved.
+    for (const name of ['Products', 'Variants', 'Specifications']) {
+        const originalSheet = damaged.getWorksheet(name);
+        const repairedSheet = repaired.getWorksheet(name);
+
+        originalSheet.eachRow((row, rowNumber) => {
+            if (rowNumber === 1) return;
+
+            row.eachCell(cell => {
+                assert.deepEqual(
+                    repairedSheet.getCell(cell.address).value,
+                    cell.value,
+                    name + '!' + cell.address
+                );
+            });
+        });
+    }
+
+    // Recovery must not create business records.
+    for (const name of [
+        'Item',
+        'ItemVariant',
+        'ItemPrice',
+        'ItemPaymentPrice',
+        'ItemSpecificationValue',
+        'ItemColor',
+        'ItemVariantColor',
+        'InventoryStock',
+        'InventoryStockMovement'
+    ]) {
+        assert.equal(await db[name].count(), 0, name);
+    }
+
     const parsed = await service.parseAndValidate(bytes);
     assert.deepEqual(service.summary(parsed).workbookErrors, []);
     db.InventoryStockMovement.addHook('afterCreate','failSecondProduct', movement => {
@@ -79,9 +149,10 @@ test('Standard import commits common and variant values together with prices and
     const store = await get(require('../controllers/storeProductController').getStoreProductVariants,{id:moduleItem.id});
     const { variantColors, buildVariantChoices, chooseOption } = await import('../../../Frontend/Customer/src/utils/variantSelection.js');
     const publicBasic = store.find(v=>v.variant_sku===basic.variant_sku);
-    assert.deepEqual(variantColors(publicBasic).map(c=>c.hex).sort(),['#000000','#FFFFFF']);
+    const [swatch] = variantColors(publicBasic);
+    assert.deepEqual(swatch.parts.map(c=>c.hex).sort(),['#000000','#FFFFFF']);
     const choice = buildVariantChoices(store).choices.find(c => c.options.some(o => o.id === String(basic.id)));
-    assert.equal(chooseOption(choice, 'White').sku, basic.variant_sku);
+    assert.equal(chooseOption(choice, swatch.name).sku, basic.variant_sku);
     await capacity.update({is_active:false});
     assert.ok(service.summary(await service.parseAndValidate(bytes)).workbookErrors.some(e=>e.sheet==='Specifications' && e.rowNumber===3 && e.column==='Specification'));
 });

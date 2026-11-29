@@ -22,6 +22,8 @@
     "express-rate-limit": "^8.7.1",
     "file-type": "^22.1.1",
     "google-auth-library": "^11.3.1",
+    "saxes": "5.0.1",
+    "jszip": "^3.10.2",
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.4.0",
     "mysql2": "^3.24.4",

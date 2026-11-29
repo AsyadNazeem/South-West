@@ -3,16 +3,72 @@ import { computed, ref } from 'vue'
 import api from '@/api/axios'
 
 const file=ref(null),importId=ref(''),preview=ref(null),busy=ref(false),stage=ref('ready'),message=ref(''),result=ref(null)
+const repairing=ref(false)
 const invalidRows=computed(()=>preview.value?.rows?.filter(row=>row.status==='Invalid')||[])
-const hasBlockingErrors=computed(()=>invalidRows.value.length>0||(preview.value?.workbookErrors?.length||0)>0)
+const hasBlockingErrors=computed(()=>Boolean(
+  preview.value?.validationError ||
+  preview.value?.counts?.invalid ||
+  invalidRows.value.length ||
+  preview.value?.workbookErrors?.length
+))
 const addedProducts=computed(()=>result.value?.results?.filter(row=>row.status==='Imported')||[])
 const failedProducts=computed(()=>result.value?.results?.filter(row=>row.status!=='Imported')||[])
-function chooseFile(event){file.value=event.target.files?.[0]||null;preview.value=null;result.value=null;importId.value='';message.value=''}
+function chooseFile(event){
+  if(busy.value)return
+  file.value=event.target.files?.[0]||null
+  preview.value=null
+  result.value=null
+  importId.value=''
+  message.value=''
+  stage.value='ready'
+}
 function saveBlob(blob,name){const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=name;anchor.click();URL.revokeObjectURL(url)}
 async function downloadTemplate(){busy.value=true;try{const response=await api.get('/product-import/template',{responseType:'blob'});saveBlob(response.data,'south-west-product-import-template.xlsx')}catch(error){message.value=error.response?.data?.message||'Could not download the template.'}finally{busy.value=false}}
-async function upload(){if(!file.value)return;busy.value=true;stage.value='validating';message.value='Checking the workbook…';const body=new FormData();body.append('file',file.value);try{const response=await api.post('/product-import/validate',body,{headers:{'Content-Type':'multipart/form-data'}});preview.value=response.data;importId.value=response.data.importId;stage.value='preview';message.value='Workbook checked. Review the results below.'}catch(error){message.value=error.response?.data?.message||'Could not check the workbook.';stage.value='ready'}finally{busy.value=false}}
-async function downloadErrors(){try{const response=await api.get(`/product-import/${importId.value}/errors`,{responseType:'blob'});saveBlob(response.data,'product-import-errors.xlsx')}catch(error){message.value=error.response?.data?.message||'Could not download the error report.'}}
-async function confirmImport(){if(!window.confirm(`Import all ${preview.value.counts.products} products and their variants?`))return;busy.value=true;stage.value='importing';message.value='Importing products and variants…';try{const response=await api.post(`/product-import/${importId.value}/confirm`,{confirm:true});result.value=response.data;stage.value='complete';message.value='Import processing complete.'}catch(error){message.value=error.response?.data?.message||'Import failed.';stage.value='preview'}finally{busy.value=false}}
+async function upload(){
+  if(!file.value||busy.value)return
+  preview.value=null
+  result.value=null
+  importId.value=''
+  busy.value=true;stage.value='validating';message.value='Checking the workbook…';const body=new FormData();body.append('file',file.value);try{const response=await api.post('/product-import/validate',body,{headers:{'Content-Type':'multipart/form-data'}});preview.value=response.data;importId.value=response.data.importId;stage.value='preview';message.value='Workbook checked. Review the results below.'}catch(error){message.value=error.response?.data?.message||'Could not check the workbook.';stage.value='ready'}finally{busy.value=false}}
+async function downloadRepaired(){
+  if(busy.value||!importId.value)return
+
+  busy.value=true
+  repairing.value=true
+  message.value='Preparing repaired workbook...'
+
+  try {
+    const response=await api.get(
+      `/product-import/${importId.value}/repaired`,
+      {responseType:'blob'}
+    )
+
+    saveBlob(response.data,'product-import-repaired.xlsx')
+
+    message.value='Repaired copy downloaded. Keep the original and check Recovery Notes if present, then upload the repaired copy to validate it.'
+  } catch(error) {
+    if(error.response?.status===404){
+      message.value='This validation result has expired or is no longer available. Upload the original workbook again.'
+    } else if(error.response?.status===403){
+      message.value='You do not have permission to download a repaired workbook.'
+    } else if(error.response?.status===429){
+      message.value='Too many requests. Please wait before trying again.'
+    } else {
+      message.value='Could not download the repaired workbook. Keep the original file and try again.'
+    }
+  } finally {
+    repairing.value=false
+    busy.value=false
+  }
+}
+async function downloadErrors(){
+  if(busy.value||!importId.value)return
+  busy.value=true
+  try{const response=await api.get(`/product-import/${importId.value}/errors`,{responseType:'blob'});saveBlob(response.data,'product-import-errors.xlsx')}catch(error){message.value=error.response?.data?.message||'Could not download the error report.'}finally{busy.value=false}}
+async function confirmImport(){
+  if(busy.value||!importId.value||!preview.value||
+     hasBlockingErrors.value||!preview.value.counts.valid)return
+  if(!window.confirm(`Import all ${preview.value.counts.products} products and their variants?`))return;busy.value=true;stage.value='importing';message.value='Importing products and variants…';try{const response=await api.post(`/product-import/${importId.value}/confirm`,{confirm:true});result.value=response.data;stage.value='complete';message.value='Import processing complete.'}catch(error){message.value=error.response?.data?.message||'Import failed.';stage.value='preview'}finally{busy.value=false}}
 async function retryFailed(){busy.value=true;stage.value='importing';message.value='Retrying products that failed to save…';try{const response=await api.post(`/product-import/${importId.value}/confirm`,{confirm:true,retry:true});result.value=response.data;stage.value='complete';message.value='Retry processing complete.'}catch(error){message.value=error.response?.data?.message||'Retry failed.';stage.value='complete'}finally{busy.value=false}}
 </script>
 
@@ -107,6 +163,7 @@ async function retryFailed(){busy.value=true;stage.value='importing';message.val
           <input
               type="file"
               accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              :disabled="busy"
               @change="chooseFile"
           >
 
@@ -149,7 +206,8 @@ async function retryFailed(){busy.value=true;stage.value='importing';message.val
             </div>
 
             <button
-                v-if="hasBlockingErrors"
+                v-if="hasBlockingErrors && !preview.validationError"
+                :disabled="busy"
                 class="secondary-button"
                 type="button"
                 @click="downloadErrors"
@@ -159,6 +217,22 @@ async function retryFailed(){busy.value=true;stage.value='importing';message.val
           </div>
 
 
+          <p v-if="preview.validationError" class="validation-failure" role="alert">{{ preview.validationError }}</p>
+          <aside
+              v-if="preview.integrityWarnings?.length"
+              class="integrity-warning"
+              aria-label="Workbook integrity"
+          >
+            <h3>Workbook dropdowns need attention</h3>
+            <p>You can confirm valid product data even when dropdowns are damaged. A repaired copy restores the lists. Keep the original and review any Recovery Notes before uploading the copy.</p>
+            <details>
+              <summary>Show workbook findings ({{ preview.integrityWarnings.length }})</summary>
+              <ul><li v-for="warning in preview.integrityWarnings" :key="warning">{{ warning }}</li></ul>
+            </details>
+            <button class="secondary-button" type="button" :disabled="busy" @click="downloadRepaired">
+              {{ repairing ? 'Preparing repaired workbook...' : 'Download repaired workbook' }}
+            </button>
+          </aside>
           <!-- Counts -->
           <div class="stats">
             <div>
@@ -176,8 +250,8 @@ async function retryFailed(){busy.value=true;stage.value='importing';message.val
               <span>Ready</span>
             </div>
 
-            <div :class="{ 'stat-bad': preview.counts.invalid + (preview.workbookErrors?.length ? 1 : 0) > 0 }">
-              <b>{{ preview.counts.invalid + (preview.workbookErrors?.length ? 1 : 0) }}</b>
+            <div :class="{ 'stat-bad': hasBlockingErrors }">
+              <b>{{ preview.counts.invalid + (preview.workbookErrors?.length || preview.validationError ? 1 : 0) }}</b>
               <span>Needs attention</span>
             </div>
           </div>
@@ -284,6 +358,11 @@ async function retryFailed(){busy.value=true;stage.value='importing';message.val
 
             <p v-if="hasBlockingErrors">
               Correct all issues and upload the workbook again before importing.
+            </p>
+
+            <p v-else-if="!preview.counts.valid">
+              No valid products are available to import.
+              Review the workbook and upload it again.
             </p>
 
             <p v-else>
@@ -925,4 +1004,59 @@ tbody tr:last-child td {
     transition: none;
   }
 }
+
+/* Workbook integrity and recovery */
+
+.integrity-warning {
+  margin: var(--spacing-lg) 0;
+  padding: var(--spacing-lg);
+  border: 1px solid var(--color-warning);
+  border-radius: var(--radius-lg);
+  background: var(--color-warning-bg);
+  overflow-wrap: anywhere;
+}
+
+.integrity-warning h3 {
+  margin: 0 0 var(--spacing-sm);
+  color: var(--color-text-primary);
+}
+
+.integrity-warning details {
+  margin-bottom: var(--spacing-lg);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
+.integrity-warning summary {
+  cursor: pointer;
+  font-weight: var(--font-weight-semibold);
+}
+
+.integrity-warning details ul {
+  max-height: 240px;
+  overflow-y: auto;
+  padding-left: 20px;
+  line-height: 1.6;
+}
+
+.integrity-warning .secondary-button {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.card .validation-failure {
+  margin-top: var(--spacing-lg);
+  padding: var(--spacing-md);
+  border-radius: var(--radius-md);
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 560px) {
+  .integrity-warning .secondary-button {
+    width: 100%;
+  }
+}
+
 </style>

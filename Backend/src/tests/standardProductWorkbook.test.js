@@ -73,12 +73,13 @@ test('V1 resolves interleaved rows and writes each amount and receipt for its ow
         [[1, 1, 1, 3.125, 'goods_receipt', 'bulk_product_import']]);
 });
 
-test('V1 defers required specifications but still needs explicit variants and valid amounts', async () => {
+test('V1 validates required specifications but still needs explicit variants and valid amounts', async () => {
     const { service, models } = harness();
-    models.ItemTypeSpecification = { findAll: async () => [{ item_type_id: 1, is_required: true, specification_id: 9 }] };
+    models.ItemTypeSpecification = { findAll: async () => [{ item_type_id: 1, is_required: true, specification: {id:9,name:"Length"} }] };
     const book = workbook();
     const parse = async () => service.parseAndValidate(await book.xlsx.writeBuffer());
-    assert.equal((await parse()).counts.valid, 2);
+    assert.equal((await parse()).counts.invalid, 2);
+    assert.match((await parse()).products[0].errors.join(" "), /Missing required specification Length/);
     book.getWorksheet('Variants').spliceRows(3, 1);
     book.getWorksheet('Variants').getCell('D2').value = 3.123;
     const parsed = await parse();

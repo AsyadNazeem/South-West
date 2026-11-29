@@ -1,5 +1,8 @@
 'use strict';
 
+const { WorkbookValidationError } =
+    require('../services/workbookValidationError');
+
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const ExcelJS = require('exceljs');
@@ -61,7 +64,12 @@ test('validation parse failure writes a safe failure event', async () => {
     const setupData = setup({ validationError: new Error('sensitive cell contents: SECRET') });
     const res = response();
     await setupData.controller.upload(request({ file: { buffer: await workbook(), size: 100, originalname: 'data.xlsx', mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' } }), res);
-    assert.equal(res.statusCode, 400);
+    assert.equal(res.statusCode, 500);
+    assert.equal(res.body.importId, undefined);
+    assert.equal(
+        JSON.stringify(res.body).includes('SECRET'),
+        false
+    );
     assert.equal(setupData.events[0].action, 'BULK_PRODUCT_IMPORT_VALIDATION_FAILED');
     assert.equal(setupData.events[0].newValues.error_summary, 'Workbook validation failed');
     assert.equal(JSON.stringify(setupData.events[0]).includes('SECRET'), false);
@@ -112,4 +120,229 @@ test('audit storage failures never interrupt import or retry', async () => {
     const result = await confirm(setupData.controller, id);
     assert.equal(result.statusCode, 200);
     assert.equal(result.body.imported, 2);
+});
+
+
+test('repairable workbook validation failure records a failed validation audit', async () => {
+    const events = [];
+
+    const service = {
+        parseAndValidate: async () => {
+            throw new WorkbookValidationError('Invalid workbook headers');
+        }
+    };
+
+    const controller = proxyquire(
+        '../controllers/bulkProductImportController',
+        {
+            '../services/bulkProductImportService': service,
+            '../services/auditLogService': {
+                recordAuditLog: async event => {
+                    events.push(event);
+                }
+            },
+            '../services/standardWorkbookIntegrity': {
+                inspectWorkbook: async () => [
+                    'Workbook integrity is damaged.'
+                ]
+            }
+        }
+    );
+
+    const book = new ExcelJS.Workbook();
+
+    book.addWorksheet('Products')
+        .addRow(['Invalid Product Header']);
+
+    book.addWorksheet('Variants')
+        .addRow(['Invalid Variant Header']);
+
+    const buffer = await book.xlsx.writeBuffer();
+    const res = response();
+
+    await controller.upload(
+        request({
+            file: {
+                buffer,
+                size: buffer.length,
+                originalname: 'damaged.xlsx',
+                mimetype:
+                    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            }
+        }),
+        res
+    );
+
+    assert.equal(res.statusCode, 200);
+    assert.ok(res.body.importId);
+
+    assert.equal(
+        res.body.validationError,
+        'Invalid workbook headers'
+    );
+
+    assert.ok(res.body.integrityWarnings.length > 0);
+    assert.equal(res.body.counts.valid, 0);
+    assert.deepEqual(res.body.rows, []);
+
+    assert.equal(events.length, 1);
+
+    assert.equal(
+        events[0].action,
+        'BULK_PRODUCT_IMPORT_VALIDATED'
+    );
+
+    assert.equal(
+        events[0].newValues.result,
+        'VALIDATION_FAILED'
+    );
+
+    assert.equal(
+        events[0].newValues.valid_products,
+        0
+    );
+});
+
+
+async function uploadWithException(
+    error,
+    integrityWarnings = [],
+    validStructure = true
+) {
+    const events = [];
+
+    const controller = proxyquire(
+        '../controllers/bulkProductImportController',
+        {
+            '../services/bulkProductImportService': {
+                parseAndValidate: async () => {
+                    throw error;
+                }
+            },
+            '../services/auditLogService': {
+                recordAuditLog: async event => {
+                    events.push(event);
+                }
+            },
+            '../services/standardWorkbookIntegrity': {
+                inspectWorkbook: async () => integrityWarnings
+            }
+        }
+    );
+
+    const book = new ExcelJS.Workbook();
+
+    if (validStructure) {
+        book.addWorksheet('Products');
+        book.addWorksheet('Variants');
+    } else {
+        book.addWorksheet('Import');
+    }
+
+    const buffer = await book.xlsx.writeBuffer();
+    const res = response();
+
+    await controller.upload(
+        request({
+            file: {
+                buffer,
+                size: buffer.length,
+                originalname: 'fixture.xlsx',
+                mimetype:
+                    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            }
+        }),
+        res
+    );
+
+    return { res, events };
+}
+
+test('database failure with integrity damage does not create a recovery session', async () => {
+    const error = new Error(
+        'Database connection failed: PRIVATE_DATABASE_DETAILS'
+    );
+
+    error.name = 'SequelizeConnectionError';
+
+    const { res, events } = await uploadWithException(
+        error,
+        ['Workbook dropdowns are damaged.']
+    );
+
+    assert.equal(res.statusCode, 500);
+    assert.equal(res.body.importId, undefined);
+    assert.equal(res.body.validationError, undefined);
+
+    assert.equal(
+        JSON.stringify(res.body).includes('PRIVATE_DATABASE_DETAILS'),
+        false
+    );
+
+    assert.equal(
+        JSON.stringify(events).includes('PRIVATE_DATABASE_DETAILS'),
+        false
+    );
+
+    assert.equal(
+        events[0].action,
+        'BULK_PRODUCT_IMPORT_VALIDATION_FAILED'
+    );
+});
+
+test('unexpected programming failure with integrity damage returns a safe server error', async () => {
+    const { res } = await uploadWithException(
+        new TypeError('PRIVATE_INTERNAL_DETAILS'),
+        ['Workbook dropdowns are damaged.']
+    );
+
+    assert.equal(res.statusCode, 500);
+    assert.equal(res.body.importId, undefined);
+
+    assert.equal(
+        JSON.stringify(res.body).includes('PRIVATE_INTERNAL_DETAILS'),
+        false
+    );
+});
+
+test('expected workbook validation error without integrity damage returns a client error', async () => {
+    const { res } = await uploadWithException(
+        new WorkbookValidationError('Invalid workbook headers')
+    );
+
+    assert.equal(res.statusCode, 400);
+    assert.equal(res.body.importId, undefined);
+    assert.equal(res.body.message, 'Invalid workbook headers');
+});
+
+test('missing essential worksheets cannot create a recovery session', async () => {
+    const { res } = await uploadWithException(
+        new WorkbookValidationError(
+            'Workbook is missing the Products sheet.'
+        ),
+        ['Workbook integrity is damaged.'],
+        false
+    );
+
+    assert.equal(res.statusCode, 400);
+    assert.equal(res.body.importId, undefined);
+});
+
+test('unexpected confirmation failure returns a safe server error', async () => {
+    const setupData = setup({ outcomes: [] });
+
+    const id = await upload(setupData.controller);
+    const result = await confirm(setupData.controller, id);
+
+    assert.equal(result.statusCode, 500);
+
+    assert.equal(
+        result.body.message,
+        'Import could not be completed. Please try again later.'
+    );
+
+    assert.equal(
+        setupData.events.at(-1).action,
+        'BULK_PRODUCT_IMPORT_FAILED'
+    );
 });

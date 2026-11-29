@@ -1,5 +1,8 @@
 'use strict';
 
+const { WorkbookValidationError } =
+    require('./workbookValidationError');
+
 const { readOptions } = require('./specificationOptions');
 const { validateSpecificationValue } = require('./specificationValue');
 const { HEADERS } = require('./bulkSpecificationWorkbook');
@@ -12,7 +15,7 @@ async function assignments(db, typeIds, transaction) {
         include: [{ model: db.ItemSpecification, as: 'specification', required: true, where: { is_active: true },
             attributes: ['id', 'name', 'data_type', 'options'] },
         { model: db.ItemType, as: 'itemType', required: true, where: { is_active: true }, attributes: [] }],
-        attributes: ['item_type_id'], raw: true, nest: true, order: [['item_type_id', 'ASC'], ['sort_order', 'ASC'], ['specification_id', 'ASC']],
+        attributes: ['item_type_id', 'is_required'], raw: true, nest: true, order: [['item_type_id', 'ASC'], ['sort_order', 'ASC'], ['specification_id', 'ASC']],
         transaction, lock: transaction?.LOCK.SHARE
     });
     return rows.map(row => ({ ...row, specification: { ...row.specification, options: readOptions(row.specification.options) } }));
@@ -20,13 +23,13 @@ async function assignments(db, typeIds, transaction) {
 
 function specificationRows(sheet, limit) {
     if (!sheet) return [];
-    if (HEADERS.some((title, i) => key(sheet.getCell(1, i + 1).value) !== key(title))) throw new Error('Invalid headers in Specifications. Download a fresh template.');
+    if (HEADERS.some((title, i) => key(sheet.getCell(1, i + 1).value) !== key(title))) throw new WorkbookValidationError('Invalid headers in Specifications. Download a fresh template.');
     const rows = [];
     sheet.eachRow((row, n) => {
         if (n === 1) return;
         const values = HEADERS.map((_, i) => row.getCell(i + 1).value);
         if (values.some(value => value != null && String(value).trim() !== '')) rows.push({ n, values });
-        if (rows.length > limit) throw new Error('Workbook exceeds ' + limit + ' populated Specifications rows.');
+        if (rows.length > limit) throw new WorkbookValidationError('Workbook exceeds ' + limit + ' populated Specifications rows.');
     });
     return rows;
 }
@@ -75,13 +78,38 @@ function mapRows(rows, products, definitions) {
         (owner.specifications ||= []).push(record);
         if (variant) Object.defineProperty(variant.attributes, spec.name, { value: normalized, enumerable: true, configurable: true });
     }
+    for (const product of products) {
+        for (const issue of missingRequired(product, definitions)) {
+            issues.push(issue);
+            product.errors.push('Variants row ' + issue.rowNumber + ': ' + issue.error);
+        }
+    }
+    return issues;
+}
+
+// A common fact satisfies the assignment for all variants. Otherwise each variant needs its own value.
+function missingRequired(product, definitions) {
+    const issues = [];
+    for (const row of definitions) {
+        if (!row.is_required || String(row.item_type_id) !== String(product.itemType?.id)) continue;
+        const spec = row.specification;
+        const supplied = owner => owner.specifications?.some(fact => String(fact.id) === String(spec.id));
+        if (supplied(product)) continue;
+        for (const variant of product.variants.filter(v => !supplied(v))) {
+            issues.push({ sheet: 'Variants', rowNumber: variant.rowNumber, column: 'Variant Name',
+                productRow: product.rowNumber, error: 'Missing required specification ' + spec.name + ' for ' + variant.name + '.',
+                suggestion: 'Supply the value on Specifications for this variant or its product.' });
+        }
+    }
     return issues;
 }
 
 async function checkBeforeWrite(db, product, transaction) {
     const facts = [...(product.specifications || []), ...product.variants.flatMap(v => v.specifications || [])];
-    if (!facts.length) return;
+    if (!product.itemType) return;
     const current = await assignments(db, [product.itemType.id], transaction);
+    const missing = missingRequired(product, current);
+    if (missing.length) throw new Error(missing[0].error);
     for (const fact of facts) {
         const spec = current.find(r => String(r.specification.id) === String(fact.id))?.specification;
         if (!spec || spec.name !== fact.name || spec.data_type !== fact.type || typedValue(spec, fact.value) === null) {

@@ -7,5 +7,6 @@ const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:controller.
 router.get('/template',authenticate,requirePermission('products.view'),limiter,controller.downloadTemplate);
 router.post('/validate',authenticate,requirePermission('products.create'),limiter,upload.single('file'),controller.upload);
 router.get('/:id/errors',authenticate,requirePermission('products.create'),limiter,controller.errorReport);
+router.get('/:id/repaired',authenticate,requirePermission('products.create'),limiter,controller.recover);
 router.post('/:id/confirm',authenticate,requirePermission('products.create'),limiter,controller.confirm);
 module.exports=router;

@@ -151,3 +151,293 @@ test('Standard upload retains its file field and 10 MiB cap', async t => {
     const oversized = await upload(Buffer.alloc(limit + 1));
     assert.equal((await oversized.json()).code, 'LIMIT_FILE_SIZE');
 });
+
+
+test('registered recovery endpoint enforces authentication and permissions', async t => {
+    const { request } = await serverFor(t);
+
+    assert.equal(
+        (await request('/token/repaired', 'anonymous')).status,
+        401
+    );
+
+    assert.equal(
+        (await request('/token/repaired', 'viewer')).status,
+        403
+    );
+
+    assert.equal(
+        (await request('/token/repaired', 'owner')).status,
+        404
+    );
+});
+
+test('healthy downloaded template produces no integrity warnings', async t => {
+    const { request, upload } = await serverFor(t);
+
+    const template = await request('/template', 'viewer');
+
+    assert.equal(template.status, 200);
+
+    const response = await upload(
+        await template.arrayBuffer()
+    );
+
+    assert.equal(response.status, 200);
+
+    const preview = await response.json();
+
+    assert.deepEqual(preview.integrityWarnings, []);
+    assert.ok(preview.importId);
+});
+
+test('damaged workbook recovery is user-bound and restores integrity', async t => {
+    const { request, upload } = await serverFor(t);
+
+    const original = workbook();
+
+    const originalName = original
+        .getWorksheet('Products')
+        .getCell('A2').value;
+
+    const originalVariant = original
+        .getWorksheet('Variants')
+        .getCell('B2').value;
+
+    const response = await upload(
+        await original.xlsx.writeBuffer()
+    );
+
+    assert.equal(response.status, 200);
+
+    const preview = await response.json();
+
+    assert.ok(preview.importId);
+    assert.ok(preview.integrityWarnings.length > 0);
+
+    const url = '/' + preview.importId + '/repaired';
+
+    assert.equal(
+        (await request(url, 'colleague')).status,
+        404
+    );
+
+    assert.equal(
+        (await request(url, 'anonymous')).status,
+        401
+    );
+
+    assert.equal(
+        (await request(url, 'viewer')).status,
+        403
+    );
+
+    const repairedResponse = await request(url, 'owner');
+
+    assert.equal(repairedResponse.status, 200);
+
+    assert.match(
+        repairedResponse.headers.get('content-type'),
+        /spreadsheetml\.sheet/
+    );
+
+    assert.match(
+        repairedResponse.headers.get('content-disposition'),
+        /product-import-repaired\.xlsx/
+    );
+
+    const bytes = await repairedResponse.arrayBuffer();
+
+    const repaired = new ExcelJS.Workbook();
+    await repaired.xlsx.load(bytes);
+
+    assert.equal(
+        repaired.getWorksheet('Products').getCell('A2').value,
+        originalName
+    );
+
+    assert.equal(
+        repaired.getWorksheet('Variants').getCell('B2').value,
+        originalVariant
+    );
+
+    assert.ok(repaired.getWorksheet('Specifications'));
+    assert.ok(repaired.getWorksheet('_Validation'));
+
+    const reupload = await upload(bytes);
+
+    assert.equal(reupload.status, 200);
+
+    const newPreview = await reupload.json();
+
+    assert.deepEqual(newPreview.integrityWarnings, []);
+    assert.notEqual(newPreview.importId, preview.importId);
+});
+
+test('repaired workbook can be validated and confirmed through registered endpoints', async t => {
+    const { request, upload, confirm, writes } =
+        await serverFor(t);
+
+    const response = await upload(
+        await workbook().xlsx.writeBuffer()
+    );
+
+    assert.equal(response.status, 200);
+
+    const preview = await response.json();
+
+    assert.equal(preview.counts.valid, 2);
+
+    const repaired = await request(
+        '/' + preview.importId + '/repaired',
+        'owner'
+    );
+
+    assert.equal(repaired.status, 200);
+
+    const reupload = await upload(
+        await repaired.arrayBuffer()
+    );
+
+    assert.equal(reupload.status, 200);
+
+    const newPreview = await reupload.json();
+
+    assert.deepEqual(newPreview.integrityWarnings, []);
+    assert.equal(newPreview.counts.valid, 2);
+    assert.equal(newPreview.counts.invalid, 0);
+
+    // Recovery and validation must not create products.
+    assert.equal(writes.Item.length, 0);
+
+    const confirmation = await confirm(
+        newPreview.importId,
+        { confirm: true }
+    );
+
+    assert.equal(confirmation.status, 200);
+
+    const result = await confirmation.json();
+
+    assert.equal(result.imported, 2);
+    assert.equal(result.failed, 0);
+
+    assert.deepEqual(
+        writes.Item.map(item => item.item_name),
+        ['Cable', 'Adapter']
+    );
+});
+
+test('recovery does not bypass mandatory business validation', async t => {
+    const { request, upload, confirm, writes } =
+        await serverFor(t);
+
+    const book = workbook();
+
+    book.getWorksheet('Products')
+        .getCell('H2').value = -1;
+
+    const response = await upload(
+        await book.xlsx.writeBuffer()
+    );
+
+    assert.equal(response.status, 200);
+
+    const preview = await response.json();
+
+    assert.equal(preview.counts.invalid, 1);
+
+    const repairedResponse = await request(
+        '/' + preview.importId + '/repaired',
+        'owner'
+    );
+
+    assert.equal(repairedResponse.status, 200);
+
+    const bytes = await repairedResponse.arrayBuffer();
+
+    const repaired = new ExcelJS.Workbook();
+    await repaired.xlsx.load(bytes);
+
+    // Recovery must not silently correct business values.
+    assert.equal(
+        repaired.getWorksheet('Products')
+            .getCell('H2').value,
+        -1
+    );
+
+    const reupload = await upload(bytes);
+
+    assert.equal(reupload.status, 200);
+
+    const newPreview = await reupload.json();
+
+    assert.deepEqual(newPreview.integrityWarnings, []);
+    assert.equal(newPreview.counts.invalid, 1);
+
+    assert.ok(
+        newPreview.workbookErrors.some(
+            issue => issue.column === 'Shipping Weight (kg)'
+        )
+    );
+
+    const confirmation = await confirm(
+        newPreview.importId,
+        { confirm: true }
+    );
+
+    assert.equal(confirmation.status, 422);
+    assert.equal(writes.Item.length, 0);
+});
+
+
+test('expired import token cannot download a repaired workbook', async t => {
+    const { request, upload, confirm, writes } =
+        await serverFor(t);
+
+    const response = await upload(
+        await workbook().xlsx.writeBuffer()
+    );
+
+    assert.equal(response.status, 200);
+
+    const preview = await response.json();
+    const id = preview.importId;
+
+    assert.ok(id);
+
+    const url = '/' + id + '/repaired';
+
+    // Verify that the token works before expiry.
+    assert.equal(
+        (await request(url, 'owner')).status,
+        200
+    );
+
+    const originalNow = Date.now;
+    const currentTime = originalNow();
+
+    try {
+        // Simulate 31 minutes passing without waiting.
+        Date.now = () => currentTime + 31 * 60 * 1000;
+
+        assert.equal(
+            (await request(url, 'owner')).status,
+            404
+        );
+
+        assert.equal(
+            (await request('/' + id + '/errors', 'owner')).status,
+            404
+        );
+
+        assert.equal(
+            (await confirm(id, { confirm: true })).status,
+            404
+        );
+
+        assert.equal(writes.Item.length, 0);
+    } finally {
+        Date.now = originalNow;
+    }
+});
