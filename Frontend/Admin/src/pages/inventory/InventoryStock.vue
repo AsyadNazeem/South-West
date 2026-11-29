@@ -12,9 +12,6 @@ const paginationRequestSequence = createRequestSequence()
 // Base path of the inventory stock pages in your router
 const STOCK_BASE = '/admin/inventory/stock'
 
-// Start with every item open when there are only a few
-const AUTO_EXPAND_LIMIT = 10
-
 const stocks = ref([])
 const loading = ref(true)
 const errorMessage = ref('')
@@ -78,31 +75,7 @@ const formatQuantity = (quantity) => {
 |--------------------------------------------------------------------------
 */
 
-const filteredStocks = computed(() => {
-  const term = search.value.toLowerCase().trim()
-
-  return stocks.value.filter((stock) => {
-    const matchesSearch =
-        !term ||
-        String(stock.item?.item_code || '').toLowerCase().includes(term) ||
-        String(stock.item?.item_name || '').toLowerCase().includes(term) ||
-        String(stock.variant?.variant_sku || '').toLowerCase().includes(term) ||
-        String(stock.variant?.variant_name || '').toLowerCase().includes(term) ||
-        String(stock.location?.code || '').toLowerCase().includes(term) ||
-        String(stock.location?.name || '').toLowerCase().includes(term)
-
-    const matchesStatus =
-        statusFilter.value === 'all' ||
-        (statusFilter.value === 'active' && stock.is_active) ||
-        (statusFilter.value === 'inactive' && !stock.is_active)
-
-    const matchesLevel =
-        levelFilter.value === 'all' ||
-        getStockLevel(stock) === levelFilter.value
-
-    return matchesSearch && matchesStatus && matchesLevel
-  })
-})
+const filteredStocks = computed(() => stocks.value)
 
 // One group per item, with its stock records and totals
 const groupedStocks = computed(() => {
@@ -144,13 +117,7 @@ const groupedStocks = computed(() => {
           outCount: rows.filter(row => getStockLevel(row) === 'out').length
         }
       })
-      .sort((a, b) =>
-          String(a.item?.item_code || '').localeCompare(
-              String(b.item?.item_code || ''),
-              undefined,
-              { numeric: true }
-          )
-      )
+
 })
 
 /*
@@ -184,14 +151,7 @@ const toggleAll = () => {
       : new Set(groupedStocks.value.map(group => group.key))
 }
 
-// Searching opens every matching item so the results are visible
-watch(search, (term) => {
-  if (term.trim()) {
-    expanded.value = new Set(groupedStocks.value.map(group => group.key))
-  }
-})
-
-watch([search, levelFilter], () => {
+watch([search, statusFilter, levelFilter], () => {
   page.value = 1
   loadStocks()
 })
@@ -209,15 +169,16 @@ const loadStocks = async () => {
     errorMessage.value = ''
     actionError.value = ''
 
-const response = await api.get('/inventory-stock', { params: { page: page.value, pageSize: pageSize.value, search: search.value.trim() || undefined, level: levelFilter.value === 'all' ? undefined : levelFilter.value } })
+const response = await api.get('/inventory-stock', { params: {
+      groupBy: 'product',
+      status: statusFilter.value === 'all' ? undefined : statusFilter.value,
+      page: page.value, pageSize: pageSize.value, search: search.value.trim() || undefined, level: levelFilter.value === 'all' ? undefined : levelFilter.value } })
   if (!paginationRequestSequence.isCurrent(requestId)) return
 
     stocks.value = response.data.data || []
-    pagination.value = response.data.pagination || { total: stocks.value.length, totalPages: 1 }
+    pagination.value = response.data.pagination || { total: groupedStocks.value.length, totalPages: 1 }
 
-    if (groupedStocks.value.length <= AUTO_EXPAND_LIMIT) {
-      expanded.value = new Set(groupedStocks.value.map(group => group.key))
-    }
+    expanded.value = new Set()
   } catch (error) {
     if (!paginationRequestSequence.isCurrent(requestId)) return
     console.error('Failed to load inventory stock:', error)
@@ -254,7 +215,7 @@ const deleteStock = async (stock) => {
 
     await api.delete(`/inventory-stock/${stock.id}`)
 
-    stocks.value = stocks.value.filter(item => item.id !== stock.id)
+    await loadStocks()
   } catch (error) {
     console.error('Failed to delete inventory stock:', error)
 
@@ -451,97 +412,102 @@ onMounted(async () => {
       </div>
 
 
+
       <!-- Items with their stock records -->
-      <div
-          v-else
-          class="group-list"
-      >
+      <div v-else class="table-card stock-table-card">
+        <div class="table-wrapper stock-table-wrapper">
+          <table class="stock-table">
+            <thead>
+              <tr>
+                <th class="col-toggle">#</th>
+                <th>Variant</th>
+                <th>Location</th>
+                <th>On Hand</th>
+                <th>Reserved</th>
+                <th>Available</th>
+                <th>Reorder Level</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
 
-        <section
-            v-for="group in groupedStocks"
-            :key="group.key"
-            class="item-group"
-        >
-
-          <!-- Item header -->
-          <header class="group-header">
-
-            <button
-                type="button"
-                class="group-toggle"
-                :aria-expanded="isExpanded(group)"
-                :aria-controls="`stock-group-${group.key}`"
-                @click="toggleGroup(group)"
-            >
-
-              <svg
-                  class="chevron"
-                  :class="{ open: isExpanded(group) }"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  aria-hidden="true"
+            <tbody>
+              <template
+                v-for="(group, groupIndex) in groupedStocks"
+                :key="group.key"
               >
-                <path
-                    d="m9 6 6 6-6 6"
-                    stroke="currentColor"
-                    stroke-width="2.2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                />
-              </svg>
+                <tr
+                  class="item-group-row"
+                  @click="toggleGroup(group)"
+                >
+                  <td class="col-toggle">
+                    <button
+                  type="button"
+                  class="expand-button"
+                  :class="{ open: isExpanded(group) }"
+                  :aria-expanded="isExpanded(group)"
+                  :aria-label="isExpanded(group) ? 'Collapse stock' : 'Expand stock'"
+                  @click.stop="toggleGroup(group)"
+                >
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M6 3.5l4.5 4.5L6 12.5" />
+                  </svg>
+                </button>
+                    <span class="group-number">
+                      {{ (page - 1) * pageSize + groupIndex + 1 }}
+                    </span>
+                  </td>
 
-              <span class="group-title">
+                  <td colspan="3">
+                    <div class="stock-group-details">
+                      <strong>
+                        {{ group.item?.item_name || 'Unknown Item' }}
+                      </strong>
+                      <span class="count-pill">
+                        {{ group.item?.item_code || '-' }}
+                      </span>
+                    </div>
+                  </td>
 
-                <strong>
-                  {{ group.item?.item_code || '-' }}
-                </strong>
+                  <td colspan="4">
+                    <div class="group-summary">
 
-                <small>
-                  {{ group.item?.item_name || 'Unknown Item' }}
-                </small>
-
-              </span>
-
-            </button>
-
-
-            <div class="group-summary">
-
-              <span class="summary-pill">
+              <span class="count-pill">
                 <em>Records</em>
                 {{ group.rows.length }}
               </span>
 
-              <span class="summary-pill">
+              <span class="count-pill">
                 <em>On hand</em>
                 {{ formatQuantity(group.onHand) }}
               </span>
 
-              <span class="summary-pill">
+              <span class="count-pill">
                 <em>Available</em>
                 {{ formatQuantity(group.available) }}
               </span>
 
               <span
                   v-if="group.lowCount"
-                  class="summary-pill low-stock"
+                  class="count-pill low-stock"
               >
                 {{ group.lowCount }} low
               </span>
 
               <span
                   v-if="group.outCount"
-                  class="summary-pill out-of-stock"
+                  class="count-pill out-of-stock"
               >
                 {{ group.outCount }} out
               </span>
 
             </div>
+                  </td>
 
-
-            <div
+                  <td>
+                    <div
                 v-if="group.itemId"
-                class="group-actions"
+                class="action-buttons" @click.stop
             >
 
               <router-link
@@ -561,50 +527,20 @@ onMounted(async () => {
               </router-link>
 
             </div>
+                  </td>
+                </tr>
 
-          </header>
-
-
-          <!-- Stock records of this item -->
-          <div
-              v-if="isExpanded(group)"
-              :id="`stock-group-${group.key}`"
-              class="table-container"
-          >
-
-            <table>
-
-              <thead>
-
-              <tr>
-
-                <th>Variant</th>
-
-                <th>Location</th>
-
-                <th>On Hand</th>
-
-                <th>Reserved</th>
-
-                <th>Available</th>
-
-                <th>Reorder Level</th>
-
-                <th>Status</th>
-
-                <th v-if="showActions">Actions</th>
-
-              </tr>
-
-              </thead>
-
-
-              <tbody>
-
-              <tr
-                  v-for="stock in group.rows"
+                <tr
+                  v-for="(stock, stockIndex) in group.rows"
                   :key="stock.id"
+                  v-show="isExpanded(group)"
+                  class="group-variant-row"
+                  :class="{ 'row-inactive': !stock.is_active }"
               >
+
+                <td class="col-toggle">
+                  {{ (page - 1) * pageSize + groupIndex + 1 }}.{{ stockIndex + 1 }}
+                </td>
 
                 <!-- Variant -->
                 <td data-label="Variant">
@@ -686,7 +622,6 @@ onMounted(async () => {
 
 
                 <td
-                    v-if="showActions"
                     data-label="Actions"
                 >
 
@@ -717,17 +652,23 @@ onMounted(async () => {
 
               </tr>
 
-              </tbody>
-
-            </table>
-            <AppPagination :page="page" :page-size="pageSize" :total="pagination.total"
-        :total-pages="pagination.totalPages" :loading="loading" @update:page="changePage" @update:page-size="changePageSize" />
-
-          </div>
-
-        </section>
-
+              </template>
+            </tbody>
+          </table>
+        </div>
       </div>
+
+      <AppPagination
+        page-size-label="Products per page"
+        item-label="products"
+        :page="page"
+        :page-size="pageSize"
+        :total="pagination.total"
+        :total-pages="pagination.totalPages"
+        :loading="loading"
+        @update:page="changePage"
+        @update:page-size="changePageSize"
+      />
 
     </template>
 
@@ -735,6 +676,7 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+
 .page-container {
   width: 100%;
   font-family: var(--font-family);
@@ -1249,60 +1191,7 @@ tbody tr:last-child td {
     justify-content: center;
   }
 
-  /* Stock records become stacked cards */
-  .table-container {
-    overflow-x: visible;
-  }
 
-  table,
-  thead,
-  tbody,
-  tr,
-  td {
-    display: block;
-  }
-
-  thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-  }
-
-  tbody tr {
-    padding: var(--spacing-sm) 0;
-    border-bottom: 1px solid var(--color-border-light);
-  }
-
-  tbody tr:last-child {
-    border-bottom: none;
-  }
-
-  td {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--spacing-md);
-    padding: 6px var(--spacing-md);
-    border-bottom: none;
-    text-align: right;
-  }
-
-  td::before {
-    content: attr(data-label);
-    flex-shrink: 0;
-    color: var(--color-text-muted);
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-semibold);
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-  }
-
-  .cell-info {
-    align-items: flex-end;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1315,4 +1204,621 @@ tbody tr:last-child td {
     animation-duration: 1.6s;
   }
 }
+
+
+.group-number {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.item-group-row .col-toggle,
+.group-variant-row .col-toggle {
+  min-width: 76px;
+  white-space: nowrap;
+}
+
+.page-container {
+  width: 100%;
+  font-family: var(--font-family);
+}
+
+/* =========================
+   Page Header
+   ========================= */
+
+.page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--spacing-lg);
+  margin-bottom: var(--spacing-2xl);
+}
+
+.page-header h1 {
+  font-size: var(--font-size-2xl);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-text-primary);
+}
+
+.page-header p {
+  margin-top: 5px;
+  font-size: var(--font-size-md);
+  color: var(--color-text-secondary);
+}
+
+/* =========================
+   Buttons
+   ========================= */
+
+.primary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px var(--spacing-lg);
+  border: none;
+  border-radius: var(--radius-lg);
+  background: var(--color-primary);
+  color: var(--color-text-light);
+  font-family: inherit;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.primary-button:hover {
+  background: var(--color-primary-hover);
+}
+
+.action-buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.action-button {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--transition-fast),
+  color var(--transition-fast),
+  border-color var(--transition-fast);
+}
+
+.action-button:hover:not(:disabled) {
+  background: var(--color-hover-bg);
+  color: var(--color-text-primary);
+}
+
+.action-button.edit:hover:not(:disabled) {
+  background: var(--color-primary-light);
+  border-color: var(--color-primary-light);
+  color: var(--color-primary);
+}
+
+.action-button.delete:hover:not(:disabled) {
+  background: var(--color-danger-bg);
+  border-color: var(--color-danger-light);
+  color: var(--color-danger);
+}
+
+.action-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.action-button.refresh {
+  height: 40px;
+  padding: 0 var(--spacing-lg);
+  border-radius: var(--radius-lg);
+  font-size: var(--font-size-md);
+}
+
+/* =========================
+   Filters
+   ========================= */
+
+.filter-card {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-lg);
+  margin-bottom: var(--spacing-lg);
+  padding: var(--spacing-xl);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.search-box {
+  flex: 1;
+  max-width: 420px;
+}
+
+.search-box input,
+.filter-card select {
+  box-sizing: border-box;
+  height: 40px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-family: inherit;
+  font-size: var(--font-size-md);
+  outline: none;
+  transition: border-color var(--transition-fast),
+  box-shadow var(--transition-fast);
+}
+
+.search-box input {
+  width: 100%;
+  padding: 0 var(--spacing-lg);
+}
+
+.search-box input::placeholder {
+  color: var(--color-text-muted);
+}
+
+.filter-card select {
+  min-width: 160px;
+  padding: 0 var(--spacing-md);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.search-box input:focus,
+.filter-card select:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-light);
+}
+
+/* =========================
+   Table
+   ========================= */
+
+.table-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.table-container {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th {
+  padding: var(--spacing-md) var(--spacing-lg);
+  text-align: left;
+  white-space: nowrap;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+  background: var(--color-hover-bg);
+  border-bottom: 1px solid var(--color-border-light);
+}
+
+td {
+  padding: 7px var(--spacing-lg);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+  border-bottom: 1px solid var(--color-border-light);
+  vertical-align: middle;
+}
+
+td strong {
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+
+tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.col-toggle {
+  width: 56px;
+}
+
+/* ---- Item group rows ---- */
+
+.item-group-row {
+  background: var(--color-hover-bg);
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.item-group-row:hover {
+  background: var(--color-primary-light);
+}
+
+.item-group-row td {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+/* Accent bar on the left of an expanded group */
+.item-group-row.expanded > td:first-child {
+  box-shadow: inset 3px 0 0 var(--color-primary);
+}
+
+.group-name {
+  font-size: var(--font-size-md);
+}
+
+.group-code {
+  display: inline-block;
+  margin-left: var(--spacing-md);
+  padding: 2px 10px;
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.02em;
+  vertical-align: middle;
+}
+
+.expand-button {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: background var(--transition-fast),
+  color var(--transition-fast),
+  border-color var(--transition-fast);
+}
+
+.expand-button:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.expand-button svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--transition-fast);
+}
+
+.expand-button.open svg {
+  transform: rotate(90deg);
+}
+
+.expand-button:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+/* ---- Variant rows ---- */
+
+.group-variant-row {
+  background: var(--color-surface);
+  transition: background var(--transition-fast);
+}
+
+.group-variant-row:hover {
+  background: var(--color-surface-hover);
+}
+
+.group-variant-row > td:first-child {
+  padding-left: var(--spacing-2xl);
+  box-shadow: inset 3px 0 0 var(--color-primary-light);
+  color: var(--color-text-muted);
+}
+
+.group-variant-row.row-inactive td:not(:last-child) {
+  opacity: 0.6;
+}
+
+/* =========================
+   Badges
+   ========================= */
+
+.status-badge,
+.count-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: var(--radius-full);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+.status-badge.default,
+.count-pill.primary {
+  background: var(--color-primary-light);
+  color: var(--color-primary);
+}
+
+.status-badge.neutral,
+.count-pill {
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border-light);
+}
+
+.status-badge.neutral {
+  background: var(--color-hover-bg);
+  border-color: transparent;
+}
+
+.status-badge.active,
+.count-pill.success {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+  border-color: transparent;
+}
+
+.status-badge.inactive,
+.count-pill.danger {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  border-color: transparent;
+}
+
+.count-pill.primary {
+  border-color: transparent;
+}
+
+/* =========================
+   States
+   ========================= */
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: 50px var(--spacing-xl);
+  text-align: center;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.empty-state strong {
+  font-size: var(--font-size-md);
+  color: var(--color-text-primary);
+}
+
+.empty-state .primary-button {
+  margin-top: var(--spacing-md);
+}
+
+.error-state,
+.success-state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-lg);
+  margin-bottom: var(--spacing-lg);
+  padding: var(--spacing-md) var(--spacing-lg);
+  border-radius: var(--radius-lg);
+  font-size: var(--font-size-sm);
+}
+
+.error-state {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+.success-state {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+}
+
+/* =========================
+   Responsive
+   ========================= */
+
+@media (max-width: 900px) {
+  .filter-card {
+    flex-wrap: wrap;
+  }
+
+  .search-box {
+    flex-basis: 100%;
+    max-width: none;
+  }
+}
+
+@media (max-width: 700px) {
+  .page-header,
+  .filter-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .page-header {
+    align-items: flex-start;
+  }
+
+  .filter-card select {
+    width: 100%;
+  }
+
+  .error-state {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+.cell-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cell-info small {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+
+.quantity-badge,
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+.quantity-badge.in-stock,
+.status-badge.active {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+}
+
+.quantity-badge.low-stock {
+  background: var(--color-warning-bg, #fef3c7);
+  color: var(--color-warning, #92400e);
+}
+
+.quantity-badge.out-of-stock {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+.status-badge.inactive {
+  background: var(--color-hover-bg);
+  color: var(--color-text-secondary);
+}
+
+
+
+/* Inventory Stock specific layout */
+
+.stock-table-wrapper {
+  overflow-x: auto;
+}
+
+.stock-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 1100px;
+}
+
+.stock-group-details {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.stock-group-details strong {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.stock-table .item-group-row > td {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  vertical-align: middle;
+}
+
+.stock-table .group-variant-row > td {
+  padding-top: 7px;
+  padding-bottom: 7px;
+  vertical-align: middle;
+}
+
+.stock-table .col-toggle {
+  min-width: 76px;
+  white-space: nowrap;
+}
+
+.stock-table .expand-button {
+  width: 28px;
+  height: 28px;
+}
+
+.stock-table .expand-button svg {
+  width: 14px;
+  height: 14px;
+}
+
+.group-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.group-summary em {
+  font-style: normal;
+}
+
+.count-pill.low-stock {
+  background: var(--color-warning-bg, #fef3c7);
+  color: var(--color-warning, #92400e);
+}
+
+.count-pill.out-of-stock {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+.stock-table .action-buttons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.stock-table .action-button {
+  padding: 4px 9px;
+}
+
+.stock-table .action-button.delete:hover:not(:disabled) {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+/* Preserve the grouped table on smaller screens. */
+@media (max-width: 900px) {
+  .stock-table-wrapper {
+    overflow-x: auto;
+  }
+}
+
 </style>

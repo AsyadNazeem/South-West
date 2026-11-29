@@ -189,6 +189,7 @@ onBeforeUnmount(() => {
         <table>
           <thead>
             <tr>
+              <th class="row-number" scope="col">#</th>
               <th>Invoice Number</th>
               <th>Order Number</th>
               <th>Customer</th>
@@ -200,7 +201,8 @@ onBeforeUnmount(() => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="invoice in invoices" :key="invoice.id">
+            <tr v-for="(invoice, index) in invoices" :key="invoice.id">
+              <td class="row-number">{{ (page - 1) * pageSize + index + 1 }}</td>
               <td><strong>{{ invoice.invoice_number }}</strong></td>
               <td>{{ invoice.order_number || '-' }}</td>
               <td>{{ invoice.customer_name || '-' }}</td>
@@ -296,4 +298,19 @@ td strong { color: var(--color-primary); font-weight: var(--font-weight-bold); }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 1180px) { .filters-card { grid-template-columns: repeat(2, minmax(0, 1fr)); } .refresh-button { justify-self: start; } }
 @media (max-width: 640px) { .filters-card { grid-template-columns: 1fr; padding: 13px; } .refresh-button { width: 100%; } th, td { padding: 12px 14px; } }
+
+/* Row numbering */
+th.row-number,
+td.row-number {
+  width: 48px;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+td.row-number {
+  font-weight: 600;
+  color: var(--color-text-secondary, #64748b);
+}
+
 </style>

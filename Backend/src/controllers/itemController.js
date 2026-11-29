@@ -218,7 +218,25 @@ const getAdminItemMedia = async (req, res) => {
             ],
             distinct: true,
             subQuery: false,
-            order: [['item_name', 'ASC'], ['id', 'ASC']],
+            // Latest media upload first, before pagination.
+            order: [
+                [
+                    Sequelize.literal(`GREATEST(
+                        COALESCE(
+                            (SELECT MAX(im.created_at)
+                             FROM item_images AS im
+                             WHERE im.item_id = Item.id),
+                            '1000-01-01 00:00:00'
+                        ),
+                        COALESCE(
+                            video.created_at,
+                            '1000-01-01 00:00:00'
+                        )
+                    )`),
+                    'DESC'
+                ],
+                ['id', 'DESC']
+            ],
             limit: pageSize,
             offset: (page - 1) * pageSize
         });

@@ -18,6 +18,7 @@ const errorMessage = ref('')
 
 const images = ref([])
 const videos = ref([])
+const mediaOrder = ref([])
 
 const search = ref('')
 const videoFilter = ref('')
@@ -53,6 +54,7 @@ const loadMedia = async (silent = false) => {
 
   if (response) {
     const groups = response.data?.data || []
+    mediaOrder.value = groups.map(group => group.id)
     images.value = groups.flatMap(group => (group.images || []).map(image => ({
       ...image,
       item: { id: group.id, item_code: group.item_code, item_name: group.item_name }
@@ -65,6 +67,7 @@ const loadMedia = async (silent = false) => {
   } else {
     images.value = []
     videos.value = []
+    mediaOrder.value = []
   }
 
   loading.value = false
@@ -118,7 +121,10 @@ const groups = computed(() => {
     ensure(video.item_id, video.item).video = video
   })
 
-  return [...map.values()]
+  // Preserve the backend's latest-first ordering.
+  return mediaOrder.value
+      .map(itemId => map.get(itemId))
+      .filter(Boolean)
 })
 
 const filteredGroups = computed(() => {

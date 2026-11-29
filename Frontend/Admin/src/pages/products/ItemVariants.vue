@@ -38,35 +38,7 @@ function getData(response) {
 // Search & Filters
 // ==========================================
 
-const filteredVariants = computed(() => {
-  const term = search.value.trim().toLowerCase()
-
-  return variants.value.filter(v => {
-    const matchesSearch =
-      !term ||
-      [
-        v.variant_sku,
-        v.variant_name,
-        v.qb_item_code,
-        v.item?.item_code,
-        v.item?.item_name
-      ].some(x => String(x || '').toLowerCase().includes(term))
-
-    const matchesStatus =
-      statusFilter.value === 'all' ||
-      (statusFilter.value === 'active'
-        ? Boolean(v.is_active)
-        : !v.is_active)
-
-    const matchesDefault =
-      defaultFilter.value === 'all' ||
-      (defaultFilter.value === 'default'
-        ? Boolean(v.is_default)
-        : !v.is_default)
-
-    return matchesSearch && matchesStatus && matchesDefault
-  })
-})
+const filteredVariants = computed(() => variants.value)
 
 const groupedVariants = computed(() => {
   const groups = new Map()
@@ -172,13 +144,12 @@ async function loadAllVariants() {
     if (!paginationRequestSequence.isCurrent(requestId)) return
     variants.value = getData(response)
 
-    expandedItemIds.value = new Set(
-      variants.value
-        .map(variant => String(variant.item_id ?? variant.item?.id ?? ''))
-        .filter(Boolean)
-    )
+    expandedItemIds.value = new Set()
 
-    pagination.value = response.data?.pagination || { total: variants.value.length, totalPages: 1 }
+    pagination.value = response.data?.pagination || {
+      total: groupedVariants.value.length,
+      totalPages: 1
+    }
   } catch (e) {
     if (!paginationRequestSequence.isCurrent(requestId)) return
     error.value =
@@ -377,7 +348,7 @@ onMounted(loadAllVariants)
           <tbody>
 
           <template
-            v-for="group in groupedVariants"
+            v-for="(group, groupIndex) in groupedVariants"
             :key="group.id"
           >
 
@@ -401,6 +372,9 @@ onMounted(loadAllVariants)
                     <path d="M6 3.5l4.5 4.5L6 12.5" />
                   </svg>
                 </button>
+                <span class="group-number">
+                  {{ (page - 1) * pageSize + groupIndex + 1 }}
+                </span>
               </td>
 
               <td colspan="4">
@@ -460,7 +434,7 @@ onMounted(loadAllVariants)
 
             <!-- Variant rows -->
             <tr
-              v-for="variant in group.variants"
+              v-for="(variant, variantIndex) in group.variants"
               v-show="expandedItemIds.has(group.id)"
               :key="variant.id"
               class="group-variant-row"
@@ -468,7 +442,7 @@ onMounted(loadAllVariants)
             >
 
               <td class="col-toggle">
-                {{ (page - 1) * pageSize + filteredVariants.findIndex(entry => entry.id === variant.id) + 1 }}
+                {{ (page - 1) * pageSize + groupIndex + 1 }}.{{ variantIndex + 1 }}
               </td>
 
               <td>
@@ -535,6 +509,8 @@ onMounted(loadAllVariants)
       </div>
 
       <AppPagination
+        page-size-label="Products per page"
+        item-label="products"
         :page="page"
         :page-size="pageSize"
         :total="pagination.total"
@@ -550,6 +526,20 @@ onMounted(loadAllVariants)
 </template>
 
 <style scoped>
+.group-number {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.item-group-row .col-toggle,
+.group-variant-row .col-toggle {
+  min-width: 76px;
+  white-space: nowrap;
+}
+
 .page-container {
   width: 100%;
   font-family: var(--font-family);

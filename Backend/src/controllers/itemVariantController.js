@@ -2,7 +2,7 @@
 'use strict';
 
 const { SpecificationConflict } = require('../services/specificationOptions');
-const { Op } = require('sequelize');
+const { Op, Sequelize } = require('sequelize');
 const {
     sequelize,
     Item,
@@ -253,29 +253,93 @@ const getAdminItemVariants = async (req, res) => {
         if (req.query.default === 'default') where.is_default = true;
         if (req.query.default === 'non_default') where.is_default = false;
 
-        const result = await ItemVariant.findAndCountAll({
-            where,
-            include: [{
-                model: Item,
-                as: 'item',
-                attributes: ['id', 'item_code', 'item_name'],
-                required: true
-            }],
-            distinct: true,
-            order: [['created_at', sortOrder], ['id', sortOrder]],
-            limit: pageSize,
-            offset: (page - 1) * pageSize
+        const itemInclude = () => ({
+            model: Item,
+            as: 'item',
+            attributes: ['id', 'item_code', 'item_name'],
+            required: true
         });
 
-        const variants = result.rows.map(variant => variant.toJSON());
+        // Count distinct parent products, not individual variants.
+        const total = await ItemVariant.count({
+            where,
+            include: [{
+                ...itemInclude(),
+                attributes: []
+            }],
+            distinct: true,
+            col: 'item_id'
+        });
+
+        // Paginate matching parent products.
+        const dateFunction = sortOrder === 'DESC' ? 'MAX' : 'MIN';
+
+        const groupDate = Sequelize.fn(
+            dateFunction,
+            Sequelize.col('ItemVariant.created_at')
+        );
+
+        const productRows = await ItemVariant.findAll({
+            where,
+            attributes: [
+                'item_id',
+                [groupDate, 'group_date']
+            ],
+            include: [{
+                ...itemInclude(),
+                attributes: []
+            }],
+            group: ['ItemVariant.item_id'],
+            order: [
+                [groupDate, sortOrder],
+                ['item_id', sortOrder]
+            ],
+            limit: pageSize,
+            offset: (page - 1) * pageSize,
+            subQuery: false,
+            raw: true
+        });
+
+        const productIds = productRows.map(row => row.item_id);
+
+        // Retrieve all matching variants for the selected products.
+        const rows = productIds.length
+            ? await ItemVariant.findAll({
+                where: {
+                    [Op.and]: [
+                        where,
+                        { item_id: { [Op.in]: productIds } }
+                    ]
+                },
+                include: [itemInclude()],
+                order: [
+                    ['created_at', sortOrder],
+                    ['id', sortOrder]
+                ]
+            })
+            : [];
+
+        // Preserve the parent product pagination order.
+        const variantsByItem = new Map(
+            productIds.map(id => [String(id), []])
+        );
+
+        for (const row of rows) {
+            variantsByItem.get(String(row.item_id))
+                ?.push(row.toJSON());
+        }
+
+        const variants = productIds.flatMap(
+            id => variantsByItem.get(String(id)) || []
+        );
 
         return res.status(200).json({
             data: variants,
             pagination: {
                 page,
                 pageSize,
-                total: result.count,
-                totalPages: Math.ceil(result.count / pageSize)
+                total,
+                totalPages: Math.ceil(total / pageSize)
             }
         });
     } catch (error) {

@@ -191,6 +191,7 @@ onMounted(loadPromotions)
         <table>
           <thead>
             <tr>
+              <th class="row-number" scope="col">#</th>
               <th>Promo code</th>
               <th>Discount</th>
               <th>Usage</th>
@@ -202,7 +203,8 @@ onMounted(loadPromotions)
           </thead>
 
           <tbody>
-            <tr v-for="promotion in filteredPromotions" :key="promotion.id">
+            <tr v-for="(promotion, index) in filteredPromotions" :key="promotion.id">
+              <td class="row-number">{{ (page - 1) * pageSize + index + 1 }}</td>
               <td>
                 <div class="code">{{ promotion.promotion_code }}</div>
                 <div class="promotion-name">{{ promotion.promotion_name }}</div>
@@ -492,4 +494,19 @@ tbody tr:hover {
   .filters { flex-direction: column; }
   .filters input { min-width: 0; }
 }
+
+/* Row numbering */
+th.row-number,
+td.row-number {
+  width: 48px;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+td.row-number {
+  font-weight: 600;
+  color: var(--color-text-secondary, #64748b);
+}
+
 </style>

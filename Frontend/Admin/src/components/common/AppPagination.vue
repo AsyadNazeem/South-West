@@ -1,10 +1,10 @@
 <template>
   <div class="table-pagination" aria-label="Table pagination">
     <div class="summary">
-      {{ totalItems === 0 ? 'Showing 0 of 0' : `Showing ${firstItem}–${lastItem} of ${totalItems}` }}
+      {{ totalItems === 0 ? 'Showing 0 of 0' : `Showing ${firstItem}–${lastItem} of ${totalItems}` }}{{ itemLabel ? ` ${itemLabel}` : '' }}
     </div>
     <label class="page-size">
-      Rows per page
+      {{ pageSizeLabel }}
       <select :value="currentPageSize" :disabled="loading" @change="onPageSizeChange">
         <option v-for="size in validPageSizeOptions" :key="size" :value="size">{{ size }}</option>
       </select>
@@ -26,7 +26,9 @@ const props = defineProps({
   total: { type: Number, default: 0 },
   totalPages: { type: Number, default: null },
   pageSizeOptions: { type: Array, default: () => [10, 25, 50, 100] },
-  loading: { type: Boolean, default: false }
+  loading: { type: Boolean, default: false },
+  pageSizeLabel: { type: String, default: 'Rows per page' },
+  itemLabel: { type: String, default: '' }
 })
 const emit = defineEmits(['update:page', 'update:pageSize'])
 

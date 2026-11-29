@@ -243,7 +243,10 @@ onMounted(loadDashboard)
             <span class="stock-count">{{ formatNumber(item.stock) }} <small>left</small></span>
           </router-link>
         </div>
-        <p v-if="lowStockItems.length" class="list-footnote">Showing up to 10 items needing attention</p>
+        <p v-if="lowStockItems.length" class="list-footnote">
+          Showing {{ lowStockItems.length }} stock alerts
+          <span v-if="lowStockItems.length > 5"> · Scroll to view more</span>
+        </p>
       </article>
     </section>
 
@@ -295,7 +298,7 @@ onMounted(loadDashboard)
 .green { color: #16835c; background: #e8f6ef; }.blue { color: #3773c5; background: #edf4ff; }.violet { color: #8058c9; background: #f2edff; }.amber { color: #b7791f; background: #fff5df; }
 .stat-value { display: block; margin-top: 14px; font-size: clamp(20px, 2.2vw, 27px); line-height: 1.15; font-weight: 750; letter-spacing: -.025em; }
 .stat-note { display: block; margin-top: 6px; color: var(--color-text-muted); font-size: 11px; }
-.dashboard-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(300px, .9fr); gap: 16px; margin-bottom: 16px; align-items: stretch; }
+.dashboard-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(300px, .9fr); gap: 16px; margin-bottom: 16px; align-items: start; }
 .dashboard-card { padding: 20px; }
 .card-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 14px; }
 .card-title-line { display: flex; align-items: center; gap: 9px; }
@@ -320,7 +323,38 @@ onMounted(loadDashboard)
 .chart-permission { display: flex; align-items: center; gap: 12px; min-height: 190px; padding: 20px; color: var(--color-text-secondary); font-size: 12px; line-height: 1.6; }
 .chart-permission > svg { flex: 0 0 auto; color: var(--color-primary); }.chart-permission strong { color: var(--color-text-primary); }
 .text-button { display: inline-flex; align-items: center; gap: 4px; color: var(--color-primary); font-size: 11px; font-weight: 650; text-decoration: none; white-space: nowrap; }.text-button:hover { text-decoration: underline; }
-.stock-list { display: flex; flex-direction: column; }
+/* Keep stock alerts compact without hiding any items. */
+.stock-list {
+    display: flex;
+    flex-direction: column;
+    max-height: 260px;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 8px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-border-light) transparent;
+}
+
+.stock-list > .stock-item {
+    flex-shrink: 0;
+}
+
+.stock-list::-webkit-scrollbar {
+    width: 5px;
+}
+
+.stock-list::-webkit-scrollbar-thumb {
+    background: var(--color-border-light);
+    border-radius: 10px;
+}
+
+.stock-list::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.stock-item:hover {
+    background: var(--color-hover-bg);
+}
 .stock-item { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 11px 0; border-bottom: 1px solid var(--color-border-light); color: inherit; text-decoration: none; }.stock-item:last-child { border-bottom: 0; }
 .stock-indicator { display: grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; border-radius: 9px; background: #fff5df; color: #b7791f; }.stock-indicator.critical { background: #fff0f0; color: var(--color-danger, #b91c1c); }
 .stock-info { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }.stock-info strong { overflow: hidden; font-size: 11px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }.stock-info small { color: var(--color-text-muted); font-size: 10px; }

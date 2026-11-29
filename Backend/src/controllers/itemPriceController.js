@@ -1,5 +1,5 @@
 
-const { Op } = require('sequelize');
+const { Op, Sequelize } = require('sequelize');
 const {
     ItemPrice,
     ItemPaymentPrice,
@@ -176,6 +176,88 @@ const getItemPrices = async (req, res) => {
         if (req.query.type && req.query.type !== 'all') where.price_type = req.query.type;
         if (req.query.status === 'active') where.is_active = true;
         if (req.query.status === 'inactive') where.is_active = false;
+        // Product-level pagination for the Admin price listing.
+        if (paginationEnabled && req.query.groupBy === 'product') {
+            const itemInclude = () => ({
+                model: Item,
+                as: 'item',
+                attributes: [],
+                required: false
+            });
+
+            // Count matching parent products.
+            const total = await ItemPrice.count({
+                where,
+                include: [itemInclude()],
+                distinct: true,
+                col: 'item_id'
+            });
+
+            // Preserve newest-first ordering using the latest
+            // matching price record belonging to each product.
+            const latestPrice = Sequelize.fn(
+                'MAX',
+                Sequelize.col('ItemPrice.id')
+            );
+
+            const productRows = await ItemPrice.findAll({
+                where,
+                attributes: [
+                    'item_id',
+                    [latestPrice, 'latest_price_id']
+                ],
+                include: [itemInclude()],
+                group: ['ItemPrice.item_id'],
+                order: [
+                    [latestPrice, 'DESC'],
+                    ['item_id', 'DESC']
+                ],
+                limit: pageSize,
+                offset: (page - 1) * pageSize,
+                subQuery: false,
+                raw: true
+            });
+
+            const productIds = productRows.map(row => row.item_id);
+
+            // Fetch every matching price for the selected products.
+            const rows = productIds.length
+                ? await ItemPrice.findAll({
+                    where: {
+                        [Op.and]: [
+                            where,
+                            { item_id: { [Op.in]: productIds } }
+                        ]
+                    },
+                    include: getPriceInclude(),
+                    order: [['id', 'DESC']]
+                })
+                : [];
+
+            const pricesByItem = new Map(
+                productIds.map(id => [String(id), []])
+            );
+
+            for (const row of rows) {
+                pricesByItem.get(String(row.item_id))?.push(row);
+            }
+
+            const prices = productIds.flatMap(
+                id => pricesByItem.get(String(id)) || []
+            );
+
+            return res.status(200).json({
+                message: 'Item prices retrieved successfully',
+                data: prices,
+                pagination: {
+                    page,
+                    pageSize,
+                    total,
+                    totalPages: Math.ceil(total / pageSize)
+                }
+            });
+        }
+
         const result = await ItemPrice.findAndCountAll({
             where,
             include: getPriceInclude(),

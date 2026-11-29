@@ -29,6 +29,102 @@ const getInventoryStocks = async (req, res) => {
     if (req.query.level === 'out') where[Op.and] = [literal('(quantity_on_hand - quantity_reserved) <= 0')];
     if (req.query.level === 'low') where[Op.and] = [literal('(quantity_on_hand - quantity_reserved) > 0 AND reorder_level > 0 AND (quantity_on_hand - quantity_reserved) <= reorder_level')];
     if (req.query.level === 'ok') where[Op.and] = [literal('(quantity_on_hand - quantity_reserved) > 0 AND (reorder_level <= 0 OR (quantity_on_hand - quantity_reserved) > reorder_level)')];
+    // Product-level pagination for the Admin stock listing.
+    if (paginationEnabled && req.query.groupBy === 'product') {
+      if (req.query.status === 'active') where.is_active = true;
+      if (req.query.status === 'inactive') where.is_active = false;
+
+      const includes = () => [
+        {
+          model: Item,
+          as: 'item',
+          attributes: ['id', 'item_code', 'item_name']
+        },
+        {
+          model: InventoryLocation,
+          as: 'location',
+          attributes: ['id', 'code', 'name', 'location_type']
+        },
+        {
+          model: ItemVariant,
+          as: 'variant',
+          attributes: ['id', 'variant_sku', 'variant_name']
+        }
+      ];
+
+      const groupingIncludes = () =>
+        includes().map(entry => ({
+          ...entry,
+          attributes: []
+        }));
+
+      const total = await InventoryStock.count({
+        where,
+        include: groupingIncludes(),
+        distinct: true,
+        col: 'item_id'
+      });
+
+      const { fn, col } = require('sequelize');
+      const latestStock = fn('MAX', col('InventoryStock.id'));
+
+      const productRows = await InventoryStock.findAll({
+        where,
+        attributes: [
+          'item_id',
+          [latestStock, 'latest_stock_id']
+        ],
+        include: groupingIncludes(),
+        group: ['InventoryStock.item_id'],
+        order: [
+          [latestStock, 'DESC'],
+          ['item_id', 'DESC']
+        ],
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+        subQuery: false,
+        raw: true
+      });
+
+      const productIds = productRows.map(row => row.item_id);
+
+      const rows = productIds.length
+        ? await InventoryStock.findAll({
+            where: {
+              [Op.and]: [
+                where,
+                { item_id: { [Op.in]: productIds } }
+              ]
+            },
+            include: includes(),
+            order: [['id', 'DESC']]
+          })
+        : [];
+
+      const stocksByItem = new Map(
+        productIds.map(id => [String(id), []])
+      );
+
+      for (const row of rows) {
+        stocksByItem.get(String(row.item_id))?.push(row);
+      }
+
+      const stocks = productIds.flatMap(
+        id => stocksByItem.get(String(id)) || []
+      );
+
+      return res.status(200).json({
+        message: 'Inventory stocks retrieved successfully',
+        data: stocks,
+        pagination: {
+          page,
+          pageSize,
+          total,
+          totalPages: Math.ceil(total / pageSize)
+        }
+      });
+    }
+
     const result = await InventoryStock.findAndCountAll({
       where,
       include: [

@@ -540,7 +540,8 @@ onBeforeUnmount(() => {
 
           <tr>
 
-            <th>
+            <th class="row-number" scope="col">#</th>
+              <th>
               Delivery
             </th>
 
@@ -583,9 +584,10 @@ onBeforeUnmount(() => {
           <tbody>
 
           <tr
-              v-for="delivery in filteredDeliveries"
+              v-for="(delivery, index) in filteredDeliveries"
               :key="delivery.id"
           >
+              <td class="row-number">{{ (page - 1) * pageSize + index + 1 }}</td>
 
             <!-- Delivery -->
 
@@ -1310,4 +1312,19 @@ tbody tr:last-child td {
     min-width: 180px;
   }
 }
+
+/* Row numbering */
+th.row-number,
+td.row-number {
+  width: 48px;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+td.row-number {
+  font-weight: 600;
+  color: var(--color-text-secondary, #64748b);
+}
+
 </style>

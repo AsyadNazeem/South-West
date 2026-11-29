@@ -397,7 +397,8 @@ onBeforeUnmount(() => {
 
         <thead>
         <tr>
-          <th>Payment Reference</th>
+          <th class="row-number" scope="col">#</th>
+              <th>Payment Reference</th>
           <th>Order</th>
           <th>Method</th>
           <th>Amount</th>
@@ -411,9 +412,10 @@ onBeforeUnmount(() => {
         <tbody>
 
         <tr
-            v-for="payment in filteredPayments"
+            v-for="(payment, index) in filteredPayments"
             :key="payment.id"
         >
+              <td class="row-number">{{ (page - 1) * pageSize + index + 1 }}</td>
 
           <!-- Payment Reference -->
           <td>
@@ -505,7 +507,7 @@ onBeforeUnmount(() => {
         <!-- Empty -->
         <tr v-if="filteredPayments.length === 0">
           <td
-              colspan="8"
+              colspan="9"
               class="empty-state"
           >
             <strong>
@@ -1157,6 +1159,21 @@ tbody tr:last-child td {
   .payment-detail-grid {
     grid-template-columns: 1fr;
   }
+}
+
+
+/* Row numbering */
+th.row-number,
+td.row-number {
+  width: 48px;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+td.row-number {
+  font-weight: 600;
+  color: var(--color-text-secondary, #64748b);
 }
 
 </style>
