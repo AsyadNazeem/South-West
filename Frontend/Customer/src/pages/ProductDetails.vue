@@ -4900,7 +4900,14 @@ onMounted(loadProduct)
   }
 
   .main-image {
+    width: 100%;
+    max-width: 380px;
     max-height: 380px;
+    margin-inline: auto;
+  }
+
+  .thumbnails {
+    justify-content: center;
   }
 
   .delivery-panel {

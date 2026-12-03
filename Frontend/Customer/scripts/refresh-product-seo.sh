@@ -8,10 +8,13 @@ LIVE="${SW_SEO_LIVE:-$HOME/public_html}"
 API="${SW_SEO_API:-https://api.southwest.lk/api}"
 LOCK="${SW_SEO_LOCK:-$HOME/southwest-customer-publish.lock}"
 
+RECOVERY="${SW_SEO_RECOVERY_ROOT:-$(dirname "$LIVE")/.$(basename "$LIVE")-seo-recovery}"
+PUBLISHER_LOCK="${SW_SEO_PUBLISHER_LOCK:-$(dirname "$LIVE")/.$(basename "$LIVE")-seo-publisher.lock}"
+
 MODE="${1:---dry-run}"
 
 case "$MODE" in
-    --dry-run|--publish) ;;
+    --dry-run|--publish|--recover-only) ;;
     *) echo "Invalid execution mode"; exit 1 ;;
 esac
 
@@ -25,6 +28,16 @@ exec 9>"$LOCK"
 
 if ! flock -n 9; then
     echo "Another publishing process is running. Skipping."
+    exit 0
+fi
+
+if [ "$MODE" = "--recover-only" ]; then
+    python3 "$SOURCE/scripts/refresh-product-seo.py" \
+        --live "$LIVE" \
+        --recovery-root "$RECOVERY" \
+        --lock "$PUBLISHER_LOCK" \
+        --recover-only
+
     exit 0
 fi
 
@@ -47,6 +60,9 @@ VITE_API_URL="$API" \
 ARGS=(
     --stage "$STAGE/dist"
     --live "$LIVE"
+    --node "$NODE"
+    --recovery-root "$RECOVERY"
+    --lock "$PUBLISHER_LOCK"
 )
 
 if [ "$MODE" = "--publish" ]; then

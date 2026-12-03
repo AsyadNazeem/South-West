@@ -111,31 +111,106 @@ async function fetchProducts() {
 }
 
 async function fetchVariants(product) {
-  try {
-    const response = await fetch(
-      `${apiBase}/store/products/${encodeURIComponent(product.id)}/variants`,
-      { signal: AbortSignal.timeout(15000) }
-    )
+  const maxAttempts = 3
+  const timeoutMs = 15000
 
-    if (!response.ok) {
-      throw new Error(`Variant API returned HTTP ${response.status}`)
+  const url =
+    `${apiBase}/store/products/${encodeURIComponent(product.id)}/variants`
+
+  let lastError
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let retryable = false
+
+    try {
+      let response
+
+      try {
+        response = await fetch(url, {
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+      } catch (error) {
+        retryable =
+          error.name === 'TimeoutError' ||
+          error.name === 'AbortError' ||
+          error instanceof TypeError
+
+        throw error
+      }
+
+      if (!response.ok) {
+        retryable =
+          response.status === 429 ||
+          response.status >= 500
+
+        // Release the unused response body before retrying.
+        if (response.body) {
+          await response.body.cancel().catch(() => {})
+        }
+
+        throw new Error(
+          `Variant API returned HTTP ${response.status}`
+        )
+      }
+
+      let payload
+
+      try {
+        payload = await response.json()
+      } catch (error) {
+        retryable =
+          error.name === 'TimeoutError' ||
+          error.name === 'AbortError' ||
+          error instanceof TypeError
+
+        throw error
+      }
+
+      if (
+        !payload ||
+        payload.success === false ||
+        !Array.isArray(payload.data)
+      ) {
+        throw new Error(
+          'Variant API returned an unexpected response.'
+        )
+      }
+
+      return payload.data.filter(
+        variant => variant?.is_active !== false
+      )
+
+    } catch (error) {
+      lastError = error
+
+      if (!retryable || attempt === maxAttempts) {
+        break
+      }
+
+      const delayMs = 1000 * (2 ** (attempt - 1))
+
+      console.warn(
+        `Variant request for product ${product.id} failed ` +
+        `(attempt ${attempt}/${maxAttempts}): ${error.message}. ` +
+        `Retrying in ${delayMs}ms.`
+      )
+
+      await new Promise(
+        resolve => setTimeout(resolve, delayMs)
+      )
     }
-
-    const payload = await response.json()
-
-    if (!payload || payload.success === false || !Array.isArray(payload.data)) {
-      throw new Error('Variant API returned an unexpected response.')
-    }
-
-    return payload.data.filter(variant => variant?.is_active !== false)
-  } catch (error) {
-    if (strictRefresh) throw error
-
-    console.warn(
-      `Could not retrieve variants for product ${product.id}: ${error.message}`
-    )
-    return null
   }
+
+  if (strictRefresh) {
+    throw lastError
+  }
+
+  console.warn(
+    `Could not retrieve variants for product ${product.id}: ` +
+    `${lastError.message}`
+  )
+
+  return null
 }
 
 function getActualProductImage(product) {
@@ -156,6 +231,272 @@ function createStaticProductData(product, variants) {
     .replaceAll('<', '\\u003c')
     .replaceAll('>', '\\u003e')
     .replaceAll('&', '\\u0026')
+}
+
+function createVisibleProductSpecifications(product, variant) {
+  const rows = []
+
+  function cleanText(value) {
+    if (typeof value !== 'string') return ''
+
+    const text = value.trim()
+
+    if (!text || text.length > 160) return ''
+
+    if (/^(?:any|n\/a|na|none|null|undefined|unknown|-)$/i.test(text)) {
+      return ''
+    }
+
+    if (/[<>\u0000-\u001f\u007f]/.test(text)) {
+      return ''
+    }
+
+    return text
+  }
+
+  function add(label, value) {
+    const text = cleanText(value)
+
+    if (text) {
+      rows.push([label, text])
+    }
+  }
+
+  const attributes =
+    variant?.attributes &&
+    typeof variant.attributes === 'object' &&
+    !Array.isArray(variant.attributes)
+      ? variant.attributes
+      : {}
+
+  if (variant) {
+    add('Variant SKU', variant.variant_sku)
+    add('Model', attributes.Model)
+
+    const capacity = cleanText(attributes.Capacity)
+
+    if (
+      /^\d+(?:\.\d+)?\s*(?:MB|GB|TB)$/i.test(capacity) &&
+      parseFloat(capacity) > 0
+    ) {
+      add('Capacity', capacity)
+    }
+
+    const cableLength = cleanText(
+      attributes['Cable Length']
+    )
+
+    if (
+      /^\d+(?:\.\d+)?\s*(?:mm|cm|m)$/i.test(cableLength) &&
+      parseFloat(cableLength) > 0
+    ) {
+      add('Cable Length', cableLength)
+    }
+
+    const storageType = cleanText(
+      attributes['Storage Type']
+    )
+
+    if (/^(?:SSD|HDD|NVME|SATA)$/i.test(storageType)) {
+      add('Storage Type', storageType)
+    }
+
+    const ramType = cleanText(attributes['RAM Type'])
+
+    if (/^DDR[345]$/i.test(ramType)) {
+      add('RAM Type', ramType)
+    }
+
+    add('Processor', attributes.Processor)
+
+    const wireless = attributes.Wireless
+
+    if (
+      wireless === true ||
+      (
+        typeof wireless === 'string' &&
+        wireless.trim().toLowerCase() === 'true'
+      )
+    ) {
+      add('Wireless', 'Yes')
+    } else if (
+      wireless === false ||
+      (
+        typeof wireless === 'string' &&
+        wireless.trim().toLowerCase() === 'false'
+      )
+    ) {
+      add('Wireless', 'No')
+    }
+  }
+
+  const variantCondition = cleanText(
+    attributes.Condition
+  )
+
+  const productCondition = cleanText(
+    product.condition
+  )
+
+  const condition =
+    variantCondition || productCondition
+
+  if (
+    /^(?:new|used|refurbished)$/i.test(condition) &&
+    (
+      !variantCondition ||
+      !productCondition ||
+      variantCondition.toLowerCase() ===
+        productCondition.toLowerCase()
+    )
+  ) {
+    add('Condition', condition)
+  }
+
+  const warranty = cleanText(product.warranty)
+
+  if (
+    /^[1-9]\d*\s+(?:month|months|year|years)$/i.test(warranty)
+  ) {
+    add('Warranty', warranty)
+  }
+
+  if (!rows.length) return ''
+
+  const heading = variant
+    ? 'Selected variant specifications'
+    : 'Product information'
+
+  return `
+    <section class="static-product-specifications">
+      <h2>${escapeHtml(heading)}</h2>
+      <dl>
+        ${rows.map(([label, value]) => `
+          <dt><strong>${escapeHtml(label)}</strong></dt>
+          <dd>${escapeHtml(value)}</dd>
+        `).join('')}
+      </dl>
+    </section>`
+}
+
+function createVisibleProductDetails(product, productSchema) {
+  const name = String(
+    product.item_name ||
+    product.name ||
+    product.product_name ||
+    'Product'
+  ).trim() || 'Product'
+
+  const brand = String(
+    product.brand_name ||
+    (typeof product.brand === 'string'
+      ? product.brand
+      : product.brand?.name) ||
+    ''
+  ).trim()
+
+  const sku = String(
+    product.item_code || product.sku || ''
+  ).trim()
+
+  const offer = productSchema?.offers
+
+  let image = ''
+
+  const primaryImage = Array.isArray(product.images)
+    ? product.images.find(item => item?.is_primary) ||
+      product.images[0]
+    : null
+
+  for (const source of [
+    product.image,
+    product.image_url,
+    primaryImage?.url
+  ]) {
+    if (typeof source !== 'string' || !source.trim()) {
+      continue
+    }
+
+    try {
+      const url = new URL(source, SITE_URL)
+
+      if (
+        url.protocol === 'https:' &&
+        !url.username &&
+        !url.password &&
+        url.pathname !== '/' &&
+        url.pathname !== '/SWShareImage.png'
+      ) {
+        image = url.href
+        break
+      }
+    } catch {
+      // Ignore invalid catalog image URLs.
+    }
+  }
+
+  const price = offer?.price
+    ? Number(offer.price)
+    : NaN
+
+  const formattedPrice =
+    Number.isFinite(price) && price > 0
+      ? `LKR ${price.toLocaleString('en-LK', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2
+        })}`
+      : ''
+
+  const availability =
+    offer?.availability === 'https://schema.org/InStock'
+      ? 'In stock'
+      : offer?.availability === 'https://schema.org/OutOfStock'
+        ? 'Out of stock'
+        : ''
+
+  return `
+    <section class="static-product-details">
+      <h1>${escapeHtml(name)}</h1>
+
+      ${image ? `
+        <img
+          src="${escapeHtml(image)}"
+          alt="${escapeHtml(name)}"
+          style="display:block;max-width:100%;width:360px;height:auto;object-fit:contain;"
+        />
+      ` : ''}
+
+      ${formattedPrice ? `
+        <p class="static-product-price">
+          <strong>${escapeHtml(formattedPrice)}</strong>
+        </p>
+      ` : ''}
+
+      ${availability ? `
+        <p class="static-product-availability">
+          ${escapeHtml(availability)}
+        </p>
+      ` : ''}
+
+      ${brand ? `
+        <p>
+          <strong>Brand:</strong>
+          ${escapeHtml(brand)}
+        </p>
+      ` : ''}
+
+      ${sku ? `
+        <p>
+          <strong>Product SKU:</strong>
+          ${escapeHtml(sku)}
+        </p>
+      ` : ''}
+
+      <p>
+        Enable JavaScript to check current prices,
+        availability and purchasing options.
+      </p>
+    </section>`
 }
 
 function createProductHtml(template, product, variant, variants) {
@@ -243,10 +584,8 @@ function createProductHtml(template, product, variant, variants) {
         <span aria-hidden="true">/</span>
         <span aria-current="page">${escapeHtml(name)}</span>
       </nav>
-      <section class="state-message">
-        <h1>${escapeHtml(name)}</h1>
-        <p>Product details require JavaScript to load.</p>
-      </section>
+      ${createVisibleProductDetails(product, productSchema)}
+      ${createVisibleProductSpecifications(product, variant)}
     </main>`
 
   const appContainer = '<div id="app"></div>'
