@@ -15,8 +15,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '26'
-      - name: Install locked Backend dependencies
-        run: npm ci --prefix Backend
+      - name: Install locked application dependencies
+        run: |
+          npm ci --prefix Backend
+          npm ci --prefix Frontend/Customer
       - name: MariaDB 11.4.13 lifecycle and landing tests
         shell: bash
         run: |
@@ -75,7 +77,7 @@ jobs:
             CUSTOMER_VERIFICATION_SECRET=isolated-verification-test-secret \
             UPLOAD_ROOT="$DB/uploads" WARRANTY_STORAGE="$DB/warranty" \
             SW_TEST_DB_SOCKET="$SOCKET" SW_TEST_DB_DATADIR="$DATA" \
-            node --test --test-concurrency=1 \
+            node --test --test-reporter=tap --test-concurrency=1 \
               tests/productUrlLifecycle.test.js tests/productUrlMigrationSafety.test.js \
               tests/landingIdentity.test.js tests/storeLandingRoutes.test.js \
               | tee "$DB/results.txt"
