@@ -42,7 +42,7 @@ test('storefront HTTP status, canonical HTML and normalization across hosts', { 
   const destinations = new Map([['/index.html', '/'], [product + '.html', product],
     [product + '/index.html', product], [product + '/', product],
     [product.replace('/product/', '/PRODUCT/'), product]])
-  for (const path of paths.filter(path => path !== '/' && !path.startsWith('/product/'))) {
+  for (const path of paths.filter(path => path !== '/' && !/^\/(?:product|category|brand)\//.test(path))) {
     for (const alias of [path + '.html', path + '/', path.toUpperCase(), path.toUpperCase() + '.HTML/']) {
       destinations.set(alias, path)
     }
@@ -117,4 +117,26 @@ test('tracking-only Shop requests retain the landing page and clean canonical', 
   const suffix = '?utm_campaign=sale&brand=2'
   assert.equal((await request(https, '/shop/page/2'+suffix)).location, SITE_ORIGIN+'/shop'+suffix)
   assert.match((await request(https, '/shop'+suffix)).html, /name="robots" content="noindex, nofollow"/)
+})
+
+test('taxonomy gateway preserves tracking and returns authoritative statuses', {skip:!https}, async()=>{
+  const sitemap=await request(https,'/sitemap.xml')
+  const first=sitemap.html.match(/<loc>https:\/\/southwest\.lk(\/(?:category|brand)\/[^<]+)<\/loc>/)
+  if (!first) throw new Error('Phase 4A HTTP fixture requires eligible landing pages')
+  const path=first[1], query='?utm_source=chat&gclid=abc'
+  for (const alias of [path+'/',path+'/page/1']) {
+    const res=await request(https,alias+query)
+    assert.equal(res.status,301)
+    assert.equal(res.location,SITE_ORIGIN+path+query)
+  }
+  const res=await request(https,path+query)
+  assert.equal(res.status,200)
+  assert.ok(res.html.includes('href="'+SITE_ORIGIN+path+'"'))
+  assert.match(res.html,/index, follow/)
+  assert.match((await request(https,path+'?sort=name_asc')).html,/noindex, nofollow/)
+  assert.match((await request(https,path+'?%75tm_source=chat')).html,/index, follow/)
+  assert.match((await request(https,path+'?utm_source=chat&unexpected=1')).html,/noindex, nofollow/)
+  for(const bad of [path+'/page/0',path+'/page/4999','/brand/does-not-exist','/landing-inventory.json','/landing-route.php',
+    '/landing-'+path.slice(1).replace('/','-')+'--1.html']) assert.equal((await request(https,bad)).status,404,bad)
+  if(process.env.SEO_TEST_LANDING_OUTAGE) assert.equal((await request(https,'/brand/fixture-unavailable')).status,503)
 })

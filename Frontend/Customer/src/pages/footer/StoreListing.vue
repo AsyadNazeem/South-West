@@ -127,6 +127,8 @@ async function loadProducts(reset = true) {
         throw new Error('Invalid Shop page.')
       }
       params.catalogPage = page.value
+    } else {
+      params.order = 'stable'
     }
     if (shuffleSeed.value) params.seed = shuffleSeed.value
     if (!reset && nextCursor.value) params.cursor = nextCursor.value
@@ -250,7 +252,7 @@ onBeforeUnmount(() => setStructuredData('item-list', null))
 </script>
 
 <template>
-  <main class="store-page">
+  <main class="store-page" :class="{ 'is-shop': !isOffers }">
     <div class="store-container">
       <nav class="store-breadcrumb" aria-label="Breadcrumb">
         <RouterLink to="/">Home</RouterLink>
@@ -285,6 +287,10 @@ onBeforeUnmount(() => setStructuredData('item-list', null))
         <RouterLink v-for="n in numberedShopPages(page, totalPages)" :key="n" :to="shopPath(n)"
           :aria-label="'Page ' + n" :aria-current="n === page ? 'page' : undefined">{{ n }}</RouterLink>
         <RouterLink v-if="hasMore" :to="shopPath(page+1)" rel="next">Next page</RouterLink>
+
+        <p class="pagination-status">
+          Page {{ page }} of {{ totalPages }}
+        </p>
       </nav>
       <div v-else-if="hasMore && !loading" class="load-more-container">
         <button
@@ -420,6 +426,140 @@ nav.load-more-container [aria-current="page"] {
 .load-more-button:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+
+/* Six columns for Shop product listings */
+.store-page.is-shop :deep(.product-grid:not(.is-list)) {
+  --max-cols: 6;
+}
+
+
+/* Styled Shop pagination */
+nav.load-more-container {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 32px 0 40px;
+}
+
+nav.load-more-container a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 42px;
+  min-height: 42px;
+  padding: 8px 14px;
+  box-sizing: border-box;
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 8px;
+  background: var(--color-surface, #fff);
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    background .2s,
+    color .2s,
+    border-color .2s;
+}
+
+nav.load-more-container a:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+nav.load-more-container a[aria-current="page"] {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-on-primary, #fff);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+nav.load-more-container a:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 3px;
+}
+
+nav.load-more-container a[rel="prev"]::before {
+  content: "‹";
+  margin-right: 8px;
+  font-size: 19px;
+}
+
+nav.load-more-container a[rel="next"]::after {
+  content: "›";
+  margin-left: 8px;
+  font-size: 19px;
+}
+
+.pagination-status {
+  flex-basis: 100%;
+  margin: 8px 0 0;
+  text-align: center;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+@media (max-width: 600px) {
+  nav.load-more-container {
+    gap: 6px;
+    padding: 24px 0;
+  }
+
+  nav.load-more-container a {
+    min-width: 36px;
+    min-height: 40px;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+}
+
+
+/* Final storefront polish */
+.load-more-button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  min-width: 156px;
+  min-height: 44px;
+  padding: 10px 20px;
+  box-sizing: border-box;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-primary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.load-more-button:not(:disabled)::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin-top: -3px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+.load-more-button:hover:not(:disabled) {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-on-primary, #fff);
+}
+.load-more-button:focus-visible {
+  outline: 2px solid var(--color-focus-outline, var(--color-primary));
+  outline-offset: 3px;
+}
+.load-more-button:disabled { opacity: .6; cursor: not-allowed; }
+@media (prefers-reduced-motion: reduce) {
+  .load-more-button { transition: none; }
 }
 
 </style>

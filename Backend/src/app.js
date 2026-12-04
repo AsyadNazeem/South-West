@@ -231,6 +231,7 @@ app.use('/api/item-videos', require('./routes/itemVideoRoutes'));
 app.use('/api/customer/addresses', customerSelfAddressRoutes);
 app.use('/api/my/notifications', myNotificationRoutes);
 app.use('/api/my/notification-preferences', myNotificationPreferenceRoutes);
+app.use('/api/store/landings', require('./routes/storeLandingRoutes'));
 app.use('/api/store/categories', storeCategoryRoutes);
 app.use('/api/store/products', storeProductRoutes);
 app.use('/api/social-preview', socialPreviewRoutes);

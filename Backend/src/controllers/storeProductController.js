@@ -51,7 +51,7 @@ const {
     isValidUploadedImagePath,
 } = require('../utils/fileStorage');
 
-async function getStoreProducts(req, res, { topRatedMode = false } = {}) {
+async function getStoreProducts(req, res, { topRatedMode = false, landing = null } = {}) {
     try {
         const now = new Date();
         // Pagination is opt-in until frontend filters and sorting are integrated.
@@ -61,15 +61,23 @@ async function getStoreProducts(req, res, { topRatedMode = false } = {}) {
             : null;
 
         const catalogPage = req.query.catalogPage;
+        const stableOrder = !topRatedMode && catalogPage === undefined && req.query.order === 'stable';
+        if (req.query.order !== undefined && req.query.order !== 'stable') {
+            return res.status(400).json({success:false,message:'Invalid product order.'});
+        }
+        const numberedKeys = ['paginate', 'limit', 'catalogPage', 'sort'];
+        if (landing) numberedKeys.push('minPrice','maxPrice','minRating','brandIds','categoryIds','warrantyIds','colors','inStock');
         if (catalogPage !== undefined && (
             !paginationEnabled || topRatedMode || typeof catalogPage !== 'string' ||
             !/^[1-9]\d{0,3}$/.test(catalogPage) || Number(catalogPage) > 5000 ||
             (req.query.limit !== undefined && req.query.limit !== '20') || limit !== 20 ||
-            (req.query.sort !== undefined && req.query.sort !== 'relevance') ||
-            Object.keys(req.query).some(key => !['paginate', 'limit', 'catalogPage', 'sort'].includes(key))
+            (req.query.sort !== undefined && (landing ? !['relevance','price_asc','price_desc','name_asc'].includes(req.query.sort) : req.query.sort !== 'relevance')) ||
+            Object.keys(req.query).some(key => !numberedKeys.includes(key))
         )) return res.status(400).json({success:false,message:'Invalid numbered catalog page.'});
 
-        const imageItemIds = [...await getAllProductsWithValidImages()];
+        const scopeColumn = landing?.entity.kind === 'brand' ? 'brand_id' : 'category_id';
+        const scopedItems = landing ? await Item.findAll({where:{is_active:true, [scopeColumn]:landing.ids}, attributes:['id'], raw:true}) : null;
+        const imageItemIds = [...(landing ? await getProductsWithValidImages(scopedItems.map(item => item.id)) : await getAllProductsWithValidImages())];
 
         const campaigns = await getActiveCampaigns(now);
 
@@ -120,6 +128,30 @@ async function getStoreProducts(req, res, { topRatedMode = false } = {}) {
                 offers: req.query.offers === '1',
             };
 
+            if (landing) filters[scopeColumn === 'brand_id' ? 'brandIds' : 'categoryIds'] = landing.ids;
+            if (stableOrder) {
+                filters.orderMode = 'stable';
+                if (filters.search) {
+                    // Prefer the matching category and its active descendants.
+                    // Example: Laptop matches Laptops, not Laptop Cooling Pads.
+                    const term = filters.search.toLowerCase().replace(/\s+/g, ' ');
+                    const terms = new Set([term, term.endsWith('s') ? term.slice(0,-1) : term+'s']);
+                    const categories = await Category.findAll({
+                        where:{is_active:true}, attributes:['id','name','parent_id'], raw:true
+                    });
+                    const ids = new Set(categories.filter(row => terms.has(String(row.name).trim().toLowerCase().replace(/\s+/g,' '))).map(row=>String(row.id)));
+                    let changed = true;
+                    while (changed) {
+                        changed = false;
+                        for (const row of categories) {
+                            if (row.parent_id != null && ids.has(String(row.parent_id)) && !ids.has(String(row.id))) {
+                                ids.add(String(row.id)); changed = true;
+                            }
+                        }
+                    }
+                    filters.searchCategoryIds = [...ids].sort();
+                }
+            }
             const sort = topRatedMode
                 ? 'top_rated'
                 : ['relevance', 'name_asc', 'price_asc', 'price_desc'].includes(req.query.sort)
@@ -161,6 +193,7 @@ async function getStoreProducts(req, res, { topRatedMode = false } = {}) {
                 imageItemIds,
             });
 
+            if (landing && catalogPage !== '1' && !pageRows.length) return res.status(404).json({success:false});
             const hasMore = pageRows.length > limit;
             const currentPage = hasMore
                 ? pageRows.slice(0, limit)
@@ -180,6 +213,7 @@ async function getStoreProducts(req, res, { topRatedMode = false } = {}) {
                     limit,
                     seed,
                     hasMore,
+                    ...(landing ? {totalProducts:Number(pageRows[0]?.catalog_total || 0)} : {}),
                     ...(catalogPage === undefined || (!pageRows.length && catalogPage !== '1') ? {} : {
                         totalPages: Math.max(1, Math.ceil(Number(pageRows[0]?.catalog_total || 0) / limit)),
                     }),
@@ -311,6 +345,7 @@ async function getStoreProducts(req, res, { topRatedMode = false } = {}) {
             return res.status(200).json({
                 success: true,
                 message: 'Store products retrieved successfully',
+            ...(landing ? {entity:landing.entity, related:landing.related} : {}),
                 data: [],
                 ...(paginationEnabled && !topRatedMode ? {
                     pagination: {
@@ -705,15 +740,31 @@ available_quantity: availableQuantity,
         if (catalogPage !== undefined && data.length !== selectedIds.length) {
             return res.status(503).json({success:false, message:'The catalog changed. Please retry.'});
         }
+        if (req.query.publicId && data.length) {
+            // Optional navigation must not make a valid product unavailable.
+            const entities = await require('../services/storeLandings').inventory(db.sequelize).catch(error => {
+                console.error('Product landing links unavailable', error.message);
+                return [];
+            });
+            for (const product of data) {
+                for (const kind of ['category','brand']) {
+                    const entity = entities.find(e => e.kind === kind && e.id === String(product[kind+'_id']));
+                    if (entity) product[kind+'_path'] = '/'+kind+'/'+entity.slug;
+                }
+            }
+        }
         return res.status(200).json({
             success: true,
             message: 'Store products retrieved successfully',
-            data,
+            ...(landing ? {entity:landing.entity, related:landing.entity.kind === 'brand'
+                ? landing.categories.filter(e => data.some(product => String(product.category_id) === e.id)) : landing.related} : {}),
+            data: landing?.preview ? data.map(({public_id, slug, item_name, image, price, currency}) =>
+                ({public_id, slug, item_name, image, price, currency})) : data,
             ...(paginationEnabled && !topRatedMode ? { pagination } : {}),
         });
     } catch (error) {
        console.error('Get store products failed:', error)
-        return res.status(500).json({
+        return res.status(landing ? 503 : 500).json({
             success: false,
             message: 'Unable to retrieve store products',
         });

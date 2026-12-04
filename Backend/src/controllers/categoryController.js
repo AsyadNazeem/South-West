@@ -1,3 +1,4 @@
+const { reserveSlug } = require('../utils/landingIdentity');
 const { Op, QueryTypes } = require('sequelize');
 
 const {
@@ -132,7 +133,7 @@ function handleCategoryError(res, error, operation) {
     });
 }
 
-async function validateParent(parentId, categoryId = null) {
+async function validateParent(parentId, categoryId = null, transaction = null) {
     if (parentId === undefined || parentId === null) {
         return { error: null, parent: null };
     }
@@ -151,7 +152,7 @@ async function validateParent(parentId, categoryId = null) {
         };
     }
 
-    const parent = await Category.findByPk(parentId);
+    const parent = await Category.findByPk(parentId, { transaction });
 
     if (!parent) {
         return { error: 'Parent category not found', parent: null };
@@ -187,7 +188,7 @@ async function validateParent(parentId, categoryId = null) {
             break;
         }
 
-        current = await Category.findByPk(current.parent_id);
+        current = await Category.findByPk(current.parent_id, { transaction });
 
         if (!current) {
             break;
@@ -427,6 +428,7 @@ const createCategory = async (req, res) => {
                     },
                     { transaction }
                 );
+                await reserveSlug(sequelize, transaction, 'category', created);
                 await recordAuditLog({ userId: req.user?.id ?? null, action: 'CATEGORY_CREATED', module: 'categories', entityType: 'Category', entityId: created.id, description: `Created category ${created.name}`, newValues: { name: created.name, code: created.code, description: created.description, parent_id: created.parent_id, is_active: created.is_active }, ipAddress: req.ip, userAgent: req.get('user-agent') || null, requestId: req.id || null, transaction });
                 return created;
             }
@@ -563,22 +565,6 @@ const normalizedParentId =
         ? null
         : parent_id;
 
-if (parent_id !== undefined) {
-    const parentResult = await validateParent(
-        normalizedParentId,
-        category.id
-    );
-
-    if (parentResult.error) {
-        return parentResult.error === 'Parent category not found'
-            ? res.status(404).json({
-                success: false,
-                message: parentResult.error
-            })
-            : sendValidationError(res, parentResult.error);
-    }
-}
-
 const isDeactivating =
     is_active === false ||
     is_active === 0 ||
@@ -636,7 +622,23 @@ if (req.file) {
 }
 
 const oldValues = category.toJSON();
-await category.update(updates);
+if (parent_id !== undefined) {
+    // Category moves are rare. Serialize them before reading the ancestor chain.
+    const parentError = await sequelize.transaction(async transaction => {
+        await Category.findAll({attributes:['id'],order:[['id','ASC']],lock:true,transaction,raw:true});
+        const result = await validateParent(normalizedParentId, category.id, transaction);
+        if (result.error) return result.error;
+        await category.update(updates, {transaction});
+        return null;
+    });
+    if (parentError) {
+        return parentError === 'Parent category not found'
+            ? res.status(404).json({success:false,message:parentError})
+            : sendValidationError(res,parentError);
+    }
+} else {
+    await category.update(updates);
+}
 await recordAuditLog({ userId: req.user?.id ?? null, action: 'CATEGORY_UPDATED', module: 'categories', entityType: 'Category', entityId: category.id, description: `Updated category ${category.name}`, oldValues, newValues: category.toJSON(), ipAddress: req.ip, userAgent: req.get('user-agent') || null, requestId: req.id || null });
 
 if (

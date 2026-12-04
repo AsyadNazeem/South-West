@@ -37,6 +37,9 @@ const Checkout = () => import('@/pages/Checkout.vue')
 const GuestCheckoutAddress = () => import('@/pages/GuestCheckoutAddress.vue')
 const GoogleCallback = () => import('@/pages/auth/GoogleCallback.vue')
 const routes = [
+    ...['/:kind(category|brand)/:slug', '/:kind(category|brand)/:slug/page/:landingPage'].map(path => ({
+        path, component: () => import('@/pages/StoreLanding.vue'), meta: { landing:true },
+    })),
     {
         path: '/shop',
         name: 'store-shop',
@@ -214,6 +217,7 @@ const router = createRouter({
 router.beforeEach(to => {
     let path = to.path.replace(/\/+$/, '') || '/'
     if (to.params.page && (hasShopFilters(to.query) || path === '/shop/page/1')) return { path:'/shop', query:to.query, replace:true }
+    if (to.meta.landing && to.params.landingPage === '1') return {path:path.replace(/\/page\/1$/, ''),query:to.query,replace:true}
     const lower = path.toLowerCase()
     if (Object.hasOwn(listingMeta, lower) || informationRoutes.some(route => route.path === lower)) path = lower
     const product = path.match(/^\/product\/([^/]+)$/i)
@@ -233,6 +237,9 @@ router.afterEach((to, from) => {
         robotsContent: document.head.querySelector('meta[name="robots"]')?.content,
     })
 
+    const preserveLandingHead = to.meta.landing && !from.matched.length &&
+        document.getElementById('southwest-jsonld-landing') &&
+        uniqueCanonical()?.getAttribute('href') === 'https://southwest.lk'+to.path
     // ProductDetails owns product metadata after lookup. Query-only navigation
     // keeps that identity and updates the existing indexing policy.
     if (to.name === 'product-details' && from.path === to.path) {
@@ -240,7 +247,7 @@ router.afterEach((to, from) => {
         if (robots && document.head.querySelector('link[rel="canonical"]')) {
             robots.content = index ? 'index, follow' : 'noindex, nofollow'
         }
-    } else if (!preserveStaticProductMeta) {
+    } else if (!preserveStaticProductMeta && !preserveLandingHead) {
         setPageMeta({
             title: to.params.page ? 'Shop – Page ' + to.params.page + ' | South West Sri Lanka' : to.meta.title || 'South West | Online Store',
             description: to.meta.description,

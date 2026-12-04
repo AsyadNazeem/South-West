@@ -38,7 +38,7 @@ export async function writeHomepageOrganizationSchema(
 ) {
   const html = await readFile(indexPath, 'utf8')
   const updated = insertHomepageOrganizationSchema(html)
-    .replace('<div id="app"></div>', '<div id="app"><nav aria-label="Store navigation"><a href="/shop">Shop all products</a></nav></div>')
+    .replace('<div id="app"></div>', '<div id="app"><nav aria-label="Store navigation"><a href="/shop">Shop all products</a> <a href="/categories">Categories</a> <a href="/brands">Brands</a></nav></div>')
 
   if (updated !== html) {
     await writeFile(indexPath, updated, 'utf8')

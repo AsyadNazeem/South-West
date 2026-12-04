@@ -1,4 +1,5 @@
 <script setup>
+import { directoryTarget } from '@/utils/landingPage'
 import { onMounted, ref } from 'vue'
 import api from '@/services/api'
 import { listingContent } from '@/router/listingContent.js'
@@ -17,7 +18,7 @@ async function loadBrands() {
   error.value = ''
 
   try {
-    const response = await api.get('/store/brands')
+    const response = await api.get('/store/brands', {params:{allActive:'1'}})
     const payload = response.data
     brands.value = Array.isArray(payload?.data) ? payload.data
       : Array.isArray(payload) ? payload : []
@@ -63,7 +64,7 @@ onMounted(loadBrands)
           v-for="brand in brands"
           :key="brand.id"
           class="brand-card"
-          :to="{ path: '/shop', query: { brand: String(brand.id) } }"
+          :to="directoryTarget('brand', brand)"
         >
           <div class="brand-image">
             <img

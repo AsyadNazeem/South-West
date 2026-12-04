@@ -507,6 +507,7 @@ const hasMore = ref(false)
 const nextCursor = ref(null)
 const shuffleSeed = ref(null)
 const loadingMore = ref(false)
+let latestProductRequest = 0
 
 // The product rails are rendered by HomeDiscount.vue.
 const isProductListing = computed(() =>
@@ -566,7 +567,9 @@ function getFilterId(value) {
 }
 
 async function loadProducts(reset = true) {
+  const requestId = reset ? ++latestProductRequest : latestProductRequest
   if (reset) {
+    loadingMore.value = false
     products.value = []
     nextCursor.value = null
     shuffleSeed.value = null
@@ -587,6 +590,8 @@ async function loadProducts(reset = true) {
       sort: sortBy.value,
     }
 
+    // Only the unfiltered homepage keeps the existing shuffled order.
+    if (isProductListing.value) params.order = 'stable'
     if (shuffleSeed.value) params.seed = shuffleSeed.value
     if (!reset && nextCursor.value) params.cursor = nextCursor.value
 
@@ -632,6 +637,7 @@ async function loadProducts(reset = true) {
     if (applied.inStock) params.inStock = 1
 
     const response = await api.get('/store/products', { params })
+    if (requestId !== latestProductRequest) return
     const payload = response.data
     const list = Array.isArray(payload?.data) ? payload.data : null
 
@@ -655,17 +661,19 @@ async function loadProducts(reset = true) {
     nextCursor.value = payload.pagination.nextCursor
     hasMore.value = Boolean(payload.pagination.hasMore)
   } catch (err) {
-    error.value = err.response?.data?.message ||
-      err.message ||
-      'Please try again later.'
+    if (requestId === latestProductRequest) {
+      error.value = err.response?.data?.message || err.message || 'Please try again later.'
+    }
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (requestId === latestProductRequest) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
 watch(
-  [showProducts, searchQuery, selectedCategoryId, selectedBrandId, sortBy, appliedFilters],
+  [showProducts, isProductListing, searchQuery, selectedCategoryId, selectedBrandId, sortBy, appliedFilters],
   () => {
     if (showProducts.value) loadProducts(true)
   },
@@ -730,6 +738,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+    latestProductRequest++
     featuredObserver?.disconnect()
     clearTimeout(catalogTimer)
     stopBannerRotation()
@@ -1158,6 +1167,7 @@ onBeforeUnmount(() => {
         <aside v-if="isProductListing" class="sidebar">
           <ProductFilters
             v-model:filters="filters"
+            :show-apply="true"
             :min-available-price="minAvailablePrice"
             :max-available-price="maxAvailablePrice"
             :brands="availableBrands"
@@ -1981,4 +1991,54 @@ onBeforeUnmount(() => {
     animation: none;
   }
 }
+
+/* Six columns for homepage Just For You */
+.landing-products :deep(.product-grid:not(.is-list)) {
+  --max-cols: 6;
+}
+
+
+/* Final storefront polish */
+.load-more-button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  min-width: 156px;
+  min-height: 44px;
+  padding: 10px 20px;
+  box-sizing: border-box;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-primary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.load-more-button:not(:disabled)::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin-top: -3px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+.load-more-button:hover:not(:disabled) {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-on-primary, #fff);
+}
+.load-more-button:focus-visible {
+  outline: 2px solid var(--color-focus-outline, var(--color-primary));
+  outline-offset: 3px;
+}
+.load-more-button:disabled { opacity: .6; cursor: not-allowed; }
+@media (prefers-reduced-motion: reduce) {
+  .load-more-button { transition: none; }
+}
+
 </style>
