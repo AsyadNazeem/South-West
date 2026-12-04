@@ -1,0 +1,139 @@
+name: Phase 3C MariaDB Compatibility
+
+on:
+  push:
+    branches:
+      - ci/phase3c-mariadb-0e6061e
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.21.1'
+
+      - name: Install test dependencies
+        run: |
+          npm ci --prefix Backend
+          npm ci --prefix Frontend/Customer
+          php -v
+          node -v
+
+      - name: Start isolated MariaDB and run lifecycle tests
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          DB="$(mktemp -d /tmp/sw3c.XXXXXX)"
+          DATA="$DB/data"
+          SOCKET="$DB/mysql.sock"
+          NAME="sw-phase3c-mariadb"
+
+          mkdir -p "$DATA" "$DB/home" "$DB/uploads" "$DB/warranty"
+
+          cleanup() {
+            docker logs "$NAME" 2>&1 || true
+            docker rm -f "$NAME" >/dev/null 2>&1 || true
+          }
+
+          trap cleanup EXIT
+
+          docker run -d \
+            --name "$NAME" \
+            --network none \
+            --user "$(id -u):$(id -g)" \
+            -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 \
+            -e MARIADB_ROOT_HOST=localhost \
+            -e MARIADB_INITDB_SKIP_TZINFO=1 \
+            -v "$DB:$DB" \
+            mariadb:11.4.13 \
+            --datadir="$DATA" \
+            --socket="$SOCKET" \
+            --pid-file="$DB/mariadb.pid" \
+            --skip-networking \
+            --skip-log-bin \
+            --sql-mode=ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
+
+          READY=0
+
+          for ATTEMPT in $(seq 1 120); do
+            if [ -S "$SOCKET" ] &&
+               [ "$(docker exec "$NAME" cat /proc/1/comm 2>/dev/null)" = "mariadbd" ] &&
+               docker exec "$NAME" mariadb \
+                 --socket="$SOCKET" \
+                 -uroot -e 'SELECT 1' >/dev/null 2>&1
+            then
+              READY=1
+              break
+            fi
+
+            sleep 1
+          done
+
+          test "$READY" -eq 1
+
+          echo "===== DATABASE IDENTITY ====="
+
+          docker exec "$NAME" mariadb \
+            --socket="$SOCKET" -uroot -e \
+            'SELECT VERSION(), @@datadir, @@socket, @@skip_networking, @@sql_mode; SHOW DATABASES;'
+
+          VERSION="$(docker exec "$NAME" mariadb \
+            --socket="$SOCKET" -uroot -Nse 'SELECT VERSION()')"
+
+          [[ "$VERSION" == 11.4.13-MariaDB* ]]
+
+          SCHEMAS="$(docker exec "$NAME" mariadb \
+            --socket="$SOCKET" -uroot -Nse 'SHOW DATABASES')"
+
+          if printf '%s\n' "$SCHEMAS" |
+            grep -vE '^(information_schema|mysql|performance_schema|sys)$'
+          then
+            echo "Unexpected database detected"
+            exit 1
+          fi
+
+          echo "===== LIFECYCLE AND MIGRATION TESTS ====="
+
+          cd Backend
+
+          env -i \
+            PATH="$PATH" \
+            HOME="$DB/home" \
+            NODE_ENV=test \
+            TZ=Asia/Colombo \
+            DB_HOST=127.0.0.1 \
+            DB_PORT=1 \
+            DB_NAME=sw_invalid \
+            DB_USER=sw_invalid \
+            DB_PASSWORD=invalid \
+            JWT_SECRET=isolated-lifecycle-test-secret \
+            CUSTOMER_JWT_SECRET=isolated-customer-test-secret \
+            CUSTOMER_VERIFICATION_SECRET=isolated-verification-test-secret \
+            UPLOAD_ROOT="$DB/uploads" \
+            WARRANTY_STORAGE="$DB/warranty" \
+            SW_TEST_DB_SOCKET="$SOCKET" \
+            SW_TEST_DB_DATADIR="$DATA" \
+            node --test --test-concurrency=1 \
+              tests/productUrlLifecycle.test.js \
+              tests/productUrlMigrationSafety.test.js \
+            | tee "$DB/results.txt"
+
+          grep -q '^# fail 0$' "$DB/results.txt"
+          grep -q '^# skipped 0$' "$DB/results.txt"
+          grep -q '^# cancelled 0$' "$DB/results.txt"
+
+          echo "===== FINAL DATABASE INVENTORY ====="
+
+          docker exec "$NAME" mariadb \
+            --socket="$SOCKET" -uroot -e 'SHOW DATABASES;'
+
+          echo "MariaDB compatibility: PASSED"
