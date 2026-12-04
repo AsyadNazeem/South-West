@@ -69,6 +69,25 @@ def merge_hosting_config(live, candidate):
 
     reviewed_prefix = prefix.rstrip(b" \t\r\n")
 
+    # Preserve the exact reviewed cPanel error document block.
+    error_document_block = (
+        b"<Files 403.shtml>\n"
+        b"order allow,deny\n"
+        b"allow from all\n"
+        b"</Files>"
+    )
+
+    preserved_error_document = b""
+
+    if reviewed_prefix.endswith(b"\n\n" + error_document_block):
+        reviewed_prefix = reviewed_prefix[
+            :-len(error_document_block)
+        ].rstrip(b" \t\r\n")
+
+        preserved_error_document = (
+            error_document_block + b"\n\n"
+        )
+
     require(
         reviewed_prefix == REVIEWED_LEGACY.rstrip(b" \t\r\n")
         or hashlib.sha256(
@@ -138,4 +157,4 @@ def merge_hosting_config(live, candidate):
         "Candidate differs from reviewed SEO configuration",
     )
 
-    return candidate + b"\n" + handler
+    return candidate + b"\n" + preserved_error_document + handler

@@ -33,6 +33,93 @@ LIVE = REVIEWED_LEGACY.rstrip() + b"\n\n" + HANDLER
 
 class HostingConfigTests(unittest.TestCase):
 
+    def test_cpanel_error_document_preserved(self):
+        block = (
+            b"<Files 403.shtml>\n"
+            b"order allow,deny\n"
+            b"allow from all\n"
+            b"</Files>"
+        )
+
+        live = (
+            REVIEWED_LEGACY.rstrip()
+            + b"\n\n"
+            + block
+            + b"\n\n"
+            + HANDLER
+        )
+
+        merged = merge_hosting_config(live, CANDIDATE)
+
+        self.assertEqual(
+            merged,
+            CANDIDATE + b"\n" + block + b"\n\n" + HANDLER,
+        )
+
+        self.assertEqual(merged.count(block), 1)
+
+    def test_cpanel_error_document_handler_preserved(self):
+        block = (
+            b"<Files 403.shtml>\n"
+            b"order allow,deny\n"
+            b"allow from all\n"
+            b"</Files>"
+        )
+
+        live = (
+            REVIEWED_LEGACY.rstrip()
+            + b"\n\n"
+            + block
+            + b"\n\n"
+            + HANDLER
+        )
+
+        merged = merge_hosting_config(live, CANDIDATE)
+
+        self.assertTrue(merged.endswith(HANDLER))
+        self.assertEqual(merged.count(HANDLER), 1)
+
+    def test_modified_cpanel_error_document_rejected(self):
+        block = (
+            b"<Files 403.shtml>\n"
+            b"order allow,deny\n"
+            b"deny from all\n"
+            b"</Files>"
+        )
+
+        live = (
+            REVIEWED_LEGACY.rstrip()
+            + b"\n\n"
+            + block
+            + b"\n\n"
+            + HANDLER
+        )
+
+        with self.assertRaises(ValueError):
+            merge_hosting_config(live, CANDIDATE)
+
+    def test_duplicate_cpanel_error_document_rejected(self):
+        block = (
+            b"<Files 403.shtml>\n"
+            b"order allow,deny\n"
+            b"allow from all\n"
+            b"</Files>"
+        )
+
+        live = (
+            REVIEWED_LEGACY.rstrip()
+            + b"\n\n"
+            + block
+            + b"\n\n"
+            + block
+            + b"\n\n"
+            + HANDLER
+        )
+
+        with self.assertRaises(ValueError):
+            merge_hosting_config(live, CANDIDATE)
+
+
     def test_valid_merge(self):
         self.assertEqual(
             merge_hosting_config(LIVE, CANDIDATE),

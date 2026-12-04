@@ -1,6 +1,10 @@
-const API_ORIGIN = (() => {
+const MEDIA_ORIGIN = (() => {
   try {
-    return new URL(import.meta.env.VITE_API_URL).origin
+    const mediaBase =
+      import.meta.env.VITE_MEDIA_URL?.trim() ||
+      import.meta.env.VITE_API_URL
+
+    return new URL(mediaBase).origin
   } catch {
     return ''
   }
@@ -17,14 +21,14 @@ export function getMediaUrl(value) {
 
   if (/^(https?:|blob:|data:)/i.test(raw)) return raw
   if (raw.startsWith('//')) return `${window.location.protocol}${raw}`
-  if (!API_ORIGIN) return ''
+  if (!MEDIA_ORIGIN) return ''
 
   const normalized = raw.replace(/\\/g, '/').replace(/^\/+/, '')
   const uploadPath = normalized.startsWith('uploads/')
     ? normalized
     : `uploads/${normalized}`
 
-  return new URL(`/${uploadPath}`, `${API_ORIGIN}/`).href
+  return new URL(`/${uploadPath}`, `${MEDIA_ORIGIN}/`).href
 }
 
 function getOriginalImageValue(value) {
