@@ -73,7 +73,7 @@ jobs:
           cd Backend
           env -i PATH="$PATH" HOME="$DB/home" NODE_ENV=test TZ=Asia/Colombo \
             DB_HOST=127.0.0.1 DB_PORT=1 DB_NAME=sw_invalid DB_USER=sw_invalid DB_PASSWORD=invalid \
-            JWT_SECRET=isolated-lifecycle-test-secret CUSTOMER_JWT_SECRET=isolated-customer-test-secret \
+            JWT_SECRET=isolated-lifecycle-test-secret-phase4a-2026 CUSTOMER_JWT_SECRET=isolated-customer-test-secret \
             CUSTOMER_VERIFICATION_SECRET=isolated-verification-test-secret \
             UPLOAD_ROOT="$DB/uploads" WARRANTY_STORAGE="$DB/warranty" \
             SW_TEST_DB_SOCKET="$SOCKET" SW_TEST_DB_DATADIR="$DATA" \
