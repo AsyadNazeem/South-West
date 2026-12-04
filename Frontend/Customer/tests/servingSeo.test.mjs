@@ -62,6 +62,11 @@ test('storefront HTTP status, canonical HTML and normalization across hosts', { 
   // mapping fails on refresh. Account children are relative to their parent.
   const source = await readFile(new URL('../src/router/index.js', import.meta.url), 'utf8')
   for (const [, pattern] of source.matchAll(/\bpath: '([^']*)'\s*,\s*(?:name|component):/g)) {
+    if (pattern.startsWith('/shop/page/:page')) {
+      const count = paths.filter(path => path.startsWith('/product/')).length
+      assert.equal((await request(https,'/shop/page/2')).status, count > 20 ? 200 : 404)
+      continue
+    }
     if (pattern.includes('pathMatch') || pattern.includes('productSlug')) continue
     const path = (pattern.startsWith('/') ? pattern : '/account/' + pattern)
       .replace(/\/:\w+\?/g, '/TestCase123').replace(/\/$/, '') || '/'
@@ -78,4 +83,38 @@ test('storefront HTTP status, canonical HTML and normalization across hosts', { 
     assert.doesNotMatch(res.html, /rel="canonical"/)
   }
   assert.equal((await request(http, '/api/store/products', 'api.southwest.lk')).location, undefined)
+})
+
+test('Shop page aliases, missing pages and filter responses have explicit server behaviour', { skip:!https },async()=>{
+  const get = path => request(https,path)
+  for(const path of ['/shop/page/0','/shop/page/-2','/shop/page/2.5','/shop/page/example','/shop/page/99999999999','/shop?page=1&page=2','/shop?page=0','/shop-filtered.html']){
+    assert.equal((await get(path)).status,404,path)
+  }
+  for(const [path,canonical] of [['/shop/page/1','/shop'],['/shop?page=1','/shop'],['/shop?page=2','/shop/page/2']]){
+    const res=await get(path)
+    assert.equal(res.status,301,path)
+    assert.equal(res.location,SITE_ORIGIN+canonical)
+  }
+  for(const query of ['category=2','brand=3','sort=name_asc','search=mouse']){
+    const res=await get('/shop?'+query)
+    assert.equal(res.status,200)
+    assert.match(res.html,/name="robots" content="noindex, nofollow"/)
+  }
+  const sitemap=await get('/sitemap.xml')
+  const n=(sitemap.html.match(/<loc>https:\/\/southwest.lk\/product\//g)||[]).length
+  assert.equal((await get('/shop/page/'+(Math.ceil(n/20)+1))).status,404)
+})
+
+test('tracking-only Shop requests retain the landing page and clean canonical', {skip: !https}, async () => {
+  for (const path of ['/shop', '/shop/page/2']) {
+    for (const key of ['utm_source', 'utm_medium', 'utm_campaign', 'gclid', 'fbclid']) {
+      const res = await request(https, path + '?' + key + '=example&gclid=click')
+      assert.equal(res.status, 200)
+      assert.deepEqual([...res.html.matchAll(/<link rel="canonical" href="([^"]+)"/g)].map(m=>m[1]), [SITE_ORIGIN + path])
+      assert.match(res.html, /name="robots" content="index, follow"/)
+    }
+  }
+  const suffix = '?utm_campaign=sale&brand=2'
+  assert.equal((await request(https, '/shop/page/2'+suffix)).location, SITE_ORIGIN+'/shop'+suffix)
+  assert.match((await request(https, '/shop'+suffix)).html, /name="robots" content="noindex, nofollow"/)
 })

@@ -43,6 +43,8 @@ for (const [path, meta] of Object.entries(listingMeta)) {
   await writeFile('dist' + path + '.html', insertListingPreview(pageHtml(path, meta), path))
 }
 
+await writeFile('dist/shop-filtered.html', insertListingPreview(pageHtml('/shop', {...listingMeta['/shop'], index:false}), '/shop'))
+
 for (const { path, meta } of informationRoutes) {
   await router.push(path)
   const app = createSSRApp({ render: () => h(RouterView) })
@@ -63,3 +65,5 @@ console.log(`Generated ${informationRoutes.length} static information pages.`)
 const shell = removeCanonical(template)
   .replace(/<meta\s+[^>]*\bproperty\s*=\s*["']og:url["'][^>]*>/gi, '')
 await writeFile('dist/app-shell.html', shell)
+await writeFile('dist/browse-filtered.html', updateMeta(shell, 'name', 'robots', 'noindex, nofollow')
+  .replace('<div id="app"></div>', '<div id="app"><nav aria-label="Store navigation"><a href="/shop">Shop all products</a></nav></div>'))

@@ -181,3 +181,14 @@ test('eligible brand ids use the same active-product and current selling-price r
     assert.match(captured.sql, /eligible_price\.effective_to >= :now/);
     assert.equal(captured.options.replacements.now.toISOString(), '2026-11-07T00:00:00.000Z');
 });
+
+test('numbered Shop pages use deterministic ordering and a bound offset', async () => {
+    let result;
+    await getEligibleProductPage({ sequelize:{query:async(sql, options)=>{result={sql,options};return []}},
+        seed:SEED, limit:20, catalogOffset:40, imageItemIds:[1] });
+    assert.match(result.sql,/ORDER BY items.public_id ASC, items.id ASC/);
+    assert.match(result.sql,/COUNT\(\*\) OVER \(\) AS catalog_total/);
+    assert.match(result.sql,/OFFSET :catalogOffset/);
+    assert.equal(result.options.replacements.catalogOffset,40);
+    assert.equal(result.options.replacements.limit,21);
+});

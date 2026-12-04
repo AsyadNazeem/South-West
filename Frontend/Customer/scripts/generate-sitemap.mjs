@@ -1,3 +1,4 @@
+import { writeShopPages } from './shopPages.mjs'
 import { escapeHtml, updateMeta, updateCanonical } from './htmlMeta.mjs'
 import { removeHomepageOrganizationSchema } from './homepageStructuredData.mjs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -31,7 +32,9 @@ const staticPaths = [
 
 const urls = new Set(staticPaths)
 const seenCursors = new Set()
+let invalidActiveRecords = 0
 const products = []
+const listingOffers = new Map()
 const strictRefresh = process.env.SW_SEO_STRICT_REFRESH === '1'
 
 async function fetchProducts() {
@@ -67,17 +70,28 @@ async function fetchProducts() {
       throw new Error('Product API returned an unexpected paginated response.')
     }
 
+    if (payload.data.length === 0 && (cursor || payload.pagination.hasMore)) throw new Error('Incomplete catalog page')
     for (const product of payload.data) {
       const path = productPathFor(product)
-      if (product?.is_active === false || !path) continue
+      if ([false, 0, '0'].includes(product?.is_active)) continue
+      if (!path) {
+        invalidActiveRecords++
+        if (strictRefresh) throw new Error('Invalid public product URL')
+        continue
+      }
 
+      if (strictRefresh && urls.has(path)) throw new Error('Duplicate catalog product: ' + path)
       urls.add(path)
       products.push({ ...product, path })
     }
 
     const pagination = payload.pagination
 
-    if (pagination.hasMore === false) break
+    if (seed && pagination.seed !== seed) throw new Error('Catalog pagination seed changed')
+    if (pagination.hasMore === false) {
+      if (pagination.nextCursor != null) throw new Error('Conflicting terminal catalog cursor')
+      break
+    }
 
     if (
       pagination.hasMore !== true ||
@@ -515,6 +529,8 @@ function createProductHtml(template, product, variant, variants) {
       )
     : null
 
+  if (productSchema) listingOffers.set(product.path, productSchema)
+
   const breadcrumbSchema = {
     '@context': 'https://schema.org',
     '@type': 'BreadcrumbList',
@@ -674,7 +690,10 @@ try {
 }
 
 if (template) {
+  if (invalidActiveRecords) throw new Error('Cannot generate a complete public listing with invalid product URLs')
   generatedPages = await generateProductPages(template)
+  if (strictRefresh && !products.length) throw new Error('Empty refresh catalog')
+  await writeShopPages(template, products, resolve('dist'), listingOffers)
   await writeFile(resolve('dist/sitemap.xml'), sitemap, 'utf8')
 }
 

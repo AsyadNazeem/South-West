@@ -125,6 +125,7 @@ async function getEligibleProductPage({
     seed,
     limit,
     cursor = null,
+    catalogOffset = null,
     now = new Date(),
     filters = {},
     sort = 'relevance',
@@ -309,7 +310,7 @@ async function getEligibleProductPage({
     const usesSortValue = sort === 'price_asc' || sort === 'price_desc';
     const usesNameValue = sort === 'name_asc';
 
-    const orderBy = topRated
+    const orderBy = catalogOffset !== null ? 'items.public_id ASC, items.id ASC' : topRated
         ? 'approved_review_summary.rating DESC, approved_review_summary.review_count DESC, items.id ASC'
         : usesSortValue
         ? `sort_value ${selectedSort.direction}, shuffle_score ASC, items.id ASC`
@@ -394,7 +395,8 @@ async function getEligibleProductPage({
     const sql = `
         SELECT
             items.id,
-            ${topRated ? 'NULL' : scoreExpression} AS shuffle_score,
+            ${catalogOffset !== null ? 'COUNT(*) OVER () AS catalog_total,' : ''}
+            ${topRated || catalogOffset !== null ? 'NULL' : scoreExpression} AS shuffle_score,
             ${usesSortValue ? discountedPrice : usesNameValue ? 'items.item_name' : 'NULL'} AS sort_value
             ${topRated ? ', approved_review_summary.rating AS rating, approved_review_summary.review_count AS review_count' : ''}
         FROM items
@@ -408,9 +410,10 @@ async function getEligibleProductPage({
             ${conditions.join('\n')}
             ${cursorCondition}
         ORDER BY ${orderBy}
-        LIMIT :limit
+        LIMIT :limit ${catalogOffset !== null ? 'OFFSET :catalogOffset' : ''}
     `;
 
+    if (catalogOffset !== null) replacements.catalogOffset = catalogOffset;
     return sequelize.query(sql, {
         replacements,
         type: QueryTypes.SELECT,

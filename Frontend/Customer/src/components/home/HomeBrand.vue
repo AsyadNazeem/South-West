@@ -2,10 +2,10 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { RouterLink } from 'vue-router'
 import api from '@/services/api'
 
-const router = useRouter()
+
 const brands = ref([])
 const loading = ref(true)
 const loadError = ref(false)
@@ -75,13 +75,6 @@ async function loadBrands() {
   }
 }
 
-function selectBrand(brand) {
-  router.push({
-    path: '/',
-    query: { brand: String(brand.id) }
-  })
-}
-
 onMounted(() => {
   updateColumnCount()
   window.addEventListener('resize', updateColumnCount, { passive: true })
@@ -123,13 +116,13 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateColumnCount))
     </p>
 
     <div v-else id="homepage-brand-grid" class="brand-grid">
-      <button
+      <RouterLink
         v-for="brand in visibleBrands"
         :key="brand.id"
-        type="button"
+        :to="{ path: '/', query: { brand: String(brand.id) } }"
         class="brand-card"
         :aria-label="`Shop ${brand.name}`"
-@click="selectBrand(brand)"
+
       >
         <div class="brand-image-wrap">
           <img
@@ -146,7 +139,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateColumnCount))
             {{ brand.name }}
           </span>
         </div>
-      </button>
+      </RouterLink>
     </div>
 
   </section>

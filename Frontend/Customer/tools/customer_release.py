@@ -18,6 +18,10 @@ import xml.etree.ElementTree as ET
 from hosting_config import merge_hosting_config
 
 CUSTOMER = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CUSTOMER / "scripts"))
+from catalog_completeness import check_catalog_replacement
+from shop_crawl import audit, valid
+
 ORIGIN = "https://southwest.lk"
 LANDINGS = "shop offers categories brands contact faq shipping returns about privacy-policy terms".split()
 PAGES = {"index.html", "404.html", "app-shell.html", *(name + ".html" for name in LANDINGS)}
@@ -85,6 +89,12 @@ class Head(HTMLParser):
             self.snapshot = json.loads(data)["product"]
 
 
+def listing_pages(dist, product_count):
+    if b'name="southwest-shop-layout" content="1"' not in (dist/"app-shell.html").read_bytes():
+        return set()
+    return {"browse-filtered.html", "shop-filtered.html", *("shop-page-" + str(n) + ".html" for n in range(2, (product_count+19)//20+1))}
+
+
 def build_inventory(dist):
     files = scan(dist)
     tracked = subprocess.check_output(
@@ -111,16 +121,21 @@ def build_inventory(dist):
     for url in set(locations) - static:
         require(re.fullmatch(re.escape(ORIGIN) + "/product/" + IDENTITY, url), "Invalid product location")
         products.add(url[len(ORIGIN) + 1:] + ".html")
-    expected = PAGES | products | public | bundles | {".vite/manifest.json", ".vite/ssr-manifest.json"}
+    listing = listing_pages(dist,len(products))
+    expected = listing | PAGES | products | public | bundles | {".vite/manifest.json", ".vite/ssr-manifest.json"}
     require(files == expected, f"Unexpected or missing build files: {sorted(files ^ expected)}")
     require(all((dist / f).stat().st_size for f in expected), "Empty build file")
     require((dist / ".htaccess").read_bytes() == (CUSTOMER / "public/.htaccess").read_bytes(),
             "Stale candidate rewrite configuration")
-    for name in PAGES | products:
+    for name in PAGES | products | listing:
         head = Head()
         head.feed((dist / name).read_text())
         url = ORIGIN + "/" + ("" if name == "index.html" else name[:-5])
-        canonical = [] if name in {"app-shell.html", "404.html"} else [url]
+        if name.startswith("shop-page-"):
+            url = ORIGIN + "/shop/page/" + name[len("shop-page-"):-5]
+        elif name == "shop-filtered.html":
+            url = ORIGIN + "/shop"
+        canonical = [] if name in {"app-shell.html", "404.html", "browse-filtered.html"} else [url]
         require(head.og_urls == canonical, f"Incorrect OG URL: {name}")
         if name in products:
             item = head.snapshot or {}
@@ -157,9 +172,24 @@ def copy_files(source, target, names):
         require(digest(output) == digest(source / name), f"Copy verification failed: {name}")
 
 
-def inspect(dist, root):
+def inspect(dist, root, reviewed_catalog=None):
     bundles, products, public = build_inventory(dist)
+    pages = PAGES | listing_pages(dist,len(products))
+    if "shop-filtered.html" in pages:
+        paths = {"/" + name[:-5] for name in products}
+        require(valid(audit(dist, paths)), "Incomplete Shop discovery in release")
+        check_catalog_replacement(root, paths, reviewed_catalog)
     previous, legacy = live_products(root)
+    old_listings = set()
+    for name in listing_pages(dist,len(products)):
+        existing = root / name
+        if existing.exists() or existing.is_symlink():
+            require(existing.is_file() and not existing.is_symlink() and b'name="southwest-shop-layout" content="1"' in existing.read_bytes(),
+                    "Unrecognized file at listing destination")
+    for file in root.glob("shop-page-*.html"):
+        require(re.fullmatch(r"shop-page-[1-9][0-9]{0,3}\.html", file.name) and not file.is_symlink()
+                and file.is_file() and b'name="southwest-shop-layout" content="1"' in file.read_bytes(), "Unrecognized listing file")
+        old_listings.add(file.name)
     # Shared static resources are prerequisites. Their ownership is outside this
     # release; refuse to silently replace an old or missing version.
     require((root / "assets").is_dir() and not (root / "assets").is_symlink(), "Invalid assets directory")
@@ -167,7 +197,7 @@ def inspect(dist, root):
     unknown_assets = {name for name in old_assets - public if not BUNDLE.fullmatch(name)}
     require(not unknown_assets, f"Unclassified live assets need ownership review: {sorted(unknown_assets)}")
     require(products or not previous, "Empty product build would replace existing catalog")
-    for name in public | bundles | PAGES:
+    for name in public | bundles | pages:
         target = root / name
         for part in [target, *target.parents]:
             if part == root:
@@ -189,14 +219,15 @@ def inspect(dist, root):
         "retain_existing_assets": sorted(old_assets - bundles),
         "root_symlinks_outside_payload": sorted(p.name for p in root.iterdir() if p.is_symlink()),
         "assets_first": sorted(bundles),
-        "pages_last": sorted(PAGES),
+        "obsolete_listing_files": sorted(old_listings-pages),
+        "pages_last": sorted(pages),
         "preserve": sorted(public - {".htaccess"}),
         "untouched_root_entries": sorted(p.name for p in root.iterdir()
-            if p.name not in PAGES | {"product", ".htaccess", "assets"}),
+            if p.name not in pages | {"product", ".htaccess", "assets"}),
         "live_config_sha256": digest(root / ".htaccess"),
         "candidate_config_sha256": digest(dist / ".htaccess"),
     }
-    return inventory, bundles | products | PAGES, previous | PAGES | {".htaccess"}
+    return inventory, bundles | products | pages, previous | old_listings | pages | {".htaccess"}
 
 
 def validate_private_location(out, system, home, temp_root):
@@ -325,6 +356,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     for action in ("inventory", "prepare"):
         cmd = sub.add_parser(action)
+        cmd.add_argument("--reviewed-catalog", type=Path)
         cmd.add_argument("dist", type=Path)
         cmd.add_argument("live", type=Path)
         if action == "prepare":
@@ -341,7 +373,7 @@ def main():
     with_dir = os.open(live, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(with_dir, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        inventory, payload, backup = inspect(dist, live)
+        inventory, payload, backup = inspect(dist, live, args.reviewed_catalog)
 
         live_config = (live / ".htaccess").read_bytes()
         candidate_config = (dist / ".htaccess").read_bytes()

@@ -18,6 +18,15 @@ case "$MODE" in
     *) echo "Invalid execution mode"; exit 1 ;;
 esac
 
+REVIEWED_ARGS=()
+if (( $# > 1 )); then
+    if [[ $# != 3 || $2 != --reviewed-catalog || $3 != /* || ! -f $3 || $MODE == --recover-only ]]; then
+        echo "Expected --reviewed-catalog followed by an absolute catalog file path"
+        exit 1
+    fi
+    REVIEWED_ARGS=(--reviewed-catalog "$3")
+fi
+
 test -x "$NODE"
 test -f "$LIVE/app-shell.html"
 test -f "$SOURCE/scripts/generate-sitemap.mjs"
@@ -64,6 +73,10 @@ ARGS=(
     --recovery-root "$RECOVERY"
     --lock "$PUBLISHER_LOCK"
 )
+
+if (( ${#REVIEWED_ARGS[@]} )); then
+    ARGS+=("${REVIEWED_ARGS[@]}")
+fi
 
 if [ "$MODE" = "--publish" ]; then
     ARGS+=(--publish)

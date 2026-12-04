@@ -11,7 +11,7 @@ const structuredUrl = new URL('../src/utils/structuredData.js', import.meta.url)
 async function loadAnalyticsModule() {
   const directory = await mkdtemp(join(tmpdir(), 'southwest-analytics-'))
   const source = await readFile(analyticsUrl, 'utf8')
-  const testSource = source.replace('import.meta.env?.VITE_GA_MEASUREMENT_ID', "'G-TEST123'")
+  const testSource = source.replace('../utils/shopPagination.js', new URL('../src/utils/shopPagination.js', import.meta.url).href).replace('import.meta.env?.VITE_GA_MEASUREMENT_ID', "'G-TEST123'")
   const modulePath = join(directory, 'analytics.mjs')
   await writeFile(modulePath, testSource)
   try {
@@ -159,4 +159,17 @@ test('Product schema validates required fields and omits unknown stock availabil
     { name: 'Invalid', path: '/product/undefined' },
   ])
   assert.equal(list.itemListElement.length, 1)
+})
+
+test('consented numbered Shop page view retains all supported attribution fields', async () => {
+  installBrowserStorage()
+  installAnalyticsBrowser()
+  const analytics = await loadAnalyticsModule()
+  analytics.setAnalyticsConsent(true)
+  const query = {utm_source:'search', utm_medium:'cpc', utm_campaign:'sale', gclid:'A-123456789', fbclid:'Fb_123456789'}
+  analytics.trackPageView({path:'/shop/page/2', query:{...query, brand:'9'}})
+  const event = window.dataLayer.map(call => Array.from(call)).find(call => call[1] === 'page_view')
+  const url = new URL(event[2].page_location)
+  assert.equal(url.pathname, '/shop/page/2')
+  assert.deepEqual(Object.fromEntries(url.searchParams), query)
 })

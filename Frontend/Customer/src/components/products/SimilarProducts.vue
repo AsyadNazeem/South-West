@@ -1,5 +1,6 @@
 <script setup>
 import { ref, watch } from 'vue'
+import { productPathFor } from '@/utils/productSeo.js'
 import api from '@/services/api'
 import ProductGrid from '@/components/products/ProductGrid.vue'
 
@@ -33,7 +34,13 @@ async function loadSimilarProducts() {
 
     const result = response.data?.data
 
-    products.value = Array.isArray(result) ? result : []
+    const seen = new Set()
+    products.value = (Array.isArray(result) ? result : []).filter(product => {
+      const id = String(product?.public_id || '').toLowerCase()
+      if (!productPathFor(product) || product.is_active === false || String(product.id) === String(props.productId) || seen.has(id)) return false
+      seen.add(id)
+      return true
+    })
   } catch (error) {
     console.error('Unable to load similar products:', error)
     products.value = []

@@ -54,15 +54,24 @@ const {
 async function getStoreProducts(req, res, { topRatedMode = false } = {}) {
     try {
         const now = new Date();
-        const imageItemIds = [...await getAllProductsWithValidImages()];
-
-        const campaigns = await getActiveCampaigns(now);
-
         // Pagination is opt-in until frontend filters and sorting are integrated.
         const paginationEnabled = req.query.paginate === '1';
         const limit = paginationEnabled
             ? parseLimit(req.query.limit)
             : null;
+
+        const catalogPage = req.query.catalogPage;
+        if (catalogPage !== undefined && (
+            !paginationEnabled || topRatedMode || typeof catalogPage !== 'string' ||
+            !/^[1-9]\d{0,3}$/.test(catalogPage) || Number(catalogPage) > 5000 ||
+            (req.query.limit !== undefined && req.query.limit !== '20') || limit !== 20 ||
+            (req.query.sort !== undefined && req.query.sort !== 'relevance') ||
+            Object.keys(req.query).some(key => !['paginate', 'limit', 'catalogPage', 'sort'].includes(key))
+        )) return res.status(400).json({success:false,message:'Invalid numbered catalog page.'});
+
+        const imageItemIds = [...await getAllProductsWithValidImages()];
+
+        const campaigns = await getActiveCampaigns(now);
 
         let pagination = null;
         let topRatedSummaries = new Map();
@@ -144,6 +153,7 @@ async function getStoreProducts(req, res, { topRatedMode = false } = {}) {
                 seed,
                 limit,
                 cursor,
+                catalogOffset: catalogPage === undefined ? null : (Number(catalogPage)-1)*20,
                 now,
                 filters,
                 sort,
@@ -170,7 +180,10 @@ async function getStoreProducts(req, res, { topRatedMode = false } = {}) {
                     limit,
                     seed,
                     hasMore,
-                    nextCursor: hasMore && lastRow
+                    ...(catalogPage === undefined || (!pageRows.length && catalogPage !== '1') ? {} : {
+                        totalPages: Math.max(1, Math.ceil(Number(pageRows[0]?.catalog_total || 0) / limit)),
+                    }),
+                    nextCursor: catalogPage === undefined && hasMore && lastRow
                         ? createCursor(
                             lastRow.shuffle_score,
                             String(lastRow.id),
@@ -290,6 +303,10 @@ async function getStoreProducts(req, res, { topRatedMode = false } = {}) {
         items = items.filter(item => validImageIds.has(String(item.id)));
         const ids = items.map(item => item.id);
 
+        // Catalog eligibility can change between page selection and association loading.
+        if (catalogPage !== undefined && ids.length !== selectedIds.length) {
+            return res.status(503).json({success:false, message:'The catalog changed. Please retry.'});
+        }
         if (!ids.length) {
             return res.status(200).json({
                 success: true,
@@ -685,6 +702,9 @@ available_quantity: availableQuantity,
             // Never advertise products without a valid selling price.
             .filter(product => Number(product.price) > 0 && product.images.length > 0);
 
+        if (catalogPage !== undefined && data.length !== selectedIds.length) {
+            return res.status(503).json({success:false, message:'The catalog changed. Please retry.'});
+        }
         return res.status(200).json({
             success: true,
             message: 'Store products retrieved successfully',

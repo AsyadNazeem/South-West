@@ -14,7 +14,12 @@ PHP_END = b"# php -- END cPanel-generated handler, do not edit"
 REVIEWED_LEGACY = b'<IfModule mod_rewrite.c>\n    RewriteEngine On\n    RewriteBase /\n\n    RewriteRule ^index\\.html$ - [L]\n\n    # Serve prerendered information pages at their original extensionless URLs.\n    RewriteRule ^(contact|faq|shipping|returns|about|privacy-policy|terms)$ $1.html [END]\n\n    RewriteCond %{REQUEST_FILENAME} !-f\n    RewriteCond %{REQUEST_FILENAME} !-d\n    RewriteRule . /index.html [L]\n</IfModule>\n\nOptions -MultiViews\n\n<IfModule mod_headers.c>\n    <FilesMatch "[.]html$">\n        Header set Cache-Control "no-cache"\n    </FilesMatch>\n</IfModule>\n'
 
 
-REVIEWED_CANDIDATE_SHA256 = "51c16bf7099c0f540c927a0c5f5f66d6f83f8506df3cd80a6313a5287f1a2a35"
+REVIEWED_PHASE_3A_SHA256 = "51c16bf7099c0f540c927a0c5f5f66d6f83f8506df3cd80a6313a5287f1a2a35"
+
+REVIEWED_INITIAL_3B_SHA256 = "af928a82a19954c9630235295578cc0cd5b2a20e02c16bc28909e8c078c3bf2c"
+
+
+REVIEWED_CANDIDATE_SHA256 = "8e1c37b4bbc5a59e4363eb2c4bc4a6a0e0f915c9cf2ebd8fe78f87b2a3c30d68"
 
 
 def require(condition, message):
@@ -68,7 +73,7 @@ def merge_hosting_config(live, candidate):
         reviewed_prefix == REVIEWED_LEGACY.rstrip(b" \t\r\n")
         or hashlib.sha256(
             reviewed_prefix + b"\n"
-        ).hexdigest() == REVIEWED_CANDIDATE_SHA256,
+        ).hexdigest() in {REVIEWED_PHASE_3A_SHA256, REVIEWED_INITIAL_3B_SHA256, REVIEWED_CANDIDATE_SHA256},
         "Unexpected hosting directives; operator review required",
     )
 

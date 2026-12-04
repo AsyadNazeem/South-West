@@ -9,6 +9,7 @@ import re
 import stat
 import tempfile
 import uuid
+from shop_crawl import listing_file
 
 
 PRODUCT_FILENAME = re.compile(
@@ -73,6 +74,13 @@ def atomic_write(target, content, mode=0o644):
 
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def publication_target(live, name):
+    if isinstance(name, str) and listing_file(name):
+        return live / name
+    validate_filename(name)
+    return live / "product" / name
 
 
 def validate_filename(name):
@@ -159,7 +167,7 @@ class PublicationTransaction:
         )
 
     @classmethod
-    def prepare(cls, live, recovery_root, new, changed):
+    def prepare(cls, live, recovery_root, new, changed, retired=()):
         live, destination, recovery_root = validate_paths(
             live, recovery_root
         )
@@ -220,16 +228,18 @@ class PublicationTransaction:
 
         for operation, records in (
             ("new", new),
-            ("changed", changed)
+            ("changed", changed),
+            ("retired", retired)
         ):
             for target, content in records:
 
                 target = Path(target)
 
-                validate_filename(target.name)
+                approved = publication_target(live, target.name)
+                require(operation != "retired" or (listing_file(target.name) and target.name != "shop.html"), "Invalid retirement")
 
                 require(
-                    target.parent.resolve() == destination,
+                    target == approved,
                     "Publication target outside product directory"
                 )
 
@@ -253,10 +263,10 @@ class PublicationTransaction:
                 entry = {
                     "name": target.name,
                     "operation": operation,
-                    "published_sha256": checksum(content)
+                    "published_sha256": None if operation == "retired" else checksum(content)
                 }
 
-                if operation == "changed":
+                if operation in {"changed", "retired"}:
 
                     require(
                         target.is_file(),
@@ -313,7 +323,7 @@ class PublicationTransaction:
 
         print(
             "Existing snapshots backed up:",
-            len(changed)
+            len(changed) + len(retired)
         )
 
         print(
@@ -400,11 +410,9 @@ class PublicationTransaction:
         )
 
         require(
-            target.parent.resolve() == self.destination,
+            target == publication_target(self.live, target.name),
             "Publication target outside product directory"
         )
-
-        validate_filename(target.name)
 
         require(
             not target.is_symlink(),
@@ -429,7 +437,7 @@ class PublicationTransaction:
                 f"New target appeared during publication: {target}"
             )
 
-        elif entry["operation"] == "changed":
+        elif entry["operation"] in {"changed", "retired"}:
             require(
                 target.is_file()
                 and checksum(target.read_bytes())
@@ -452,7 +460,7 @@ class PublicationTransaction:
 
         for entry in self.manifest["entries"]:
             self.verify_original(
-                self.destination / entry["name"]
+                publication_target(self.live, entry["name"])
             )
 
         self.manifest["state"] = "publishing"
@@ -468,8 +476,11 @@ class PublicationTransaction:
 
         for entry in self.manifest["entries"]:
 
-            target = self.destination / entry["name"]
+            target = publication_target(self.live, entry["name"])
 
+            if entry["operation"] == "retired":
+                require(not target.exists() and not target.is_symlink(), "Retired listing still exists")
+                continue
             require(
                 not target.is_symlink()
                 and target.is_file()
@@ -479,6 +490,7 @@ class PublicationTransaction:
             )
 
         sync_directory(self.destination)
+        sync_directory(self.live)
 
         self.manifest["state"] = "committed"
         self.manifest["updated_at"] = timestamp()
@@ -526,7 +538,8 @@ class PublicationTransaction:
 
             name = entry["name"]
 
-            validate_filename(name)
+            publication_target(self.live, name)
+            require(entry["operation"] != "retired" or (listing_file(name) and name != "shop.html"), "Invalid retirement")
 
             require(
                 name not in seen,
@@ -535,7 +548,7 @@ class PublicationTransaction:
 
             seen.add(name)
 
-            target = self.destination / name
+            target = publication_target(self.live, name)
 
             require(
                 not target.is_symlink(),
@@ -555,7 +568,7 @@ class PublicationTransaction:
                     target.read_bytes()
                 )
 
-            if entry["operation"] == "changed":
+            if entry["operation"] in {"changed", "retired"}:
 
                 backup = (
                     self.directory / "backup" / name
@@ -602,9 +615,9 @@ class PublicationTransaction:
 
             name = entry["name"]
 
-            target = self.destination / name
+            target = publication_target(self.live, name)
 
-            if entry["operation"] == "changed":
+            if entry["operation"] in {"changed", "retired"}:
 
                 backup = (
                     self.directory / "backup" / name
@@ -657,6 +670,7 @@ class PublicationTransaction:
                 )
 
         sync_directory(self.destination)
+        sync_directory(self.live)
 
         self.manifest["state"] = "rolled_back"
         self.manifest["updated_at"] = timestamp()

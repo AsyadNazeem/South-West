@@ -228,3 +228,13 @@ Merchant Center approval or increased sales.
 
 Customer deployment and SEO refresh must not be treated
 as interchangeable operations.
+
+## Phase 3B Shop pages
+
+The Phase 3B shell declares the Shop layout version. Its refresh requires a complete, ordered Shop crawl and the same frontend asset references as that shell. The publisher can update the root Shop landing and numbered Shop HTML files. It backs up obsolete numbered listings before retiring them. Keep the matching publisher, recovery code and Shop crawl module together, including during recovery. The filtered shells and homepage belong to the full Customer deployment.
+
+Run `python3 scripts/shop_crawl.py dist` on a full candidate build. Add `--catalog paths.json` to compare against an independent JSON array of public product paths. The crawler starts at the homepage and follows anchors. The publisher starts at Shop because scheduled refresh stages contain a copy of the application shell in place of the actual homepage. See the [Phase 3B implementation and deployment report](../../../docs/seo/SEO_PHASE_3B_IMPLEMENTATION.md).
+
+A Phase 3B refresh compares the proposed catalog with product links already published in the live sitemap and Shop pages. An omission stops the refresh before any replacement or retirement. For an intentional removal or slug change, independently verify the entire eligible catalog and export its canonical product paths as a JSON array. Pass its absolute path to the existing wrapper as `--dry-run --reviewed-catalog /absolute/path/catalog.json`, then use the same file with the approved publication. The wrapper retains both existing locks. The private release inventory and preparation commands also accept `--reviewed-catalog`. Use a fresh export for each intentional removal. The refresh leaves sitemap publication to the existing release process, so reconcile the sitemap as part of an approved catalog reduction.
+
+See the [Phase 3B hardening report](../../../docs/seo/SEO_PHASE_3B_HARDENING.md) for verified crawl depth, tracking behaviour and release prerequisites.

@@ -195,7 +195,7 @@ const stockChip = computed(() => {
   return { tone: 'ok', text: 'In stock' }
 })
 
-const link = computed(() => productPathFor(props.product) || '/')
+const link = computed(() => productPathFor(props.product))
 
 function formatPrice(value) {
   return `Rs. ${Number(value).toLocaleString('en-LK', { maximumFractionDigits: 0 })}`
@@ -319,7 +319,7 @@ async function handleAddToCart() {
 
     if (variants.length > 1) {
       cartState.value = 'idle'
-      router.push(link.value)
+      if (link.value) router.push(link.value)
       return
     }
 
@@ -400,8 +400,9 @@ onBeforeUnmount(() => {
 <template>
   <li class="product-card" :class="{ 'is-out': !inStock, 'is-list': layout === 'list' }">
     <div class="image-wrap">
-      <RouterLink
-        :to="link"
+      <component
+        :is="link ? RouterLink : 'span'"
+        :to="link || undefined"
         class="image-link"
         :aria-label="`View ${name}`"
         @click="handleImageLinkClick"
@@ -422,7 +423,7 @@ onBeforeUnmount(() => {
         <span v-else class="image-fallback">
           {{ name.charAt(0).toUpperCase() }}
         </span>
-      </RouterLink>
+      </component>
 
       <template v-if="imageSlides.length > 1">
         <button
@@ -548,7 +549,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <RouterLink :to="link" class="card-link" @click="trackSelectItem">
+    <component :is="link ? RouterLink : 'span'" :to="link || undefined"  class="card-link" @click="trackSelectItem">
       <div class="body">
         <p v-if="product.brand" class="brand">{{ product.brand }}</p>
         <h3 class="name">{{ name }}</h3>
@@ -578,7 +579,7 @@ onBeforeUnmount(() => {
           </span>
         </div>
       </div>
-    </RouterLink>
+    </component>
   </li>
 </template>
 

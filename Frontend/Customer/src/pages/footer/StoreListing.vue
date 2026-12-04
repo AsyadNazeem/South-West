@@ -1,7 +1,9 @@
 <script setup>
 import { productPathFor } from '@/utils/productSeo.js'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { parseShopPage, SHOP_PAGE_SIZE, shopPath, numberedShopPages, hasShopFilters } from '@/utils/shopPagination.js'
+import { setPageMeta } from '@/composables/usePageMeta'
+import { useRouter, useRoute } from 'vue-router'
 import { listingContent } from '@/router/listingContent.js'
 import api from '@/services/api'
 import ProductGrid from '@/components/products/ProductGrid.vue'
@@ -10,13 +12,25 @@ import { analyticsItem, trackEvent } from '@/services/analytics'
 import { itemListSchema, setStructuredData } from '@/utils/structuredData'
 
 const route = useRoute()
+const router = useRouter()
+const page = computed(() => parseShopPage(route.params.page || 1))
+const numbered = computed(() => !isOffers.value && !hasShopFilters(route.query))
 const products = ref([])
 const categories = ref([])
 const loading = ref(true)
 const loadingMore = ref(false)
 const error = ref('')
-const sortBy = ref('relevance')
+const sortBy = computed({
+  get: () => ['name_asc','price_asc','price_desc'].includes(route.query.sort) ? route.query.sort : 'relevance',
+  set: value => {
+    const query = {...route.query}
+    if (value === 'relevance') delete query.sort
+    else query.sort = value
+    router.push({path:isOffers.value ? '/offers' : '/shop',query})
+  },
+})
 
+const totalPages = ref(1)
 const hasMore = ref(false)
 const nextCursor = ref(null)
 const shuffleSeed = ref(null)
@@ -103,10 +117,17 @@ async function loadProducts(reset = true) {
   try {
     const params = {
       paginate: 1,
-      limit: 20,
+      limit: SHOP_PAGE_SIZE,
       sort: sortBy.value,
     }
 
+    if (numbered.value) {
+      if (!page.value) {
+        setPageMeta({ title:'Page not found | South West', path:route.path, canonicalPath:null, index:false })
+        throw new Error('Invalid Shop page.')
+      }
+      params.catalogPage = page.value
+    }
     if (shuffleSeed.value) params.seed = shuffleSeed.value
     if (!reset && nextCursor.value) params.cursor = nextCursor.value
 
@@ -150,6 +171,10 @@ async function loadProducts(reset = true) {
       }
     })
 
+    if (numbered.value && page.value > 1 && !list.length) {
+      setPageMeta({ title:'Page not found | South West', path:route.path, canonicalPath:null, index:false })
+      throw new Error('This Shop page is no longer available.')
+    }
     if (reset) {
       products.value = mappedProducts
       trackEvent('view_item_list', {
@@ -173,6 +198,7 @@ async function loadProducts(reset = true) {
 
     shuffleSeed.value = payload.pagination.seed
     nextCursor.value = payload.pagination.nextCursor
+    totalPages.value = payload.pagination.totalPages ?? page.value
     hasMore.value = Boolean(payload.pagination.hasMore)
   } catch (err) {
     if (requestId === latestLoadId) {
@@ -205,14 +231,19 @@ watch(
     () => route.path,
     () => route.query.category,
     () => route.query.brand,
+    numbered,
     sortBy,
   ],
-  () => loadProducts(true)
+  () => {
+    if (route.params.page && !numbered.value) { router.replace({path:'/shop', query:route.query}); return }
+    loadProducts(true)
+  }
 )
 
 onMounted(async () => {
+  const initial = latestLoadId
   await loadCategories()
-  await loadProducts(true)
+  if (initial === latestLoadId) await loadProducts(true)
 })
 
 onBeforeUnmount(() => setStructuredData('item-list', null))
@@ -249,7 +280,13 @@ onBeforeUnmount(() => setStructuredData('item-list', null))
         :error="error"
       />
 
-      <div v-if="hasMore && !loading" class="load-more-container">
+      <nav v-if="numbered && !loading && !error" aria-label="Shop pagination" class="load-more-container">
+        <RouterLink v-if="page > 1" :to="shopPath(page-1)" rel="prev">Previous page</RouterLink>
+        <RouterLink v-for="n in numberedShopPages(page, totalPages)" :key="n" :to="shopPath(n)"
+          :aria-label="'Page ' + n" :aria-current="n === page ? 'page' : undefined">{{ n }}</RouterLink>
+        <RouterLink v-if="hasMore" :to="shopPath(page+1)" rel="next">Next page</RouterLink>
+      </nav>
+      <div v-else-if="hasMore && !loading" class="load-more-container">
         <button
           class="load-more-button"
           type="button"
@@ -346,6 +383,17 @@ onBeforeUnmount(() => setStructuredData('item-list', null))
   .store-toolbar { align-items: flex-start; flex-direction: column; }
 }
 
+nav.load-more-container {
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+nav.load-more-container a {
+  padding: .5rem;
+}
+nav.load-more-container [aria-current="page"] {
+  font-weight: bold;
+  text-decoration: underline;
+}
 .load-more-container {
   display: flex;
   justify-content: center;

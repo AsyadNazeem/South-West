@@ -1,9 +1,11 @@
+import { campaignKeys as CAMPAIGN_KEYS, parseShopPage } from '../utils/shopPagination.js'
+
 const MEASUREMENT_ID = import.meta.env?.VITE_GA_MEASUREMENT_ID
 const GTM_CONTAINER_ID = import.meta.env?.VITE_GTM_CONTAINER_ID ?? 'GTM-WVVWN69R'
 export const analyticsConfigured = Boolean(GTM_CONTAINER_ID || MEASUREMENT_ID)
 const CONSENT_KEY = 'southwestAnalyticsConsent'
 const CAMPAIGN_KEY = 'southwestCampaign'
-const CAMPAIGN_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content']
+
 const PUBLIC_PATHS = new Set(['/', '/shop', '/offers', '/categories', '/brands', '/about', '/contact', '/faq', '/shipping', '/returns', '/privacy-policy', '/terms'])
 let initialized = false
 
@@ -159,8 +161,11 @@ export function trackPurchaseOnce(orderIdentity, params = {}) {
   return true
 }
 
-function safeCampaignValue(value) {
+function safeCampaignValue(value, key) {
   const normalized = String(value || '').trim().slice(0, 200)
+  if (key === 'gclid' || key === 'fbclid') {
+    return /^[A-Za-z0-9_-]{1,200}$/.test(String(value || '')) ? value : ''
+  }
   if (!normalized || /@|https?:\/\/|(?:\+?\d[\s().-]*){8,}|^[a-f\d]{32,}$/i.test(normalized)) return ''
   return normalized
 }
@@ -170,12 +175,13 @@ export function trackPageView(route) {
   if (/^\/(account|cart|checkout|login|register|set-password|verify-email)(\/|$)/.test(route.path)) return
   const pagePath = String(route.path || '')
   const isProductPath = /^\/product\/[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pagePath)
-  if (!PUBLIC_PATHS.has(pagePath) && !isProductPath) return
+  const numbered = pagePath.match(/^\/shop\/page\/([0-9]+)$/)
+  if (!PUBLIC_PATHS.has(pagePath) && !isProductPath && !(numbered && parseShopPage(numbered[1]) >= 2)) return
 
   const params = new URLSearchParams()
   for (const key of CAMPAIGN_KEYS) {
     const raw = route.query?.[key]
-    const value = safeCampaignValue(Array.isArray(raw) ? raw[0] : raw)
+    const value = safeCampaignValue(Array.isArray(raw) ? raw[0] : raw, key)
     if (value) params.set(key, value)
   }
   const query = params.toString()
@@ -217,7 +223,7 @@ export function rememberCampaignParams(search) {
     const params = new URLSearchParams(search || '')
     const campaign = {}
     for (const key of CAMPAIGN_KEYS) {
-      const value = safeCampaignValue(params.get(key))
+      const value = safeCampaignValue(params.get(key), key)
       if (value) campaign[key] = value
     }
     if (Object.keys(campaign).length) storage.setItem(CAMPAIGN_KEY, JSON.stringify(campaign))

@@ -13,7 +13,7 @@ function response() {
     };
 }
 
-function loadController(withSecondVariant = false) {
+function loadController(withSecondVariant = false, visibleAfterSelection = true) {
     const variant = {
         id: 15,
         item_id: 9,
@@ -101,14 +101,14 @@ ProductReview: {
         },
         '../utils/storeProductListingQuery': {
             getEligibleProductPage: async () => [
-                { id: 9, shuffle_score: 123 },
+                { id: 9, shuffle_score: 123, catalog_total: 21 },
             ],
             getEligibleBrandIds: async () => [],
         },
         '../utils/productStockHistory': {
             getProductsWithStockEvidence: async () => new Set(),
             getAllProductsWithValidImages: async () => new Set(['9']),
-            getProductsWithValidImages: async () => new Set(['9']),
+            getProductsWithValidImages: async () => new Set(visibleAfterSelection ? ['9'] : []),
         },
         '../utils/customerProductEligibility': {
             hasCustomerVisibleProduct: async () => true,
@@ -159,4 +159,32 @@ test('public variant response retains SKU rows and adds only ordered Select name
     assert.equal(res.statusCode, 200);
     assert.deepEqual(res.body.data.map(v => v.id), [15, 16]);
     assert.deepEqual(res.body.preferred_attributes, ['Connector Type']);
+});
+
+test('numbered catalog requests reject ambiguous pages and preserve the public product formatter', async () => {
+    const controller = loadController();
+    for (const catalogPage of ['0','-1','1.2','x','01','5001','999999999999',['1','2']]) {
+        const res = response();
+        await controller.getStoreProducts({query:{paginate:'1',limit:'20',catalogPage}},res);
+        assert.equal(res.statusCode,400,String(catalogPage));
+    }
+    for (const extra of [{sort:'price_asc'}, {offers:'1'}, {brandIds:'2'}, {categoryIds:'3'},
+        {cursor:''}, {seed:'fixed'}, {limit:'20x'}, {limit:['20']}, {unknown:'1'}]) {
+        const res = response();
+        await controller.getStoreProducts({query:{paginate:'1',limit:'20',catalogPage:'1',...extra}},res);
+        assert.equal(res.statusCode,400);
+    }
+    const res = response();
+    await controller.getStoreProducts({query:{paginate:'1',limit:'20',catalogPage:'2'}},res);
+    assert.equal(res.statusCode,200);
+    assert.equal(res.body.data[0].id,9);
+    assert.equal(res.body.pagination.nextCursor,null);
+    assert.equal(res.body.pagination.totalPages,2);
+});
+
+test('a numbered page cannot report a false terminal page after eligibility changes', async () => {
+    const res = response();
+    await loadController(false, false).getStoreProducts({query:{paginate:'1', catalogPage:'2'}}, res);
+    assert.equal(res.statusCode,503);
+    assert.equal(res.body.success,false);
 });

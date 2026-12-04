@@ -2,6 +2,7 @@ import { listingMeta } from './listingMeta.js'
 
 import { createRouter, createWebHistory } from 'vue-router'
 import { setPageMeta, uniqueCanonical } from '@/composables/usePageMeta'
+import { hasShopFilters } from '../utils/shopPagination.js'
 import { rememberCampaignParams, trackPageView } from '@/services/analytics'
 import {
     productPublicId,
@@ -39,6 +40,11 @@ const routes = [
     {
         path: '/shop',
         name: 'store-shop',
+        component: StoreListing,
+        meta: listingMeta['/shop'],
+    },
+    {
+        path: '/shop/page/:page([1-9][0-9]{0,3})',
         component: StoreListing,
         meta: listingMeta['/shop'],
     },
@@ -207,6 +213,7 @@ const router = createRouter({
 
 router.beforeEach(to => {
     let path = to.path.replace(/\/+$/, '') || '/'
+    if (to.params.page && (hasShopFilters(to.query) || path === '/shop/page/1')) return { path:'/shop', query:to.query, replace:true }
     const lower = path.toLowerCase()
     if (Object.hasOwn(listingMeta, lower) || informationRoutes.some(route => route.path === lower)) path = lower
     const product = path.match(/^\/product\/([^/]+)$/i)
@@ -215,7 +222,8 @@ router.beforeEach(to => {
 })
 
 router.afterEach((to, from) => {
-    const index = to.meta.index === true && isProductRouteIndexable(to.query)
+    const isShop = to.path === '/shop' || Boolean(to.params.page)
+    const index = to.meta.index === true && (isShop ? !hasShopFilters(to.query) : isProductRouteIndexable(to.query))
     const preserveStaticProductMeta = shouldPreserveStaticProductMeta({
         routeName: to.name,
         routePath: to.path,
@@ -234,7 +242,7 @@ router.afterEach((to, from) => {
         }
     } else if (!preserveStaticProductMeta) {
         setPageMeta({
-            title: to.meta.title || 'South West | Online Store',
+            title: to.params.page ? 'Shop – Page ' + to.params.page + ' | South West Sri Lanka' : to.meta.title || 'South West | Online Store',
             description: to.meta.description,
             path: to.path,
             canonicalPath: to.name === 'product-details' || !to.meta.index ? null : to.path,

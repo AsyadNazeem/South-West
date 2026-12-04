@@ -12,6 +12,8 @@ import json
 import subprocess
 import fcntl
 
+from catalog_completeness import check_catalog_replacement
+from shop_crawl import audit, valid, listing_file
 from product_seo_recovery import (
     PublicationTransaction,
     atomic_write,
@@ -22,6 +24,7 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import urljoin
 
 parser = argparse.ArgumentParser()
+parser.add_argument("--reviewed-catalog", type=Path)
 parser.add_argument("--stage", type=Path)
 parser.add_argument("--live", required=True, type=Path)
 parser.add_argument("--publish", action="store_true")
@@ -980,9 +983,42 @@ for page in pages:
 
 validate_catalog_offers(offer_records)
 
+retired = []
+layout_marker = b'<meta name="southwest-shop-layout" content="1">'
+if layout_marker in shell or (stage / "shop.html").exists():
+    require(layout_marker in shell, "Listing generation requires a compatible frontend shell")
+    check_catalog_replacement(live, expected, args.reviewed_catalog)
+    crawl = audit(stage, expected, start="/shop")
+    require(valid(crawl), "Invalid staged Shop crawl: " + str(crawl))
+    listing_names = {"shop.html", *(file.name for file in stage.glob("shop-page-*.html"))}
+    for name in sorted(listing_names):
+        target = live / name
+        require(listing_file(name) and not target.is_symlink(), "Unsafe listing target")
+        content = (stage / name).read_bytes()
+        require(layout_marker in content, "Incompatible listing HTML")
+        listing_meta = Metadata()
+        listing_meta.feed(content.decode("utf-8"))
+        shell_meta = Metadata()
+        shell_meta.feed(shell.decode("utf-8"))
+        require(listing_meta.assets == shell_meta.assets, "Listing frontend assets differ")
+        if not target.exists():
+            new.append((target, content))
+        else:
+            require(target.is_file(), "Unsafe listing destination")
+            old_content = target.read_bytes()
+            require(layout_marker in old_content, "Unrecognized live listing file")
+            if old_content != content:
+                changed.append((target, content))
+    for target in live.glob("shop-page-*.html"):
+        if target.name not in listing_names and listing_file(target.name):
+            require(target.is_file() and not target.is_symlink() and layout_marker in target.read_bytes(), "Unrecognized obsolete listing")
+            retired.append((target, b""))
+
+
 print("Validated pages:", len(pages))
 print("New pages:", len(new))
 print("Changed pages:", len(changed))
+print("Listings to retire:", len(retired))
 print("Unchanged pages:", unchanged)
 
 pending = pending_transactions(
@@ -1001,13 +1037,14 @@ if not args.publish:
 
 check_shell()
 
-if new or changed:
+if new or changed or retired:
 
     transaction = PublicationTransaction.prepare(
         live,
         args.recovery_root,
         new,
-        changed
+        changed,
+        retired
     )
 
     try:
@@ -1032,6 +1069,11 @@ if new or changed:
 
         check_shell()
 
+        for target, _ in retired:
+            check_shell()
+            transaction.verify_original(target)
+            target.unlink()
+        check_shell()
         transaction.commit()
 
     except BaseException as publication_error:
@@ -1090,5 +1132,6 @@ else:
 
 print("Published new pages:", len(new))
 print("Published updated pages:", len(changed))
+print("Retired listings:", len(retired))
 print("Existing unchanged pages preserved:", unchanged)
 print("Product SEO refresh complete.")

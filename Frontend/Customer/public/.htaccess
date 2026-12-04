@@ -52,6 +52,29 @@ ErrorDocument 404 /404.html
     RewriteCond %{ENV:SW_FRONTEND_HTTPS} !=1
     RewriteRule ^ https://southwest.lk%{REQUEST_URI} [R=301,END,NE]
 
+    RewriteRule ^shop/page/1/?$ https://southwest.lk/shop [R=301,END]
+    RewriteRule ^shop/page/([1-9][0-9]{0,3})/$ https://southwest.lk/shop/page/$1 [R=301,END]
+    RewriteRule ^shop-page-([1-9][0-9]{0,3})\.html$ https://southwest.lk/shop/page/$1 [R=301,END]
+    RewriteCond %{QUERY_STRING} ^page=1$
+    RewriteRule ^shop$ https://southwest.lk/shop [R=301,END,QSD]
+    RewriteCond %{QUERY_STRING} ^page=([1-9][0-9]{0,3})$
+    RewriteRule ^shop$ https://southwest.lk/shop/page/%1 [R=301,END,QSD]
+    RewriteCond %{QUERY_STRING} (^|&)page(=|&|$) [NC]
+    RewriteRule ^shop(?:/page/[^/]+)?$ - [R=404,END]
+    RewriteCond %{QUERY_STRING} !^$
+    RewriteRule ^(?:|offers|brands|categories)$ browse-filtered.html [END]
+    RewriteRule ^browse-filtered\.html$ - [R=404,END]
+    RewriteCond %{QUERY_STRING} !^$
+    RewriteCond %{QUERY_STRING} !^(?:utm_source|utm_medium|utm_campaign|utm_term|utm_content|gclid|fbclid)(?:=[^&]*)?(?:&(?:utm_source|utm_medium|utm_campaign|utm_term|utm_content|gclid|fbclid)(?:=[^&]*)?)*$
+    RewriteRule ^shop$ shop-filtered.html [END]
+    RewriteCond %{QUERY_STRING} !^$
+    RewriteCond %{QUERY_STRING} !^(?:utm_source|utm_medium|utm_campaign|utm_term|utm_content|gclid|fbclid)(?:=[^&]*)?(?:&(?:utm_source|utm_medium|utm_campaign|utm_term|utm_content|gclid|fbclid)(?:=[^&]*)?)*$
+    RewriteRule ^shop/page/[1-9][0-9]{0,3}$ https://southwest.lk/shop [R=302,END]
+    RewriteCond %{DOCUMENT_ROOT}/shop-page-$1.html -f
+    RewriteRule ^shop/page/([1-9][0-9]{0,3})$ shop-page-$1.html [END]
+    RewriteRule ^shop/page(?:/|$) - [R=404,END]
+    RewriteRule ^shop-filtered\.html$ - [R=404,END]
+
     RewriteRule ^app-shell\.html$ - [R=404,END]
 
     RewriteRule ^(contact|faq|shipping|returns|about|privacy-policy|terms|shop|categories|brands|offers)$ $1.html [END]
