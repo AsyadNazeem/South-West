@@ -30,13 +30,27 @@ test('authenticated variant price management on disposable MySQL', { skip: !sock
         await fs.rm(uploads, { recursive: true, force: true });
     });
     await db.sequelize.sync();
+
+    const productUrlMigration = require(
+        '../migrations/20261204120000-create-product-url-history'
+    );
+
+    await productUrlMigration.up(
+        db.sequelize.getQueryInterface(),
+        require('sequelize').DataTypes
+    );
+
+    const createProduct = values =>
+        db.sequelize.transaction(transaction =>
+            db.Item.create(values, { transaction })
+        );
     const password = randomBytes(18).toString('hex');
     const user = await db.User.create({ email: 'pricing@example.test', password_hash: await require('bcryptjs').hash(password, 4) });
     const role = await db.Role.create({ name: 'Fixture pricing' });
     const permissions = await db.Permission.bulkCreate(['view','update','create'].map(name => ({ name: 'products.' + name, module: 'products' })));
     await user.addRole(role);
     await role.addPermissions(permissions);
-    const item = await db.Item.create({ item_code: 'SW-000166', public_id: randomUUID(), slug: 'fixture-headset', item_name: 'R8 H01 3.5mm/USB Wired Gaming Headset' });
+    const item = await createProduct({ item_code: 'SW-000166', public_id: randomUUID(), slug: 'fixture-headset', item_name: 'R8 H01 3.5mm/USB Wired Gaming Headset' });
     const variant = (item_id, variant_name, variant_sku, extra) => db.ItemVariant.create({ item_id, variant_name, variant_sku, ...extra });
     const analog = await variant(item.id, 'H01 3.5', 'SWV-000166-H0135', { is_default: true, attributes: { 'Connector Type': '3.5MM' } });
     const usb = await variant(item.id, 'H01 USB', 'SWV-000166-H01USB', { attributes: { 'Connector Type': 'USB' } });
@@ -50,7 +64,7 @@ test('authenticated variant price management on disposable MySQL', { skip: !sock
     for (const v of [analog, usb]) await db.InventoryStock.create({ item_id:item.id, variant_id:v.id, location_id:location.id, quantity_on_hand:5 });
     await fs.copyFile(path.resolve(__dirname,'../../../Frontend/Admin/public/SWfavicon.png'), path.join(uploads,'headset.png'));
     await db.ItemImage.create({ item_id:item.id, file_name:'headset.png', file_path:'headset.png', is_primary:true });
-    const otherItem = await db.Item.create({item_code:'OTHER',item_name:'Single',slug:'single',public_id:randomUUID()});
+    const otherItem = await createProduct({item_code:'OTHER',item_name:'Single',slug:'single',public_id:randomUUID()});
     const single = await variant(otherItem.id,'Single variant','FIX-SINGLE');
     const app = express();
     app.use(express.json());

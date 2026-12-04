@@ -72,12 +72,12 @@ test('storefront HTTP status, canonical HTML and normalization across hosts', { 
       .replace(/\/:\w+\?/g, '/TestCase123').replace(/\/$/, '') || '/'
     assert.equal((await request(https, path)).status, 200, path)
   }
-  for (const path of ['/missing-route', '/product/missing', '/assets/absent.js', '/images/absent.webp']) {
+  for (const path of ['/missing-route', '/product/missing', '/product/new-11111111-1111-1111-1111-111111111111', '/assets/absent.js', '/images/absent.webp']) {
     const res = await request(https, path)
     assert.equal(res.status, 404, path)
     assert.match(res.html, /Page not found/)
   }
-  for (const path of ['/account/orders', '/checkout/address/test', '/product/new-11111111-1111-1111-1111-111111111111']) {
+  for (const path of ['/account/orders', '/checkout/address/test']) {
     const res = await request(https, path)
     assert.equal(res.status, 200, path)
     assert.doesNotMatch(res.html, /rel="canonical"/)

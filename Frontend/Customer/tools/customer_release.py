@@ -122,6 +122,8 @@ def build_inventory(dist):
         require(re.fullmatch(re.escape(ORIGIN) + "/product/" + IDENTITY, url), "Invalid product location")
         products.add(url[len(ORIGIN) + 1:] + ".html")
     listing = listing_pages(dist,len(products))
+    if b'name="southwest-product-lifecycle" content="1"' in (dist/"app-shell.html").read_bytes():
+        public.add("product-route.php")
     expected = listing | PAGES | products | public | bundles | {".vite/manifest.json", ".vite/ssr-manifest.json"}
     require(files == expected, f"Unexpected or missing build files: {sorted(files ^ expected)}")
     require(all((dist / f).stat().st_size for f in expected), "Empty build file")
@@ -179,7 +181,19 @@ def inspect(dist, root, reviewed_catalog=None):
         paths = {"/" + name[:-5] for name in products}
         require(valid(audit(dist, paths)), "Incomplete Shop discovery in release")
         check_catalog_replacement(root, paths, reviewed_catalog)
+    lifecycle = b'name="southwest-product-lifecycle" content="1"' in (dist/"app-shell.html").read_bytes()
+    lifecycle_files = {"product-route.php", "sitemap.xml"} if lifecycle else set()
     previous, legacy = live_products(root)
+    if lifecycle:
+        require((dist/"product-route.php").read_bytes() == (CUSTOMER/"public/product-route.php").read_bytes(),
+                "Unreviewed product gateway")
+        gateway = root/"product-route.php"
+        require(not gateway.is_symlink() and (not gateway.exists() or
+                (gateway.is_file() and digest(gateway) == digest(dist/"product-route.php"))),
+                "Unrecognized live product gateway requires ownership review")
+        if any(name.removesuffix("/index.html").removesuffix(".html") + ".html" not in products for name in previous):
+            require(reviewed_catalog is not None, "Obsolete snapshots require independently reviewed catalog")
+
     old_listings = set()
     for name in listing_pages(dist,len(products)):
         existing = root / name
@@ -204,7 +218,7 @@ def inspect(dist, root, reviewed_catalog=None):
                 break
             require(not part.is_symlink(), f"Symlink in managed path: {part}")
         require(not target.exists() or target.is_file(), f"Unexpected destination: {target}")
-    for name in public - {".htaccess", "robots.txt", "sitemap.xml"}:
+    for name in public - lifecycle_files - {".htaccess", "robots.txt", "sitemap.xml"}:
         require((root / name).is_file() and digest(root / name) == digest(dist / name),
                 f"Shared static resource needs separate review: {name}")
     for name in bundles:
@@ -221,13 +235,13 @@ def inspect(dist, root, reviewed_catalog=None):
         "assets_first": sorted(bundles),
         "obsolete_listing_files": sorted(old_listings-pages),
         "pages_last": sorted(pages),
-        "preserve": sorted(public - {".htaccess"}),
+        "preserve": sorted(public - lifecycle_files - {".htaccess"}),
         "untouched_root_entries": sorted(p.name for p in root.iterdir()
             if p.name not in pages | {"product", ".htaccess", "assets"}),
         "live_config_sha256": digest(root / ".htaccess"),
         "candidate_config_sha256": digest(dist / ".htaccess"),
     }
-    return inventory, bundles | products | pages, previous | old_listings | pages | {".htaccess"}
+    return inventory, bundles | products | pages | lifecycle_files, previous | old_listings | pages | lifecycle_files | {".htaccess"}
 
 
 def validate_private_location(out, system, home, temp_root):

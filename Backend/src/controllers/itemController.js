@@ -1,3 +1,4 @@
+const { allocateSlug, rememberUrl, retirement } = require('../services/productUrlService');
 const { validateLabel, labelChanges } = require('../utils/itemNewLabel');
 const { Op, Sequelize } = require('sequelize');
 
@@ -330,7 +331,7 @@ const getItemById = async (req, res) => {
 
         return res.status(200).json({
             message: 'Item retrieved successfully',
-            data: item
+            data: { ...item.toJSON(), permanently_retired: Boolean(await retirement(item.public_id)) }
         });
 
     } catch (error) {
@@ -380,26 +381,7 @@ const item_code = await generateItemCode(transaction);
 
 const public_id = randomUUID();
 
-const slugBase = item_name
-    .trim()
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 180)
-    .replace(/-+$/g, '') || 'product';
-
-let slug = slugBase;
-let suffix = 2;
-
-while (await Item.findOne({
-    where: { slug },
-    transaction,
-    attributes: ['id'],
-})) {
-    slug = `${slugBase}-${suffix++}`;
-}
+const slug = await allocateSlug(item_name, transaction);
 
         const item = await Item.create({
             category_id: category_id || null,
@@ -542,6 +524,19 @@ const updateItem = async (req, res) => {
             return res.status(400).json({ message: labelError });
         }
 
+        if (await retirement(item.public_id, transaction)) {
+            await transaction.rollback();
+            return res.status(409).json({message:'Retired products cannot be edited or reactivated'});
+        }
+        let slug = item.slug;
+        if (item_name !== undefined && item_name !== item.item_name) {
+            if (typeof item_name !== 'string' || !item_name.trim()) {
+                await transaction.rollback();
+                return res.status(400).json({message:'Item name is required'});
+            }
+            await rememberUrl(item, transaction);
+            slug = await allocateSlug(item_name, transaction, item.id);
+        }
         const oldValues = {
             item_code: item.item_code,
             item_name: item.item_name,
@@ -556,6 +551,7 @@ const updateItem = async (req, res) => {
         };
 
         await item.update({
+            slug,
             category_id: category_id !== undefined
                 ? category_id
                 : item.category_id,
@@ -679,6 +675,7 @@ const updateItem = async (req, res) => {
             await transaction.rollback();
         }
 
+        if (error.name === 'SequelizeUniqueConstraintError') return res.status(409).json({message:'Product URL changed concurrently. Retry the edit.'});
         return res.status(500).json({
             message: 'Failed to update item'
         })

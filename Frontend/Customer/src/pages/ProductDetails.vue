@@ -1015,6 +1015,7 @@ function markProductUnavailable() {
 
 async function loadProduct() {
   const requestId = ++latestProductLoadId
+  let allowSnapshot = true
   const productSlug = String(route.params.productSlug || '')
   const publicId = productPublicId(productSlug)
 
@@ -1056,20 +1057,21 @@ const found = publicId
     )
   : null
 
-    if (isDefinitiveProductAbsence({ productFound: Boolean(found) })) {
+    const productPath = found && productPathFor(found)
+    if (!productPath || route.path !== productPath) {
+      allowSnapshot = false
+      const { data } = await api.get('/store/products/resolve/' + encodeURIComponent(productSlug))
+      if (requestId !== latestProductLoadId) return
+      if (data?.status === 301 && typeof data.path === 'string' &&
+          /^\/product\/[a-z0-9-]+$/i.test(data.path) && productPublicId(data.path) && data.path !== route.path) {
+        await router.replace({path:data.path, query:route.query, hash:route.hash})
+        return
+      }
+      if (data?.status !== 404 && data?.status !== 410) throw new Error('The product URL is temporarily unavailable.')
       markProductUnavailable()
-      error.value =
+      error.value = data?.status === 410 ? 'This product has been permanently retired.' :
         'This product could not be found or is no longer available.'
       return
-    }
-    
-
-    const productPath = productPathFor(found)
-    if (!productPath) throw new Error('The product URL is temporarily unavailable.')
-    if (route.path !== productPath) {
-      await router.replace({ path: productPath, query: route.query, hash: route.hash })
-      // A changed slug starts a fresh load via the route watcher.
-      if (String(route.params.productSlug) !== productSlug) return
     }
 
     // Load variants. Their colour is already included in this response.
@@ -1151,7 +1153,7 @@ await Promise.all([
     if (isDefinitiveProductAbsence({ responseStatus: err.response?.status })) {
       markProductUnavailable()
     } else {
-      const staticProduct = readStaticProductData(publicId)
+      const staticProduct = allowSnapshot && readStaticProductData(publicId)
 
       if (staticProduct) {
         // Static fallback data cannot guarantee a current NEW label status.

@@ -145,14 +145,14 @@ class HostingConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             merge_hosting_config(modified, CANDIDATE)
 
-    def test_production_product_rewrite_condition(self):
+    def test_product_routes_resolve_before_any_snapshot_can_be_served(self):
         self.assertIn(
-            b"RewriteCond %{REQUEST_FILENAME}.html -f",
+            b"RewriteRule ^product(?:/|$) product-route.php [END,NC]",
             CANDIDATE,
         )
 
         self.assertNotIn(
-            b"RewriteCond %{DOCUMENT_ROOT}/product/$1.html -f",
+            b"product/$1.html [END]",
             CANDIDATE,
         )
 

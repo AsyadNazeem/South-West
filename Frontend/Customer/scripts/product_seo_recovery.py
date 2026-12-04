@@ -77,11 +77,14 @@ def atomic_write(target, content, mode=0o644):
 
 
 def publication_target(live, name):
-    if isinstance(name, str) and listing_file(name):
+    if isinstance(name, str) and (listing_file(name) or name == "sitemap.xml"):
         return live / name
     validate_filename(name)
     return live / "product" / name
 
+
+def can_retire(name):
+    return bool(PRODUCT_FILENAME.fullmatch(name) or (listing_file(name) and name != "shop.html"))
 
 def validate_filename(name):
     require(
@@ -236,7 +239,7 @@ class PublicationTransaction:
                 target = Path(target)
 
                 approved = publication_target(live, target.name)
-                require(operation != "retired" or (listing_file(target.name) and target.name != "shop.html"), "Invalid retirement")
+                require(operation != "retired" or can_retire(target.name), "Invalid retirement")
 
                 require(
                     target == approved,
@@ -539,7 +542,7 @@ class PublicationTransaction:
             name = entry["name"]
 
             publication_target(self.live, name)
-            require(entry["operation"] != "retired" or (listing_file(name) and name != "shop.html"), "Invalid retirement")
+            require(entry["operation"] != "retired" or can_retire(name), "Invalid retirement")
 
             require(
                 name not in seen,

@@ -126,6 +126,11 @@ test('built product heads match hydration, related-product navigation and refres
     if (url.origin === origin && url.pathname !== '/') {
       return route.fulfill({ path: new URL('.' + url.pathname, dist).pathname })
     }
+    if (url.pathname.includes('/store/products/resolve/')) {
+      const match = fixtures.find(f => url.pathname.endsWith('/' + f.meta.path.split('/').at(-1)))
+      const result = match && catalogMode === 'available' ? {status:200,path:match.meta.path} : {status:404}
+      return route.fulfill({headers:{'access-control-allow-origin':'*'},json:result})
+    }
     const byID = fixtures.find(f => String(f.product.id) === url.pathname.split('/').at(-2))
     const id = url.searchParams.get('publicId')
     let data = []

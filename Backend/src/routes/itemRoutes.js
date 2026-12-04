@@ -164,4 +164,18 @@ router.post(
     createItem
 );
 
+router.post('/:id/retire', authenticate, requirePermission('products.delete'), async (req, res, next) => {
+    if (!/^[1-9]\d*$/.test(req.params.id) || req.body?.confirmed !== true) {
+        return res.status(400).json({message:'Explicit retirement confirmation is required'});
+    }
+    try {
+        const { retireItem } = require('../services/productUrlService');
+        await retireItem(req.params.id, req.body.replacement_public_id ?? null, req.user.id);
+        res.json({message:'Product permanently retired'});
+    } catch (error) {
+        if (error.status) return res.status(error.status).json({message:error.message});
+        next(error);
+    }
+});
+
 module.exports = router;

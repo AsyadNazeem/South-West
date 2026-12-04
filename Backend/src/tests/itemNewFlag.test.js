@@ -36,6 +36,7 @@ function createController(item) {
             Brand: {}, Category: {}, Unit: {}, ItemType: {}, Warranty: {},
             ItemSpecificationValue: {}, ItemSpecification: {}, ItemImage: {}, ItemVideo: {},
         },
+        '../services/productUrlService': { allocateSlug: async name => name.toLowerCase().replaceAll(' ', '-'), retirement: async () => null },
         '../services/auditLogService': { recordAuditLog: async () => {} },
         '../services/itemCodeService': { generateItemCode: async () => 'SW-000005' },
     });

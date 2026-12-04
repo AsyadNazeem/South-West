@@ -22,6 +22,17 @@ test('Standard import commits common and variant values together with prices and
     const db = require('../models');
     t.after(async () => { await db.sequelize.close(); await admin.query('DROP DATABASE ' + database); await admin.end(); });
     await db.sequelize.sync();
+
+    // Product creation records URL history transactionally.
+    // Initialize the same lifecycle schema used by production.
+    const productUrlMigration = require(
+        '../migrations/20261204120000-create-product-url-history'
+    );
+
+    await productUrlMigration.up(
+        db.sequelize.getQueryInterface(),
+        require('sequelize').DataTypes
+    );
     await db.sequelize.query('CREATE TABLE item_code_sequences (id INT PRIMARY KEY, sequence_name VARCHAR(50) UNIQUE, last_number INT, updated_at DATETIME)');
     await db.sequelize.query("INSERT INTO item_code_sequences VALUES (1,'item',0,NOW())");
     const type = await db.ItemType.create({name:'Laptop RAM',code:'RAM'});

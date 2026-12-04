@@ -55,3 +55,35 @@ class CatalogCompleteness(unittest.TestCase):
             review.write_text(json.dumps(sorted(proposed)))
             check_catalog_replacement(root, proposed, review)
             check_catalog_replacement(root, proposed | {"/product/old"})
+
+class LifecycleRecovery(unittest.TestCase):
+    def test_restart_at_each_product_and_sitemap_write_boundary(self):
+        from product_seo_recovery import atomic_write
+        for writes in range(5):
+            with self.subTest(writes=writes), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                live = root / "live"
+                products = live / "product"
+                products.mkdir(parents=True)
+                (live / "app-shell.html").write_bytes(b"shell")
+                key = "-d15c0609-fbf9-4742-8131-db64afc97d56.html"
+                old, new = products / ("before"+key), products / ("after"+key)
+                shop, sitemap = live/"shop.html", live/"sitemap.xml"
+                old.write_bytes(b"previous product")
+                shop.write_bytes(b"old shop")
+                sitemap.write_bytes(b"old sitemap")
+                tx = PublicationTransaction.prepare(live, root/"journal", [(new,b"new product")],
+                        [(shop,b"new shop"),(sitemap,b"new sitemap")],[(old,b"")])
+                tx.bind_frontend_identity()
+                tx.begin()
+                for dest, content in [(new,b"new product"),(shop,b"new shop"),(sitemap,b"new sitemap"),(old,None)][:writes]:
+                    tx.verify_original(dest)
+                    if content is None:
+                        dest.unlink()
+                    else:
+                        atomic_write(dest,content)
+                self.assertEqual(recover_pending(live,root/"journal"),1)
+                self.assertEqual(old.read_bytes(),b"previous product")
+                self.assertEqual(shop.read_bytes(),b"old shop")
+                self.assertEqual(sitemap.read_bytes(),b"old sitemap")
+                self.assertFalse(new.exists())

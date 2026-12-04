@@ -20,6 +20,87 @@
       </button>
     </div>
 
+    <section
+        v-if="isEditMode && loadedProduct && !loadedProduct.retired && hasPermission('products.delete')"
+        class="form-section"
+    >
+      <details>
+        <summary style="color: #b91c1c; font-weight: 600;">Danger Zone: Permanently retire product</summary>
+
+        <p>
+          Permanent retirement cannot be reversed through this editor.
+          Product and order history are retained.
+          Use the Active switch and save for temporary deactivation.
+        </p>
+
+        <p>
+          <strong>Product:</strong>
+          {{ loadedProduct.name }}
+        </p>
+
+        <p>
+          <strong>Public ID:</strong>
+          <code>{{ loadedProduct.publicId }}</code>
+        </p>
+
+        <div class="form-group">
+          <label for="replacement-public-id">
+            Equivalent replacement public ID (optional)
+          </label>
+
+          <input
+              id="replacement-public-id"
+              v-model.trim="replacementId"
+              type="text"
+              autocomplete="off"
+              :disabled="retiring || loading"
+          />
+
+          <small>
+            Leave blank to retire the URL without a replacement.
+            Only choose a genuinely equivalent product.
+          </small>
+        </div>
+
+        <div v-if="replacementId" class="form-group">
+          <label>
+            <input
+                v-model="replacementApproved"
+                type="checkbox"
+                :disabled="retiring || loading"
+            />
+            I confirm that this is an equivalent replacement.
+          </label>
+        </div>
+
+        <p>
+          Unsaved changes in the product editor are not included
+          in a retirement request.
+        </p>
+
+        <button
+            type="button"
+            class="btn-secondary"
+            :disabled="retiring || loading || pageLoading"
+            @click="retireProduct"
+        >
+          {{ retiring ? 'Retiring...' : 'Permanently retire product' }}
+        </button>
+      </details>
+    </section>
+
+    <section
+        v-if="loadedProduct?.retired"
+        class="form-section"
+        role="status"
+    >
+      <strong>Permanently retired product</strong>
+      <p>
+        This product is retained for historical records.
+        It cannot be renamed or reactivated.
+      </p>
+    </section>
+
     <form @submit.prevent="submitForm" class="item-form">
 
       <!-- Basic Information -->
@@ -48,6 +129,7 @@
 </div>
 
           <div class="form-group">
+
             <label for="item_name">
               Item Name <span>*</span>
             </label>
@@ -488,7 +570,7 @@
         <div class="checkbox-group">
           <label>
             <input
-                v-model="form.is_active"
+                v-model="form.is_active" :disabled="loadedProduct?.retired || retiring || loading"
                 type="checkbox"
             />
 
@@ -578,7 +660,7 @@
         <button
             type="submit"
             class="btn-primary"
-            :disabled="loading"
+            :disabled="loading || retiring || pageLoading || loadedProduct?.retired"
         >
           {{
             loading
@@ -973,13 +1055,124 @@
 
 
 <script setup>
-import {computed, onMounted, ref} from "vue"
+import {computed, onMounted, ref, watch} from "vue"
 import {useRoute, useRouter} from "vue-router"
 import api from "@/api/axios"
+import { hasPermission } from "@/auth/authorization"
+
+const replacementId = ref('')
+const replacementApproved = ref(false)
+const retiring = ref(false)
+const loadedProduct = ref(null)
+
+const publicIdPattern =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+watch(replacementId, () => {
+  replacementApproved.value = false
+})
+
+async function retireProduct() {
+  const product = loadedProduct.value
+
+  if (
+      !isEditMode.value ||
+      !product ||
+      product.retired ||
+      String(product.id) !== String(itemId.value) ||
+      !hasPermission('products.delete') ||
+      pageLoading.value ||
+      loading.value ||
+      retiring.value
+  ) return
+
+  const target = replacementId.value.trim().toLowerCase()
+
+  if (target && !publicIdPattern.test(target)) {
+    alert('Enter a valid replacement product public ID.')
+    return
+  }
+
+  if (target && target === product.publicId.toLowerCase()) {
+    alert('A product cannot replace itself.')
+    return
+  }
+
+  if (target && !replacementApproved.value) {
+    alert('Confirm that the replacement is equivalent.')
+    return
+  }
+
+  retiring.value = true
+
+  try {
+    let consequence = 'The product URL will be permanently retired without a replacement.'
+
+    if (target) {
+      const { data } = await api.get('/store/products', {
+        params: { publicId: target }
+      })
+
+      const matches = Array.isArray(data?.data)
+          ? data.data.filter(candidate =>
+              candidate.public_id?.toLowerCase() === target
+          )
+          : []
+
+      if (matches.length !== 1) {
+        alert('The replacement must be an eligible storefront product.')
+        return
+      }
+
+      consequence = 'The retired URL will redirect to ' +
+          matches[0].item_name + ' (' + matches[0].public_id + ').'
+    }
+
+    if (
+        loadedProduct.value !== product ||
+        replacementId.value.trim().toLowerCase() !== target ||
+        (target && !replacementApproved.value) ||
+        String(itemId.value) !== String(product.id) ||
+        !hasPermission('products.delete')
+    ) return
+
+    const message = [
+      'Permanently retire ' + product.name + '?',
+      consequence,
+      'This action cannot be reversed through the editor.',
+      'Unsaved product changes will not be saved.'
+    ].join('\n\n')
+
+    if (!window.confirm(message)) return
+
+    await api.post('/items/' + product.id + '/retire', {
+      confirmed: true,
+      replacement_public_id: target || null
+    })
+
+    loadedProduct.value = null
+    await router.push('/admin/products/items')
+  } catch (error) {
+    alert(
+        error.response?.data?.message ||
+        'Could not retire this product.'
+    )
+  } finally {
+    retiring.value = false
+  }
+}
 import RichTextEditor from "@/components/common/RichTextEditor.vue"
 
 const router = useRouter()
 const route = useRoute()
+
+watch(() => route.params.id, (next, previous) => {
+  if (next === previous) return
+  loadedProduct.value = null
+  replacementId.value = ''
+  replacementApproved.value = false
+  window.location.reload()
+})
 
 /* =========================================================
    MODE
@@ -1633,6 +1826,8 @@ const handleItemTypeChange = async () => {
 ========================================================= */
 
 const loadItem = async () => {
+  loadedProduct.value = null
+  const requestedId = itemId.value
   if (!itemId.value) {
     return
   }
@@ -1642,6 +1837,10 @@ const loadItem = async () => {
   )
 
   const item = response.data.data
+
+  if (String(requestedId) !== String(itemId.value)) {
+    throw new Error("Product changed during loading.")
+  }
 
   if (!item) {
     throw new Error("Item not found.")
@@ -1774,6 +1973,22 @@ const loadItem = async () => {
 
   }
 
+  if (
+      String(item.id) !== String(requestedId) ||
+      typeof item.public_id !== 'string' ||
+      !publicIdPattern.test(item.public_id) ||
+      typeof item.permanently_retired !== 'boolean'
+  ) {
+    throw new Error("Could not verify product lifecycle state.")
+  }
+
+  loadedProduct.value = {
+    id: item.id,
+    publicId: item.public_id,
+    name: item.item_name,
+    retired: item.permanently_retired
+  }
+
 }
 
 /* =========================================================
@@ -1781,6 +1996,35 @@ const loadItem = async () => {
 ========================================================= */
 
 const submitForm = async () => {
+  if (retiring.value || loading.value || pageLoading.value) return
+
+  if (isEditMode.value && loadedProduct.value?.retired) {
+    alert("Permanently retired products cannot be edited.")
+    return
+  }
+
+  if (
+      isEditMode.value &&
+      (
+          !loadedProduct.value ||
+          String(loadedProduct.value.id) !== String(itemId.value)
+      )
+  ) {
+    alert("Reload the product before saving.")
+    return
+  }
+
+  if (
+      loadedProduct.value?.retired &&
+      (
+          form.value.is_active ||
+          form.value.item_name !== loadedProduct.value.name
+      )
+  ) {
+    alert("Retired products cannot be renamed or reactivated.")
+    return
+  }
+
   errorMessage.value = ""
 
   if (
@@ -1975,6 +2219,7 @@ qb_item_code: null,
 ========================================================= */
 
 const goBack = () => {
+  if (retiring.value || loading.value) return
   router.push("/admin/products/items")
 }
 
@@ -2001,7 +2246,6 @@ onMounted(async () => {
     if (isEditMode.value) {
 
       await loadItem()
-
     }
 
   } catch (error) {

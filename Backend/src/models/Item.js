@@ -241,6 +241,97 @@ qb_item_code: {
         {
             sequelize,
             modelName: 'Item',
+            hooks: {
+                async beforeCreate(item, options) {
+                    if (!options.transaction) {
+                        throw new Error(
+                            'Product creation requires a transaction'
+                        );
+                    }
+
+                    const [rows] = await sequelize.query(
+                        'SELECT 1 FROM product_url_history WHERE public_id=:id LIMIT 1',
+                        {replacements:{id:item.public_id}, transaction:options.transaction});
+                    if (rows.length) throw new Error('Product public identity already has an owner');
+                },
+                async afterCreate(item, options) {
+                    const { rememberUrl } = require('../services/productUrlService');
+                    await rememberUrl(item, options.transaction);
+                },
+                async beforeUpdate(item, options) {
+                    if (item.changed('public_id')) {
+                        throw new Error('Product public identity is immutable');
+                    }
+
+                    if (item.changed('slug') || item.changed('is_active')) {
+                        if (!options.transaction) {
+                            throw new Error('Product lifecycle changes require a transaction');
+                        }
+
+                        const current = await Item.findByPk(item.id, {
+                            transaction: options.transaction,
+                            lock: options.transaction.LOCK.UPDATE
+                        });
+
+                        if (!current) {
+                            throw new Error('Product no longer exists');
+                        }
+
+                        const { retirement, rememberUrl } = require('../services/productUrlService');
+
+                        if (item.changed('slug') ||
+                            (item.changed('is_active') && item.is_active)) {
+                            if (await retirement(current.public_id, options.transaction)) {
+                                throw new Error('Retired products cannot be renamed or reactivated');
+                            }
+                        }
+
+                        if (item.changed('slug')) {
+                            await rememberUrl(current, options.transaction);
+                        }
+                    }
+                },
+
+                beforeBulkUpdate(options) {
+                    const protectedFields = [
+                        'public_id', 'slug', 'is_active', 'item_name'
+                    ];
+
+                    const fields = Object.keys(options.attributes || {});
+
+                    if (fields.some(field => protectedFields.includes(field))) {
+                        throw new Error('Bulk product lifecycle updates are not supported');
+                    }
+                },
+
+                beforeBulkCreate() {
+                    throw new Error(
+                        'Bulk product creation is not supported'
+                    );
+                },
+
+                beforeDestroy() {
+                    throw new Error(
+                        'Products must be retired, not deleted'
+                    );
+                },
+
+                beforeBulkDestroy() {
+                    throw new Error(
+                        'Products must be retired, not deleted'
+                    );
+                },
+
+                beforeUpsert() {
+                    throw new Error('Product upserts are not supported');
+                },
+                async afterUpdate(item, options) {
+                    if (item.changed('slug')) {
+                        const { rememberUrl } = require('../services/productUrlService');
+                        await rememberUrl(item, options.transaction);
+                    }
+                },
+            },
             tableName: 'items',
             timestamps: true,
             createdAt: 'created_at',

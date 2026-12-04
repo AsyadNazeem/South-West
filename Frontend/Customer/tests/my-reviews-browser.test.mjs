@@ -16,7 +16,7 @@ test('My Reviews loads both linked photos and omits the gallery for a text-only 
   const page = await browser.newPage()
   await page.addInitScript(() => sessionStorage.setItem('customerToken', 'fixture'))
   const images = ['first', 'second'].map((name, id) => ({ id, url: '/uploads/reviews/images/' + name + '.png' }))
-  let apiOrigin
+  let mediaOrigin
   await page.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
@@ -31,13 +31,13 @@ test('My Reviews loads both linked photos and omits the gallery for a text-only 
       return route.fulfill({ headers, json: { customer: { id: 5, first_name: 'Sam' } } })
     }
     if (url.pathname.endsWith('/customer-reviews/my')) {
-      apiOrigin = url.origin
+      mediaOrigin = process.env.VITE_MEDIA_URL ? new URL(process.env.VITE_MEDIA_URL).origin : url.origin
       return route.fulfill({ headers, json: { data: [
         { id: 12, rating: 4, review_title: 'With photos', images },
         { id: 13, rating: 3, review_title: 'Without photos', images: [] },
       ] } })
     }
-    if (url.origin === apiOrigin && images.some(image => image.url === url.pathname)) {
+    if (url.origin === mediaOrigin && images.some(image => image.url === url.pathname)) {
       return route.fulfill({ path: path.join(dist, 'Favicon.png'), contentType: 'image/png' })
     }
     if (url.origin === origin && url.pathname.startsWith('/assets/')) {
@@ -57,6 +57,6 @@ test('My Reviews loads both linked photos and omits the gallery for a text-only 
       await image.decode()
       return image.naturalWidth && image.currentSrc === image.closest('a').href && image.currentSrc
     })
-    assert.equal(href, apiOrigin + images[index].url)
+    assert.equal(href, mediaOrigin + images[index].url)
   }
 })

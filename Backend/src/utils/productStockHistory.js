@@ -98,7 +98,7 @@ async function getVariantsWithStockEvidence(variantIds) {
     return eligible;
 }
 
-async function getProductsWithValidImages(itemIds) {
+async function getProductsWithValidImages(itemIds, transaction) {
     const ids = [...new Set((itemIds || []).filter(id => id != null).map(String))];
     if (!ids.length) return new Set();
     const { ItemImage } = require('../models');
@@ -107,7 +107,7 @@ async function getProductsWithValidImages(itemIds) {
     const images = await ItemImage.findAll({
         where: { item_id: { [Op.in]: ids }, is_active: true },
         attributes: ['item_id', 'file_path'],
-        raw: true,
+        raw: true, transaction,
     });
     const valid = new Set();
     await Promise.all(images.map(async image => {

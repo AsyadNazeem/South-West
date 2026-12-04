@@ -1014,11 +1014,39 @@ if layout_marker in shell or (stage / "shop.html").exists():
             require(target.is_file() and not target.is_symlink() and layout_marker in target.read_bytes(), "Unrecognized obsolete listing")
             retired.append((target, b""))
 
+if b'<meta name="southwest-product-lifecycle" content="1">' in shell:
+    # The live gateway checks authoritative state before serving any snapshot.
+    # Removing a previous file still requires independently reviewed inventory.
+    filenames = {page.name for page in pages}
+    stale = [file for file in destination.glob("*.html") if file.name not in filenames]
+    require(not stale or args.reviewed_catalog is not None, "Obsolete snapshots require independently reviewed catalog")
+    for file in stale:
+        require(pattern.fullmatch(file.name) and not file.is_symlink() and file.is_file(), "Unsafe obsolete snapshot")
+        old_html = file.read_text()
+        old_meta = Metadata()
+        old_meta.feed(old_html)
+        old_url = SITE + "/product/" + file.stem
+        require(old_meta.canonical == [old_url] and old_meta.meta.get("og:type") == "product",
+                "Unrecognized obsolete product HTML")
+        validate_product_content(old_html, old_meta, old_url)
+        retired.append((file, b""))
+    sitemap_path = live / "sitemap.xml"
+    require(not sitemap_path.is_symlink() and sitemap_path.is_file(), "Missing or unsafe live sitemap")
+    static_urls = {SITE + path for path in ("/", "/shop", "/categories", "/brands", "/offers", "/about",
+                                            "/contact", "/faq", "/shipping", "/returns", "/privacy-policy", "/terms")}
+    urls = [node.text for node in sitemap.findall("{*}url/{*}loc")]
+    require(len(urls) == len(set(urls)) and set(urls) == static_urls | {SITE + path for path in expected},
+            "Invalid lifecycle sitemap membership")
+    content = (stage / "sitemap.xml").read_bytes()
+    if sitemap_path.read_bytes() != content:
+        changed.append((sitemap_path, content))
+
+
 
 print("Validated pages:", len(pages))
 print("New pages:", len(new))
 print("Changed pages:", len(changed))
-print("Listings to retire:", len(retired))
+print("Files to retire:", len(retired))
 print("Unchanged pages:", unchanged)
 
 pending = pending_transactions(
@@ -1132,6 +1160,6 @@ else:
 
 print("Published new pages:", len(new))
 print("Published updated pages:", len(changed))
-print("Retired listings:", len(retired))
+print("Retired files:", len(retired))
 print("Existing unchanged pages preserved:", unchanged)
 print("Product SEO refresh complete.")
