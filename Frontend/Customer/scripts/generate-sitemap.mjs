@@ -1,3 +1,5 @@
+import {landingPath} from '../src/utils/landingPage.js'
+import {landingMarker, writeLandings, groupLandings} from './landingPages.mjs'
 import { writeShopPages } from './shopPages.mjs'
 import { escapeHtml, updateMeta, updateCanonical } from './htmlMeta.mjs'
 import { removeHomepageOrganizationSchema } from './homepageStructuredData.mjs'
@@ -600,6 +602,7 @@ function createProductHtml(template, product, variant, variants) {
         <span aria-hidden="true">/</span>
         <span aria-current="page">${escapeHtml(name)}</span>
       </nav>
+      ${['category','brand'].filter(kind=>product[kind+'_path']).map(kind=>'<a href="'+escapeHtml(product[kind+'_path'])+'">'+escapeHtml(product[kind])+'</a>').join(' · ')}
       ${createVisibleProductDetails(product, productSchema)}
       ${createVisibleProductSpecifications(product, variant)}
     </main>`
@@ -662,18 +665,15 @@ function xmlEscape(value) {
     .replaceAll("'", '&apos;')
 }
 
+async function fetchLandingInventory() {
+    const response = await fetch(apiBase+'/store/landings', {signal:AbortSignal.timeout(20000)})
+    if (!response.ok) throw new Error('Landing inventory unavailable: '+response.status)
+    return response.json()
+}
+
 await fetchProducts()
 
 products.sort((a, b) => a.path.localeCompare(b.path))
-
-const sitemapBody = [...urls].sort((a, b) => a.localeCompare(b))
-  .map(path => `  <url><loc>${xmlEscape(`${SITE_URL}${path}`)}</loc></url>`)
-  .join('\n')
-
-const sitemap = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemapBody}\n</urlset>\n`
-
-await mkdir(resolve('public'), { recursive: true })
-await writeFile(resolve('public/sitemap.xml'), sitemap, 'utf8')
 
 const distIndex = resolve('dist/index.html')
 let generatedPages = 0
@@ -691,11 +691,44 @@ try {
 
 if (template) {
   if (invalidActiveRecords) throw new Error('Cannot generate a complete public listing with invalid product URLs')
+  let entities
+  if (template.includes(landingMarker)) {
+    entities = await fetchLandingInventory()
+    const links = new Map(entities.data.map(e=>[e.kind+':'+e.id,landingPath(e)]))
+    for (const product of products) for (const kind of ['brand','category']) {
+      const path = links.get(kind+':'+product[kind+'_id'])
+      if (path) product[kind+'_path'] = path
+    }
+  }
   generatedPages = await generateProductPages(template)
   if (strictRefresh && !products.length) throw new Error('Empty refresh catalog')
   await writeShopPages(template, products, resolve('dist'), listingOffers)
-  await writeFile(resolve('dist/sitemap.xml'), sitemap, 'utf8')
+  if (template.includes(landingMarker)) {
+    for (const path of await writeLandings(template,entities,products,listingOffers,resolve('dist'),process.env.VITE_MEDIA_URL || env.VITE_MEDIA_URL || 'https://api.southwest.lk')) urls.add(path)
+  }
 }
+
+if (!template) {
+  const source = await readFile(resolve('index.html'),'utf8').catch(error=>{
+    if (error.code === 'ENOENT') return ''
+    throw error
+  })
+  if (source.includes(landingMarker)) {
+    const {groups}=groupLandings(await fetchLandingInventory(),products)
+    for (const [path,members] of groups) if (members.length) urls.add(path)
+  }
+}
+
+const sitemapBody = [...urls].sort((a, b) => a.localeCompare(b))
+  .map(path => `  <url><loc>${xmlEscape(`${SITE_URL}${path}`)}</loc></url>`)
+  .join('\n')
+
+const sitemap = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemapBody}\n</urlset>\n`
+
+await mkdir(resolve('public'), { recursive: true })
+await writeFile(resolve('public/sitemap.xml'), sitemap, 'utf8')
+
+if (template) await writeFile(resolve('dist/sitemap.xml'), sitemap, 'utf8')
 
 console.log(`Sitemap contains ${urls.size} URLs.`)
 console.log(`Generated ${generatedPages} static product HTML pages.`)

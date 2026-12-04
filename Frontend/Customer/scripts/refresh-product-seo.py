@@ -12,6 +12,7 @@ import json
 import subprocess
 import fcntl
 
+from landing_inventory import MARKER, validate_landings, check_replacement
 from catalog_completeness import check_catalog_replacement
 from shop_crawl import audit, valid, listing_file
 from product_seo_recovery import (
@@ -24,6 +25,7 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import urljoin
 
 parser = argparse.ArgumentParser()
+parser.add_argument("--reviewed-landings", type=Path)
 parser.add_argument("--reviewed-catalog", type=Path)
 parser.add_argument("--stage", type=Path)
 parser.add_argument("--live", required=True, type=Path)
@@ -1014,6 +1016,26 @@ if layout_marker in shell or (stage / "shop.html").exists():
             require(target.is_file() and not target.is_symlink() and layout_marker in target.read_bytes(), "Unrecognized obsolete listing")
             retired.append((target, b""))
 
+landing_urls = set()
+if MARKER in shell:
+    names, landing_urls = validate_landings(stage)
+    obsolete = check_replacement(live,stage,names,args.reviewed_landings)
+    shell_meta = Metadata()
+    shell_meta.feed(shell.decode())
+    for name in sorted(names):
+        target = live/name
+        require(not target.is_symlink(), "Unsafe landing destination")
+        content = (stage/name).read_bytes()
+        if name.endswith(".html"):
+            head = Metadata()
+            head.feed(content.decode())
+            require(MARKER in content and head.assets == shell_meta.assets, "Incompatible landing shell")
+        if not target.exists():
+            new.append((target,content))
+        elif target.read_bytes() != content:
+            changed.append((target,content))
+    retired.extend((live/name,b"") for name in sorted(obsolete))
+
 if b'<meta name="southwest-product-lifecycle" content="1">' in shell:
     # The live gateway checks authoritative state before serving any snapshot.
     # Removing a previous file still requires independently reviewed inventory.
@@ -1035,7 +1057,7 @@ if b'<meta name="southwest-product-lifecycle" content="1">' in shell:
     static_urls = {SITE + path for path in ("/", "/shop", "/categories", "/brands", "/offers", "/about",
                                             "/contact", "/faq", "/shipping", "/returns", "/privacy-policy", "/terms")}
     urls = [node.text for node in sitemap.findall("{*}url/{*}loc")]
-    require(len(urls) == len(set(urls)) and set(urls) == static_urls | {SITE + path for path in expected},
+    require(len(urls) == len(set(urls)) and set(urls) == static_urls | landing_urls | {SITE + path for path in expected},
             "Invalid lifecycle sitemap membership")
     content = (stage / "sitemap.xml").read_bytes()
     if sitemap_path.read_bytes() != content:

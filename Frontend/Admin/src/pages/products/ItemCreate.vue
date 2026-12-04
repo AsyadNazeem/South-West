@@ -22,70 +22,82 @@
 
     <section
         v-if="isEditMode && loadedProduct && !loadedProduct.retired && hasPermission('products.delete')"
-        class="form-section"
+        class="form-section retirement-section"
     >
-      <details>
-        <summary style="color: #b91c1c; font-weight: 600;">Danger Zone: Permanently retire product</summary>
+      <details class="retirement-details">
+        <summary>
+          <span class="retirement-icon" aria-hidden="true">!</span>
+          <span class="retirement-summary-text">
+            <strong>Retire this product</strong>
+            <small>Use this only when the product is being discontinued permanently.</small>
+          </span>
+          <span class="retirement-chevron" aria-hidden="true">⌄</span>
+        </summary>
 
-        <p>
-          Permanent retirement cannot be reversed through this editor.
-          Product and order history are retained.
-          Use the Active switch and save for temporary deactivation.
-        </p>
+        <div class="retirement-body">
+          <div class="retirement-warning">
+            <strong>This action is permanent.</strong>
+            <p>The product will be removed from the online store. Existing orders and product history will be kept.</p>
+            <p>Only want to hide the product temporarily? Use the <strong>Active</strong> switch and save the item instead.</p>
+          </div>
 
-        <p>
-          <strong>Product:</strong>
-          {{ loadedProduct.name }}
-        </p>
+          <div class="retirement-product">
+            <span>Product to retire</span>
+            <strong>{{ loadedProduct.name }}</strong>
+          </div>
 
-        <p>
-          <strong>Public ID:</strong>
-          <code>{{ loadedProduct.publicId }}</code>
-        </p>
+          <fieldset class="retirement-options" :disabled="retiring || loading || pageLoading">
+            <legend>What should happen to the old product link?</legend>
+            <label class="retirement-choice">
+              <input type="radio" name="retirement-mode" v-model="replacementMode" value="none" />
+              <span><strong>No replacement</strong><small>The old link will no longer open a product page.</small></span>
+            </label>
+            <label class="retirement-choice">
+              <input type="radio" name="retirement-mode" v-model="replacementMode" value="replace" />
+              <span><strong>Send customers to an equivalent product</strong><small>Choose a suitable replacement from the online store.</small></span>
+            </label>
 
-        <div class="form-group">
-          <label for="replacement-public-id">
-            Equivalent replacement public ID (optional)
-          </label>
+            <template v-if="replacementMode === 'replace'">
+              <div class="retirement-search">
+                <label for="retirement-search-input">Find replacement product</label>
+                <div class="retirement-search-row">
+                  <input id="retirement-search-input" v-model.trim="replacementSearch" type="search"
+                    placeholder="Enter product name or brand" maxlength="120" autocomplete="off"
+                    @keydown.enter.prevent="searchReplacementProducts" />
+                  <button type="button" class="retirement-search-button"
+                    :disabled="replacementSearching || replacementSearch.length < 2"
+                    @click="searchReplacementProducts">
+                    {{ replacementSearching ? 'Searching…' : 'Search' }}
+                  </button>
+                </div>
+                <p v-if="replacementSearchMessage" role="status" class="retirement-search-message">{{ replacementSearchMessage }}</p>
+                <div v-if="replacementOptions.length" class="retirement-result">
+                  <label for="replacement-product">Select a replacement</label>
+                  <select id="replacement-product" v-model="replacementId" :disabled="replacementSearching">
+                    <option value="">Choose a product</option>
+                    <option v-for="candidate in replacementOptions" :key="candidate.public_id" :value="candidate.public_id">
+                      {{ candidate.item_name }}{{ candidate.item_code ? ' (' + candidate.item_code + ')' : '' }}
+                    </option>
+                  </select>
+                </div>
+              </div>
 
-          <input
-              id="replacement-public-id"
-              v-model.trim="replacementId"
-              type="text"
-              autocomplete="off"
-              :disabled="retiring || loading"
-          />
+              <label v-if="replacementId" class="retirement-choice retirement-confirmation">
+                <input v-model="replacementApproved" type="checkbox" />
+                <span><strong>I confirm this is a genuinely equivalent replacement.</strong><small>Customers following the old link will be sent to this product.</small></span>
+              </label>
+            </template>
+          </fieldset>
 
-          <small>
-            Leave blank to retire the URL without a replacement.
-            Only choose a genuinely equivalent product.
-          </small>
+          <div class="retirement-footer">
+            <p>Unsaved changes will not be saved. You will be asked to confirm once more before the product is retired.</p>
+            <button type="button" class="retirement-danger-button"
+              :disabled="!retirementReady || retiring || loading || pageLoading || replacementSearching"
+              @click="retireProduct">
+              {{ retiring ? 'Retiring…' : 'Retire product permanently' }}
+            </button>
+          </div>
         </div>
-
-        <div v-if="replacementId" class="form-group">
-          <label>
-            <input
-                v-model="replacementApproved"
-                type="checkbox"
-                :disabled="retiring || loading"
-            />
-            I confirm that this is an equivalent replacement.
-          </label>
-        </div>
-
-        <p>
-          Unsaved changes in the product editor are not included
-          in a retirement request.
-        </p>
-
-        <button
-            type="button"
-            class="btn-secondary"
-            :disabled="retiring || loading || pageLoading"
-            @click="retireProduct"
-        >
-          {{ retiring ? 'Retiring...' : 'Permanently retire product' }}
-        </button>
       </details>
     </section>
 
@@ -1064,6 +1076,64 @@ const replacementId = ref('')
 const replacementApproved = ref(false)
 const retiring = ref(false)
 const loadedProduct = ref(null)
+const replacementMode = ref('')
+const replacementSearch = ref('')
+const replacementOptions = ref([])
+const replacementSearching = ref(false)
+const replacementSearchMessage = ref('')
+let replacementSearchSequence = 0
+
+const retirementReady = computed(() =>
+  replacementMode.value === 'none'
+    ? replacementId.value === ''
+    : replacementMode.value === 'replace' &&
+      replacementApproved.value &&
+      replacementOptions.value.some(candidate => candidate.public_id === replacementId.value)
+)
+
+function resetReplacementSearch() {
+  replacementSearchSequence++
+  replacementOptions.value = []
+  replacementId.value = ''
+  replacementApproved.value = false
+  replacementSearching.value = false
+  replacementSearchMessage.value = ''
+}
+
+watch(replacementMode, () => {
+  replacementSearch.value = ''
+  resetReplacementSearch()
+}, { flush: 'sync' })
+watch(replacementSearch, resetReplacementSearch, { flush: 'sync' })
+
+async function searchReplacementProducts() {
+  if (replacementMode.value !== 'replace' || retiring.value || loading.value || pageLoading.value || replacementSearching.value) return
+  const search = replacementSearch.value.trim()
+  if (search.length < 2) return
+  const product = loadedProduct.value
+  resetReplacementSearch()
+  const sequence = replacementSearchSequence
+  replacementSearching.value = true
+  try {
+    const { data } = await api.get('/store/products', {
+      params: { paginate: '1', limit: '20', search, sort: 'name_asc' }
+    })
+    if (sequence !== replacementSearchSequence || loadedProduct.value !== product) return
+    if (!Array.isArray(data?.data)) throw new Error('Unexpected product search response')
+    replacementOptions.value = [...new Map(data.data.filter(candidate =>
+      typeof candidate.public_id === 'string' && publicIdPattern.test(candidate.public_id) &&
+      candidate.public_id.toLowerCase() !== product?.publicId?.toLowerCase() &&
+      typeof candidate.item_name === 'string' && candidate.item_name.trim()
+    ).map(candidate => [candidate.public_id, candidate])).values()]
+    replacementSearchMessage.value = replacementOptions.value.length
+      ? 'Select the matching product below.' + (data.pagination?.hasMore ? ' Refine your search for more specific results.' : '')
+      : 'No suitable products found. Try a different product name.'
+  } catch {
+    if (sequence === replacementSearchSequence) replacementSearchMessage.value = 'Unable to search products. Please try again.'
+  } finally {
+    if (sequence === replacementSearchSequence) replacementSearching.value = false
+  }
+}
 
 const publicIdPattern =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -1083,13 +1153,15 @@ async function retireProduct() {
       !hasPermission('products.delete') ||
       pageLoading.value ||
       loading.value ||
-      retiring.value
+      retiring.value ||
+      replacementSearching.value ||
+      !retirementReady.value
   ) return
 
   const target = replacementId.value.trim().toLowerCase()
 
   if (target && !publicIdPattern.test(target)) {
-    alert('Enter a valid replacement product public ID.')
+    alert('Please select a valid replacement product.')
     return
   }
 
@@ -1125,13 +1197,14 @@ async function retireProduct() {
       }
 
       consequence = 'The retired URL will redirect to ' +
-          matches[0].item_name + ' (' + matches[0].public_id + ').'
+          matches[0].item_name + '.'
     }
 
     if (
         loadedProduct.value !== product ||
         replacementId.value.trim().toLowerCase() !== target ||
         (target && !replacementApproved.value) ||
+        !retirementReady.value ||
         String(itemId.value) !== String(product.id) ||
         !hasPermission('products.delete')
     ) return
@@ -1169,8 +1242,9 @@ const route = useRoute()
 watch(() => route.params.id, (next, previous) => {
   if (next === previous) return
   loadedProduct.value = null
-  replacementId.value = ''
-  replacementApproved.value = false
+  replacementMode.value = ''
+  replacementSearch.value = ''
+  resetReplacementSearch()
   window.location.reload()
 })
 
@@ -2872,4 +2946,52 @@ textarea:focus {
     width: 100%;
   }
 }
+
+/* Permanent retirement panel, scoped to this editor section only. */
+.retirement-section { padding: 0; border-color: #fecaca; }
+.retirement-details > summary { display: flex; align-items: center; gap: 12px; padding: 16px 20px; cursor: pointer; list-style: none; }
+.retirement-details > summary::-webkit-details-marker { display: none; }
+.retirement-details > summary:focus-visible { outline: 2px solid #b91c1c; outline-offset: 3px; border-radius: 8px; }
+.retirement-icon { display: grid; place-items: center; flex: 0 0 32px; height: 32px; border-radius: 50%; background: #fef2f2; color: #b91c1c; font-weight: 800; }
+.retirement-summary-text { display: grid; gap: 4px; flex: 1; min-width: 0; }
+.retirement-summary-text strong { color: #b91c1c; font-size: 15px; }
+.retirement-summary-text small, .retirement-choice small, .retirement-search-message, .retirement-footer p { color: var(--color-text-secondary, #64748b); font-size: 13px; line-height: 1.5; }
+.retirement-chevron { color: #b91c1c; font-size: 20px; }
+.retirement-details[open] .retirement-chevron { transform: rotate(180deg); }
+.retirement-body { border-top: 1px solid #fee2e2; padding: 20px; display: grid; gap: 18px; }
+.retirement-warning { background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; border-radius: 8px; padding: 12px 14px; font-size: 13px; line-height: 1.55; }
+.retirement-warning p { margin: 5px 0 0; }
+.retirement-product { display: grid; gap: 4px; padding: 12px 14px; background: var(--color-surface, #fff); border: 1px solid var(--color-border-light, #e5e7eb); border-radius: 8px; overflow-wrap: anywhere; }
+.retirement-product span { color: var(--color-text-secondary, #64748b); font-size: 12px; }
+.retirement-product strong { font-size: 14px; }
+.retirement-options { min-width: 0; border: 0; margin: 0; padding: 0; display: grid; gap: 9px; }
+.retirement-options legend { font-size: 14px; font-weight: 650; margin-bottom: 10px; padding: 0; }
+.retirement-choice { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; border: 1px solid var(--color-border-light, #e5e7eb); border-radius: 8px; cursor: pointer; }
+.retirement-choice > input[type="checkbox"], .retirement-choice > input[type="radio"] { appearance: auto; flex: 0 0 16px; width: 16px; height: 16px; min-width: 16px; max-width: 16px; padding: 0; margin: 3px 0 0; accent-color: #b91c1c; cursor: pointer; }
+.retirement-choice > span { display: grid; gap: 3px; min-width: 0; font-size: 13px; line-height: 1.45; }
+.retirement-choice:focus-within { border-color: #b91c1c; }
+.retirement-choice:has(input:checked) { border-color: #fca5a5; background: #fef2f2; color: #7f1d1d; }
+.retirement-search { display: grid; gap: 8px; padding: 10px 0; }
+.retirement-search label { font-size: 13px; font-weight: 600; }
+.retirement-search-row { display: flex; align-items: center; gap: 8px; }
+.retirement-search-row input { flex: 1; min-width: 0; }
+.retirement-search-button { flex: 0 0 auto; height: 40px; padding: 0 16px; background: var(--color-surface, #fff); color: var(--color-text-primary, #111827); border: 1px solid var(--color-border, #d1d5db); border-radius: 8px; font: inherit; cursor: pointer; }
+.retirement-result { display: grid; gap: 6px; min-width: 0; }
+.retirement-result select { max-width: 100%; }
+.retirement-search-message { margin: 0; }
+.retirement-confirmation { margin-top: 3px; }
+.retirement-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; border-top: 1px solid #fee2e2; padding-top: 16px; }
+.retirement-footer p { margin: 0; flex: 1 1 240px; }
+.retirement-danger-button { border: 1px solid #b91c1c; background: #b91c1c; color: white; border-radius: 8px; padding: 11px 16px; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
+.retirement-danger-button:hover:not(:disabled) { background: #991b1b; }
+.retirement-danger-button:disabled, .retirement-search-button:disabled { opacity: .48; cursor: not-allowed; }
+.retirement-danger-button:focus-visible, .retirement-search-button:focus-visible { outline: 2px solid #b91c1c; outline-offset: 3px; }
+@media (max-width: 600px) {
+  .retirement-details > summary, .retirement-body { padding: 14px; }
+  .retirement-danger-button { width: 100%; }
+  .retirement-search-row { flex-wrap: wrap; }
+  .retirement-search-row input { flex-basis: 100%; }
+  .retirement-search-button { width: 100%; }
+}
+
 </style>

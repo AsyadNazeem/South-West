@@ -21,11 +21,8 @@ export function catalogPages(products) {
   return Array.from({length:count}, (_,i) => ordered.slice(i*SHOP_PAGE_SIZE,(i+1)*SHOP_PAGE_SIZE))
 }
 
-export function renderShop(template, products, page, count, offers = new Map()) {
-  const url = SITE_ORIGIN + shopPath(page)
-  const meta = listingMeta['/shop']
-  const title = page === 1 ? meta.title : 'Shop – Page ' + page + ' | South West Sri Lanka'
-  const cards = products.map(product => {
+export function listingCards(products, offers) {
+  return products.map(product => {
     const name = product.item_name || product.name || product.product_name
     if (!name) throw new Error('Missing catalog display name')
     const path = productPathFor(product)
@@ -36,6 +33,13 @@ export function renderShop(template, products, page, count, offers = new Map()) 
     const stock = offer?.availability === 'https://schema.org/InStock' ? 'In stock' : offer?.availability === 'https://schema.org/OutOfStock' ? 'Out of stock' : ''
     return '<li><a href="'+escapeHtml(path)+'">'+image+'<span>'+escapeHtml(name)+'</span></a><p>'+[price,stock].filter(Boolean).join(' · ')+'</p></li>'
   }).join('\n')
+}
+
+export function renderShop(template, products, page, count, offers = new Map()) {
+  const url = SITE_ORIGIN + shopPath(page)
+  const meta = listingMeta['/shop']
+  const title = page === 1 ? meta.title : 'Shop – Page ' + page + ' | South West Sri Lanka'
+  const cards = listingCards(products, offers)
   const nav = []
   if (page > 1) nav.push('<a rel="prev" href="'+shopPath(page-1)+'">Previous page</a>')
   for (const number of numberedShopPages(page, count)) {

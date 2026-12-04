@@ -1,3 +1,4 @@
+const { reserveSlug } = require('../utils/landingIdentity');
 'use strict';
 
 const { Brand, sequelize } = require('../models');
@@ -351,6 +352,7 @@ createdBrand = await sequelize.transaction(async transaction => {
         },
         { transaction }
     );
+    await reserveSlug(sequelize, transaction, 'brand', brand);
     await recordAuditLog({ userId: req.user?.id ?? null, action: 'BRAND_CREATED', module: 'brands', entityType: 'Brand', entityId: brand.id, description: `Created brand ${brand.name}`, newValues: { name: brand.name, code: brand.code, description: brand.description, website: brand.website, is_active: brand.is_active }, ipAddress: req.ip, userAgent: req.get('user-agent') || null, requestId: req.id || null, transaction });
     return brand;
 });

@@ -75,6 +75,9 @@ def audit(root, expected, start="/"):
                     metadata.add(href)
             elif href == "/shop" or PAGE.fullmatch(href):
                 queue.append((href, depth + 1))
+            elif href in ("/categories","/brands") and path == "/":
+                if not (root / (href[1:]+".html")).is_file():
+                    broken.add(href)
             elif href != "/":
                 broken.add(href)
     ordered = sorted(expected, key=lambda p: p[-36:].lower())

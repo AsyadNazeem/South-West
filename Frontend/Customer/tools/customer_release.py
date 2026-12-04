@@ -19,6 +19,7 @@ from hosting_config import merge_hosting_config
 
 CUSTOMER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CUSTOMER / "scripts"))
+from landing_inventory import MARKER, validate_landings, check_replacement
 from catalog_completeness import check_catalog_replacement
 from shop_crawl import audit, valid
 
@@ -117,6 +118,12 @@ def build_inventory(dist):
     require(len(set(locations)) == len(locations), "Duplicate sitemap location")
     static = {ORIGIN + "/", *(ORIGIN + "/" + name for name in LANDINGS)}
     require(static <= set(locations), "Missing static sitemap location")
+    taxonomy = set()
+    if MARKER in (dist/"app-shell.html").read_bytes():
+        taxonomy, landing_urls = validate_landings(dist)
+        require(landing_urls <= set(locations), "Missing landing sitemap URLs")
+        static |= landing_urls
+        public.add("landing-route.php")
     products = set()
     for url in set(locations) - static:
         require(re.fullmatch(re.escape(ORIGIN) + "/product/" + IDENTITY, url), "Invalid product location")
@@ -124,7 +131,7 @@ def build_inventory(dist):
     listing = listing_pages(dist,len(products))
     if b'name="southwest-product-lifecycle" content="1"' in (dist/"app-shell.html").read_bytes():
         public.add("product-route.php")
-    expected = listing | PAGES | products | public | bundles | {".vite/manifest.json", ".vite/ssr-manifest.json"}
+    expected = taxonomy | listing | PAGES | products | public | bundles | {".vite/manifest.json", ".vite/ssr-manifest.json"}
     require(files == expected, f"Unexpected or missing build files: {sorted(files ^ expected)}")
     require(all((dist / f).stat().st_size for f in expected), "Empty build file")
     require((dist / ".htaccess").read_bytes() == (CUSTOMER / "public/.htaccess").read_bytes(),
@@ -147,6 +154,10 @@ def build_inventory(dist):
         require(head.resources <= files, f"Missing HTML resource: {name}")
         if name != "404.html":
             require(head.entries == {"/" + entry}, f"Wrong module entry: {name}")
+    for name in taxonomy - {"landing-inventory.json"}:
+        head = Head()
+        head.feed((dist/name).read_text())
+        require(head.entries == {"/"+entry} and head.resources <= files, "Wrong landing shell or missing asset: "+name)
     return bundles, products, public
 
 
@@ -174,7 +185,7 @@ def copy_files(source, target, names):
         require(digest(output) == digest(source / name), f"Copy verification failed: {name}")
 
 
-def inspect(dist, root, reviewed_catalog=None):
+def inspect(dist, root, reviewed_catalog=None, reviewed_landings=None):
     bundles, products, public = build_inventory(dist)
     pages = PAGES | listing_pages(dist,len(products))
     if "shop-filtered.html" in pages:
@@ -183,6 +194,16 @@ def inspect(dist, root, reviewed_catalog=None):
         check_catalog_replacement(root, paths, reviewed_catalog)
     lifecycle = b'name="southwest-product-lifecycle" content="1"' in (dist/"app-shell.html").read_bytes()
     lifecycle_files = {"product-route.php", "sitemap.xml"} if lifecycle else set()
+    obsolete_landings = set()
+    if MARKER in (dist/"app-shell.html").read_bytes():
+        taxonomy, _ = validate_landings(dist)
+        pages |= taxonomy
+        obsolete_landings = check_replacement(root,dist,taxonomy,reviewed_landings)
+        lifecycle_files.add("landing-route.php")
+        gateway = root/"landing-route.php"
+        require((dist/"landing-route.php").read_bytes() == (CUSTOMER/"public/landing-route.php").read_bytes()
+                and not gateway.is_symlink() and (not gateway.exists() or digest(gateway)==digest(dist/"landing-route.php")),
+                "Unrecognized landing gateway")
     previous, legacy = live_products(root)
     if lifecycle:
         require((dist/"product-route.php").read_bytes() == (CUSTOMER/"public/product-route.php").read_bytes(),
@@ -194,7 +215,7 @@ def inspect(dist, root, reviewed_catalog=None):
         if any(name.removesuffix("/index.html").removesuffix(".html") + ".html" not in products for name in previous):
             require(reviewed_catalog is not None, "Obsolete snapshots require independently reviewed catalog")
 
-    old_listings = set()
+    old_listings = obsolete_landings.copy()
     for name in listing_pages(dist,len(products)):
         existing = root / name
         if existing.exists() or existing.is_symlink():
@@ -370,6 +391,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     for action in ("inventory", "prepare"):
         cmd = sub.add_parser(action)
+        cmd.add_argument("--reviewed-landings", type=Path)
         cmd.add_argument("--reviewed-catalog", type=Path)
         cmd.add_argument("dist", type=Path)
         cmd.add_argument("live", type=Path)
@@ -387,7 +409,7 @@ def main():
     with_dir = os.open(live, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(with_dir, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        inventory, payload, backup = inspect(dist, live, args.reviewed_catalog)
+        inventory, payload, backup = inspect(dist, live, args.reviewed_catalog,args.reviewed_landings)
 
         live_config = (live / ".htaccess").read_bytes()
         candidate_config = (dist / ".htaccess").read_bytes()

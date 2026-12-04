@@ -19,13 +19,15 @@ case "$MODE" in
 esac
 
 REVIEWED_ARGS=()
-if (( $# > 1 )); then
-    if [[ $# != 3 || $2 != --reviewed-catalog || $3 != /* || ! -f $3 || $MODE == --recover-only ]]; then
-        echo "Expected --reviewed-catalog followed by an absolute catalog file path"
+if (( $# )); then shift; fi
+while (( $# )); do
+    if [[ $# -lt 2 || ! ( $1 == --reviewed-catalog || $1 == --reviewed-landings ) || $2 != /* || ! -f $2 || $MODE == --recover-only ]]; then
+        echo "Expected a reviewed inventory option and absolute file path"
         exit 1
     fi
-    REVIEWED_ARGS=(--reviewed-catalog "$3")
-fi
+    REVIEWED_ARGS+=("$1" "$2")
+    shift 2
+done
 
 test -x "$NODE"
 test -f "$LIVE/app-shell.html"

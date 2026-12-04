@@ -76,15 +76,18 @@ def atomic_write(target, content, mode=0o644):
         Path(temporary).unlink(missing_ok=True)
 
 
+from landing_inventory import FILE as LANDING_FILE, DIRECTORIES, INVENTORY
+
+
 def publication_target(live, name):
-    if isinstance(name, str) and (listing_file(name) or name == "sitemap.xml"):
+    if isinstance(name, str) and (listing_file(name) or LANDING_FILE.fullmatch(name) or name in DIRECTORIES | {INVENTORY,"sitemap.xml"}):
         return live / name
     validate_filename(name)
     return live / "product" / name
 
 
 def can_retire(name):
-    return bool(PRODUCT_FILENAME.fullmatch(name) or (listing_file(name) and name != "shop.html"))
+    return bool(LANDING_FILE.fullmatch(name) or PRODUCT_FILENAME.fullmatch(name) or (listing_file(name) and name != "shop.html"))
 
 def validate_filename(name):
     require(

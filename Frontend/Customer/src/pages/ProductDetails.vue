@@ -1728,7 +1728,8 @@ onMounted(loadProduct)
           <div class="feature-list">
             <div>
               <span>Brand</span>
-              <strong>{{ product.brand || 'Not specified' }}</strong>
+              <RouterLink v-if="product.brand_path" :to="product.brand_path">{{ product.brand }}</RouterLink>
+              <strong v-else>{{ product.brand || 'Not specified' }}</strong>
             </div>
             <div>
               <span>Warranty</span>
@@ -1922,11 +1923,13 @@ onMounted(loadProduct)
         <div v-else class="spec-table">
           <div class="spec-row">
             <span>Brand</span>
-            <strong>{{ product.brand || 'Not specified' }}</strong>
+            <RouterLink v-if="product.brand_path" :to="product.brand_path">{{ product.brand }}</RouterLink>
+              <strong v-else>{{ product.brand || 'Not specified' }}</strong>
           </div>
           <div class="spec-row">
             <span>Category</span>
-            <strong>{{ product.category || 'Not specified' }}</strong>
+            <RouterLink v-if="product.category_path" :to="product.category_path">{{ product.category }}</RouterLink>
+            <strong v-else>{{ product.category || 'Not specified' }}</strong>
           </div>
           <div class="spec-row">
             <span>Warranty</span>

@@ -58,6 +58,8 @@ ErrorDocument 404 /404.html
     RewriteCond %{ENV:SW_FRONTEND_HTTPS} !=1
     RewriteRule ^ https://southwest.lk%{REQUEST_URI} [R=301,END,NE]
 
+    RewriteRule ^(?:landing-route\.php|landing-inventory\.json|landing-.*\.html)$ - [R=404,END,NC]
+    RewriteRule ^(?:category|brand)(?:/|$) landing-route.php [END,NC]
     RewriteRule ^shop/page/1/?$ https://southwest.lk/shop [R=301,END]
     RewriteRule ^shop/page/([1-9][0-9]{0,3})/$ https://southwest.lk/shop/page/$1 [R=301,END]
     RewriteRule ^shop-page-([1-9][0-9]{0,3})\.html$ https://southwest.lk/shop/page/$1 [R=301,END]

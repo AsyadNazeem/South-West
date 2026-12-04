@@ -133,7 +133,7 @@ async function getEligibleProductPage({
     imageItemIds,
 }) {
     const topRated = sort === 'top_rated';
-    const scoreExpression = getShuffleScoreExpression(seed).val;
+    let scoreExpression = getShuffleScoreExpression(seed).val;
 
     const replacements = {
         now,
@@ -152,12 +152,31 @@ async function getEligibleProductPage({
     const conditions = [];
 
     const search = String(filters.search || '').trim();
+    const stable = filters.orderMode === 'stable';
+    const categoryMatch = stable && search && Array.isArray(filters.searchCategoryIds) && filters.searchCategoryIds.length
+        ? 'items.category_id IN (:searchCategoryIds)' : '';
+    if (categoryMatch) replacements.searchCategoryIds = filters.searchCategoryIds;
+    if (stable) {
+        // Same expression is used for ordering and the signed cursor boundary.
+        // For ordinary listings, the constant score leaves item ID as the tie-breaker.
+        scoreExpression = '0';
+        if (search) {
+            replacements.searchTerm = search.toLowerCase();
+            scoreExpression = `CASE
+                ${categoryMatch ? `WHEN ${categoryMatch} THEN 0` : ''}
+                WHEN LOWER(TRIM(items.item_name)) = :searchTerm THEN 1
+                WHEN LOCATE(:searchTerm, LOWER(items.item_name)) = 1 THEN 2
+                WHEN LOCATE(:searchTerm, LOWER(items.item_name)) > 0 THEN 3
+                ELSE 4 END`;
+        }
+    }
 
     if (search) {
         replacements.search = `%${search}%`;
         conditions.push(`
             AND (
                 items.item_name LIKE :search
+                ${categoryMatch ? `OR ${categoryMatch}` : ''}
                 OR items.description LIKE :search
                 OR EXISTS (
                     SELECT 1 FROM brands AS search_brand
@@ -310,7 +329,11 @@ async function getEligibleProductPage({
     const usesSortValue = sort === 'price_asc' || sort === 'price_desc';
     const usesNameValue = sort === 'name_asc';
 
-    const orderBy = catalogOffset !== null ? 'items.public_id ASC, items.id ASC' : topRated
+    const numberedOrder = usesSortValue
+        ? `sort_value ${selectedSort.direction}, items.public_id ASC, items.id ASC`
+        : usesNameValue ? 'items.item_name ASC, items.public_id ASC, items.id ASC'
+            : 'items.public_id ASC, items.id ASC';
+    const orderBy = catalogOffset !== null ? numberedOrder : topRated
         ? 'approved_review_summary.rating DESC, approved_review_summary.review_count DESC, items.id ASC'
         : usesSortValue
         ? `sort_value ${selectedSort.direction}, shuffle_score ASC, items.id ASC`
@@ -443,7 +466,29 @@ async function getEligibleBrandIds({ sequelize, now = new Date(), imageItemIds }
     return rows.map(row => row.brand_id).filter(id => id !== null && id !== undefined);
 }
 
+async function getLandingFacetRows({ sequelize, now, campaigns, imageItemIds, kind, ids }) {
+    if (!['category', 'brand'].includes(kind) || !Array.isArray(ids) || !ids.length ||
+        !Array.isArray(imageItemIds)) throw new Error('Invalid landing facet scope');
+    if (!imageItemIds.length) return [];
+    const replacements = { now, imageItemIds, scopeIds: ids };
+    const { basePrice, discountedPrice } = buildListingExpressions(campaigns, replacements);
+    const scopeColumn = kind === 'brand' ? 'brand_id' : 'category_id';
+    return sequelize.query(`
+        SELECT items.id, items.brand_id, items.category_id, items.warranty_id,
+               ${discountedPrice} AS price
+        FROM items
+        WHERE items.is_active = 1
+          AND items.${scopeColumn} IN (:scopeIds)
+          ${imageIdsCondition(imageItemIds)}
+          AND (${ELIGIBLE_VARIANT_CONDITION})
+          AND (${basePrice}) IS NOT NULL
+          AND (${discountedPrice}) > 0
+        ORDER BY items.id ASC
+    `, { replacements, type: QueryTypes.SELECT });
+}
+
 module.exports = {
+    getLandingFacetRows,
     getEligibleProductPage,
     getEligibleBrandIds,
     ELIGIBLE_VARIANT_CONDITION,
