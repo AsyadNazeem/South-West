@@ -1,4 +1,5 @@
 <script setup>
+import { directoryTarget } from '@/utils/landingPage'
 import { onMounted, ref } from 'vue'
 import api from '@/services/api'
 import { listingContent } from '@/router/listingContent.js'
@@ -60,7 +61,7 @@ onMounted(loadCategories)
 
       <section v-else class="directory-grid">
         <article v-for="category in categories" :key="category.id" class="directory-card">
-          <RouterLink :to="{ path: '/shop', query: { category: String(category.id) } }">
+          <RouterLink :to="directoryTarget('category', category)">
             <div class="directory-image">
               <img
                 v-if="categoryImage(category).src"
@@ -84,7 +85,7 @@ onMounted(loadCategories)
             <RouterLink
               v-for="child in category.children"
               :key="child.id"
-              :to="{ path: '/shop', query: { category: String(child.id) } }"
+              :to="directoryTarget('category', child)"
             >{{ child.name }}</RouterLink>
           </div>
         </article>

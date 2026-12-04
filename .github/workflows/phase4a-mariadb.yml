@@ -1,0 +1,89 @@
+name: Phase 4A isolated MariaDB compatibility
+on:
+  push:
+    branches: ['ci/phase4a-mariadb-*']
+permissions:
+  contents: read
+jobs:
+  mariadb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - name: Install locked Backend dependencies
+        run: npm ci --prefix Backend
+      - name: MariaDB 11.4.13 lifecycle and landing tests
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          DB="$(mktemp -d /tmp/sw3c.XXXXXX)"
+          DATA="$DB/data"
+          SOCKET="$DB/mysql.sock"
+          NAME="sw-phase4a-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$DATA" "$DB/home" "$DB/uploads" "$DB/warranty"
+          cleanup() {
+            docker logs "$NAME" 2>&1 || true
+            docker rm -f "$NAME" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker run -d --name "$NAME" --network none \
+            --user "$(id -u):$(id -g)" \
+            -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 \
+            -e MARIADB_ROOT_HOST=localhost \
+            -e MARIADB_INITDB_SKIP_TZINFO=1 \
+            -v "$DB:$DB" mariadb:11.4.13 \
+            --datadir="$DATA" --socket="$SOCKET" \
+            --pid-file="$DB/mariadb.pid" --skip-networking --skip-log-bin \
+            --sql-mode=ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
+          READY=0
+          for ATTEMPT in $(seq 1 120); do
+            if [ -S "$SOCKET" ] &&
+               [ "$(docker exec "$NAME" cat /proc/1/comm 2>/dev/null)" = mariadbd ] &&
+               docker exec "$NAME" mariadb --socket="$SOCKET" -uroot -e 'SELECT 1' >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+          test "$READY" = 1
+          sql() { docker exec "$NAME" mariadb --socket="$SOCKET" -uroot -Nse "$1"; }
+          echo "===== DATABASE IDENTITY ====="
+          sql 'SELECT VERSION(), @@datadir, @@socket, @@skip_networking, @@sql_mode; SHOW DATABASES;'
+          [[ "$(sql 'SELECT VERSION()')" == 11.4.13-MariaDB* ]]
+          test "$(sql 'SELECT @@skip_networking')" = 1
+          test "$(sql 'SELECT @@socket')" = "$SOCKET"
+          test "$(sql 'SELECT @@datadir')" = "$DATA/"
+          check_schemas() {
+            local schemas
+            schemas="$(sql 'SHOW DATABASES')"
+            printf '%s\n' "$schemas"
+            if printf '%s\n' "$schemas" | grep -vE '^(information_schema|mysql|performance_schema|sys)$'; then
+              echo 'Unexpected schemas'; return 1
+            fi
+          }
+          check_schemas
+          echo "===== LIFECYCLE AND LANDING TESTS ====="
+          cd Backend
+          env -i PATH="$PATH" HOME="$DB/home" NODE_ENV=test TZ=Asia/Colombo \
+            DB_HOST=127.0.0.1 DB_PORT=1 DB_NAME=sw_invalid DB_USER=sw_invalid DB_PASSWORD=invalid \
+            JWT_SECRET=isolated-lifecycle-test-secret CUSTOMER_JWT_SECRET=isolated-customer-test-secret \
+            CUSTOMER_VERIFICATION_SECRET=isolated-verification-test-secret \
+            UPLOAD_ROOT="$DB/uploads" WARRANTY_STORAGE="$DB/warranty" \
+            SW_TEST_DB_SOCKET="$SOCKET" SW_TEST_DB_DATADIR="$DATA" \
+            node --test --test-concurrency=1 \
+              tests/productUrlLifecycle.test.js tests/productUrlMigrationSafety.test.js \
+              tests/landingIdentity.test.js tests/storeLandingRoutes.test.js \
+              | tee "$DB/results.txt"
+          grep -Fxq '# tests 27' "$DB/results.txt"
+          grep -Fxq '# pass 27' "$DB/results.txt"
+          for field in fail skipped cancelled todo; do
+            grep -Fxq "# $field 0" "$DB/results.txt"
+          done
+          echo "===== FINAL DATABASE INVENTORY ====="
+          check_schemas
+          echo 'Phase 4A MariaDB compatibility: PASSED 27/27'

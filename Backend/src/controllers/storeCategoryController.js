@@ -1,3 +1,4 @@
+const { literal } = require('sequelize');
 
 const { Category } = require('../models');
 const { getResponsiveImageMetadata } = require('../utils/fileStorage');
@@ -9,6 +10,7 @@ async function getStoreCategories(req, res) {
             attributes: [
                 'id',
                 'name',
+                [literal("(SELECT u.slug FROM store_landing_urls u WHERE u.kind='category' AND u.entity_id=Category.id)"), 'slug'],
                 'code',
                 'description',
                 'image_url',

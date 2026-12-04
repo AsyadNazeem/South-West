@@ -1,6 +1,7 @@
 
 
 <script setup>
+import { directoryTarget } from '@/utils/landingPage'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import api from '@/services/api'
@@ -119,7 +120,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateColumnCount))
       <RouterLink
         v-for="brand in visibleBrands"
         :key="brand.id"
-        :to="{ path: '/', query: { brand: String(brand.id) } }"
+        :to="directoryTarget('brand', brand)"
         class="brand-card"
         :aria-label="`Shop ${brand.name}`"
 

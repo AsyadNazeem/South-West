@@ -23,7 +23,7 @@ async function buildFixtures(t) {
   }))
   const script = new URL('../scripts/generate-sitemap.mjs', import.meta.url)
   const setup = `globalThis.fetch = async input => Response.json(new URL(input).pathname.endsWith('/variants')
-    ? {data: []} : {data: ${JSON.stringify(products)}, pagination: {hasMore: false}})
+    ? {data: []} : new URL(input).pathname.endsWith('/landings') ? {success:true,count:0,data:[]} : {data: ${JSON.stringify(products)}, pagination: {hasMore: false}})
     await import(${JSON.stringify(script.href)})`
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', setup], {
     cwd: directory, encoding: 'utf8', env: { ...process.env, VITE_API_URL: 'https://fixture.test/api' },

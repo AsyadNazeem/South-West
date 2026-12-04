@@ -22,7 +22,8 @@ REVIEWED_INITIAL_3B_SHA256 = "af928a82a19954c9630235295578cc0cd5b2a20e02c16bc289
 REVIEWED_PHASE_3B_SHA256 = "8e1c37b4bbc5a59e4363eb2c4bc4a6a0e0f915c9cf2ebd8fe78f87b2a3c30d68"
 
 
-REVIEWED_CANDIDATE_SHA256 = "292461c3d82898b548a22edd76df7e7fa61c0ba6e421847778cb6b3e06fa2863"
+REVIEWED_CANDIDATE_SHA256 = "6bb3fdad852b83560c6d1e7a8e12169b0292eff244f4062265bb466d5b0bacf7"
+REVIEWED_PHASE_3C_SHA256 = "292461c3d82898b548a22edd76df7e7fa61c0ba6e421847778cb6b3e06fa2863"
 
 
 def require(condition, message):
@@ -95,7 +96,7 @@ def merge_hosting_config(live, candidate):
         reviewed_prefix == REVIEWED_LEGACY.rstrip(b" \t\r\n")
         or hashlib.sha256(
             reviewed_prefix + b"\n"
-        ).hexdigest() in {REVIEWED_PHASE_3A_SHA256, REVIEWED_INITIAL_3B_SHA256, REVIEWED_PHASE_3B_SHA256, REVIEWED_CANDIDATE_SHA256},
+        ).hexdigest() in {REVIEWED_PHASE_3A_SHA256, REVIEWED_INITIAL_3B_SHA256, REVIEWED_PHASE_3B_SHA256, REVIEWED_PHASE_3C_SHA256, REVIEWED_CANDIDATE_SHA256},
         "Unexpected hosting directives; operator review required",
     )
 
