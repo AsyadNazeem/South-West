@@ -1,15 +1,17 @@
 <script setup>
 import { ref } from 'vue'
-import { useRouter, RouterLink } from 'vue-router'
+import { useRouter, useRoute, RouterLink } from 'vue-router'
 import api from '@/services/api.js'
+import { getGoogleAuthStartUrl, getGoogleAuthErrorMessage } from '@/utils/googleAuth.js'
 
 const router = useRouter()
+const route = useRoute()
 
 const identifier = ref('')
 const password = ref('')
 const loading = ref(false)
 const googleLoading = ref(false)
-const errorMessage = ref('')
+const errorMessage = ref(getGoogleAuthErrorMessage(route.query.google_error))
 const showPassword = ref(false)
 const verificationEmail = ref('')
 const resendLoading = ref(false)
@@ -84,15 +86,15 @@ async function resendVerificationCode() {
 function loginWithGoogle() {
   errorMessage.value = ''
 
-  const apiBaseUrl = import.meta.env.VITE_API_URL
+  const googleAuthStartUrl = getGoogleAuthStartUrl()
 
-  if (!apiBaseUrl) {
+  if (!googleAuthStartUrl) {
     errorMessage.value = 'Google sign-in is not configured yet.'
     return
   }
 
   googleLoading.value = true
-  window.location.assign(`${apiBaseUrl.replace(/\/+$/, '')}/customer-auth/google`)
+  window.location.assign(googleAuthStartUrl)
 }
 </script>
 

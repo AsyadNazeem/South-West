@@ -3,6 +3,7 @@
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/services/api.js'
+import { getGoogleAuthErrorMessage } from '@/utils/googleAuth.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -22,18 +23,7 @@ onMounted(async () => {
   await router.replace({ path: '/auth/google/callback' })
 
   if (googleError) {
-    const messages = {
-      existing_account:
-        'An account already exists with this email. Please sign in with your existing password.',
-      cancelled: 'Google sign-in was cancelled.',
-      invalid_state: 'Your sign-in session expired. Please try again.',
-      not_configured: 'Google sign-in is not configured yet.',
-      unverified_email: 'Google could not verify your email address.',
-      profile_incomplete: 'Your Google profile is missing your first or last name.',
-    }
-
-    message.value = messages[googleError] ||
-      'Google sign-in failed. Please try again.'
+    message.value = getGoogleAuthErrorMessage(googleError)
 
     return
   }

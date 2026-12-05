@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { useRouter, RouterLink } from 'vue-router'
 import api from '@/services/api.js'
+import { getGoogleAuthStartUrl } from '@/utils/googleAuth.js'
 import { usePageMeta } from '@/composables/usePageMeta.js'
 
 // Auth pages are usually noindex so Google focuses on product and category pages.
@@ -85,9 +86,9 @@ async function register() {
 function signUpWithGoogle() {
   errorMessage.value = ''
 
-  const apiBaseUrl = import.meta.env.VITE_API_URL
+  const googleAuthStartUrl = getGoogleAuthStartUrl()
 
-  if (!apiBaseUrl) {
+  if (!googleAuthStartUrl) {
     errorMessage.value = 'Google sign-up is not configured yet.'
     return
   }
@@ -95,7 +96,7 @@ function signUpWithGoogle() {
   googleLoading.value = true
   // Same backend route as login: creates the account for a new Google email,
   // or signs in an existing one.
-  window.location.assign(`${apiBaseUrl.replace(/\/+$/, '')}/customer-auth/google`)
+  window.location.assign(googleAuthStartUrl)
 }
 </script>
 
