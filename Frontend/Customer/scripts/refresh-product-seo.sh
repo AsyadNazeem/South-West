@@ -21,7 +21,7 @@ esac
 REVIEWED_ARGS=()
 if (( $# )); then shift; fi
 while (( $# )); do
-    if [[ $# -lt 2 || ! ( $1 == --reviewed-catalog || $1 == --reviewed-landings ) || $2 != /* || ! -f $2 || $MODE == --recover-only ]]; then
+    if [[ $# -lt 2 || ! ( $1 == --reviewed-catalog || $1 == --reviewed-landings || $1 == --reviewed-variants ) || $2 != /* || ! -f $2 || $MODE == --recover-only ]]; then
         echo "Expected a reviewed inventory option and absolute file path"
         exit 1
     fi
@@ -65,6 +65,7 @@ echo "===== PRODUCT SEO REFRESH: $(date) ====="
 cd "$STAGE"
 
 SW_SEO_STRICT_REFRESH=1 \
+SW_SEO_VARIANT_SNAPSHOTS="${SW_SEO_VARIANT_SNAPSHOTS:-0}" \
 VITE_API_URL="$API" \
 "$NODE" "$SOURCE/scripts/generate-sitemap.mjs"
 
@@ -75,6 +76,10 @@ ARGS=(
     --recovery-root "$RECOVERY"
     --lock "$PUBLISHER_LOCK"
 )
+
+if [ "${SW_SEO_VARIANT_SNAPSHOTS:-0}" = 1 ]; then
+    ARGS+=(--variant-snapshots)
+fi
 
 if (( ${#REVIEWED_ARGS[@]} )); then
     ARGS+=("${REVIEWED_ARGS[@]}")

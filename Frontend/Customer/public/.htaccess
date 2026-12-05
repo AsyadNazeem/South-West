@@ -5,6 +5,9 @@ ErrorDocument 404 /404.html
     RewriteEngine On
     RewriteBase /
 
+    # Internal variant snapshots are served only through the product gateway.
+    RewriteRule ^product-variants(?:/|$) - [R=404,END,NC]
+
     # This is the customer document root. Separate applications own these paths.
     RewriteCond %{HTTP_HOST} !^(www\.)?southwest\.lk(:[0-9]+)?$ [NC]
     RewriteRule ^ - [L]

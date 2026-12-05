@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
+import { isActiveVariant } from '../src/utils/variantUrl.js'
 
 const source = readFileSync(
   new URL('../scripts/generate-sitemap.mjs', import.meta.url),
@@ -67,6 +68,7 @@ function harness(actions, strictRefresh = false) {
   const context = vm.createContext({
     apiBase: 'https://fixture.example/api',
     strictRefresh,
+    isActiveVariant,
     TypeError,
 
     AbortSignal: {

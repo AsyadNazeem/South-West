@@ -238,3 +238,55 @@ Run `python3 scripts/shop_crawl.py dist` on a full candidate build. Add `--catal
 A Phase 3B refresh compares the proposed catalog with product links already published in the live sitemap and Shop pages. An omission stops the refresh before any replacement or retirement. For an intentional removal or slug change, independently verify the entire eligible catalog and export its canonical product paths as a JSON array. Pass its absolute path to the existing wrapper as `--dry-run --reviewed-catalog /absolute/path/catalog.json`, then use the same file with the approved publication. The wrapper retains both existing locks. The private release inventory and preparation commands also accept `--reviewed-catalog`. Use a fresh export for each intentional removal. The refresh leaves sitemap publication to the existing release process, so reconcile the sitemap as part of an approved catalog reduction.
 
 See the [Phase 3B hardening report](../../../docs/seo/SEO_PHASE_3B_HARDENING.md) for verified crawl depth, tracking behaviour and release prerequisites.
+
+## Explicit variant snapshot publication (Phase 4B.3)
+
+Variant snapshots are internal files at
+`product-variants/<canonical-product-slug-and-UUID>/<positive-variant-id>.html`.
+They are not sitemap entries or public direct-file URLs. The product gateway
+serves the exact snapshot for a valid explicit `?variant=ID` request. The
+reviewed rewrite rules deny direct requests for the internal directory.
+
+Generation is opt-in (`SW_SEO_VARIANT_SNAPSHOTS=1`). A full release must
+install the reviewed rewrite configuration and variant-aware gateway before
+any variant files are exposed. Review the full release payload and backup,
+including `previous_variant_snapshots` and `new_variant_snapshots`. The
+full-release preparation tool does not activate or remove files. Its variant
+removal guard remains in force; use the separately reviewed refresh process
+for retirement. Do not use the old activation script unchanged: the operator
+must include nested variant files, permissions and rollback in the activation
+rehearsal.
+
+After the full release has been verified, run a strict variant refresh with
+`SW_SEO_VARIANT_SNAPSHOTS=1` and `--dry-run` first. The shell wrapper passes
+`--variant-snapshots` to the Python validator. The validator requires the
+reviewed live PHP gateway and merged cPanel rewrite configuration. It rejects
+a disabled variant refresh when live variant files exist, and rejects a
+missing staged variant directory when enabled. Do not schedule an old
+non-variant refresh against a variant-enabled live site.
+
+Variant snapshot inventory must match the active variants embedded in each
+staged parent file. The validator checks parent canonical URL, noindex/nofollow,
+exact variant SKU, schema, visible price/availability/specifications, and
+compatible frontend assets. For a retirement, supply `--reviewed-variants`
+with an absolute path to a private JSON array of the complete independently
+reviewed candidate relative variant filenames (not just removed files).
+Do not approve a catalog by copying the generated inventory without checking
+it against authoritative catalog data. Existing reviewed parent and landing
+inventory requirements remain unchanged. The Python validator reports the
+proposed variant inventory before review validation; the generator's private
+stage may also be inspected separately for review. A failed validation does
+not write live files.
+
+Publication uses the same manifest for parent, listing, landing, sitemap and
+variant operations. Nested public directories use 0755; variant HTML uses
+0644. Backups remain private. The publisher verifies the complete variant file
+membership and byte contents before commit. After failure, recover through
+`--recover-only` using the existing lock and frontend identity safeguards.
+Empty variant directories may remain after rollback or retirement; they do
+not contain public offers. Never recursively delete the managed tree as a
+substitute for recovery.
+
+A completed refresh is not a continuous stock or price synchronization
+mechanism. Snapshot freshness between refreshes and the behavior during
+multi-file activation must be verified separately before Merchant submission.

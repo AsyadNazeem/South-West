@@ -1,9 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
-
-import {
-  selectDefaultVariant
-} from '../src/utils/productOffer.js'
+import { resolveVariantSelection } from '../src/utils/variantUrl.js'
 
 import {
   productSchema
@@ -33,10 +30,13 @@ export function validateOfferRecord(record) {
     variants,
     url,
     schema,
-    selectedVariant
+    selectedVariant,
+    explicitVariantId
   } = record
 
-  const variant = selectDefaultVariant(variants)
+  const selection = resolveVariantSelection(variants, explicitVariantId)
+  if (selection.invalid) throw new Error('Invalid explicit variant identity')
+  const variant = selection.variant
 
   if (!isDeepStrictEqual(variant, selectedVariant)) {
     throw new Error(
@@ -49,7 +49,8 @@ export function validateOfferRecord(record) {
         product,
         url,
         getActualProductImage(product),
-        variant
+        variant,
+        variants
       )
     : null
 
@@ -71,40 +72,8 @@ export function validateOfferRecord(record) {
 
   const expectedSchema = jsonValue(expected)
 
-  if (
-    !isDeepStrictEqual(
-      schema.offers,
-      expectedSchema.offers
-    )
-  ) {
-    throw new Error(
-      'Structured offer differs from selected catalog variant'
-    )
-  }
-
-  if (schema.image !== expectedSchema.image) {
-    throw new Error(
-      'Structured image differs from catalog image'
-    )
-  }
-
-  for (const field of [
-    '@context',
-    '@type',
-    'name',
-    'sku',
-    'brand'
-  ]) {
-    if (
-      !isDeepStrictEqual(
-        schema[field],
-        expectedSchema[field]
-      )
-    ) {
-      throw new Error(
-        `Structured product field mismatch: ${field}`
-      )
-    }
+  if (!isDeepStrictEqual(schema, expectedSchema)) {
+    throw new Error('Structured product differs from selected catalog variant')
   }
 }
 

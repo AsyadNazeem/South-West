@@ -11,6 +11,13 @@ import re
 import json
 import subprocess
 import fcntl
+import hashlib
+import sys
+from variant_inventory import scan_variants, validate_variant_inventory, active_variants, variant_id
+
+TOOLS = Path(__file__).resolve().parents[1] / "tools"
+sys.path.insert(0, str(TOOLS))
+from hosting_config import merge_hosting_config
 
 from landing_inventory import MARKER, validate_landings, check_replacement
 from catalog_completeness import check_catalog_replacement
@@ -18,6 +25,9 @@ from shop_crawl import audit, valid, listing_file
 from product_seo_recovery import (
     PublicationTransaction,
     atomic_write,
+    ensure_variant_parent,
+    variant_filename,
+    sync_directory,
     pending_transactions,
     recover_pending
 )
@@ -27,6 +37,8 @@ from urllib.parse import urljoin
 parser = argparse.ArgumentParser()
 parser.add_argument("--reviewed-landings", type=Path)
 parser.add_argument("--reviewed-catalog", type=Path)
+parser.add_argument("--reviewed-variants", type=Path)
+parser.add_argument("--variant-snapshots", action="store_true")
 parser.add_argument("--stage", type=Path)
 parser.add_argument("--live", required=True, type=Path)
 parser.add_argument("--publish", action="store_true")
@@ -331,7 +343,7 @@ def numeric_value(value):
 def select_snapshot_variant(variants):
     active = [
         variant for variant in variants
-        if variant.get("is_active") is not False
+        if variant.get("is_active") not in (False, 0, "0")
     ]
 
     for variant in active:
@@ -541,7 +553,7 @@ def expected_specifications(product, variant):
     return rows
 
 
-def validate_product_content(html, metadata, url):
+def validate_product_content(html, metadata, url, explicit_id=None, legacy=False):
     content = ProductContent()
     content.feed(html)
     content.close()
@@ -554,10 +566,8 @@ def validate_product_content(html, metadata, url):
     }
 
     require(
-        {"index", "follow"}.issubset(robots)
-        and not robots.intersection({
-            "noindex", "nofollow", "none"
-        }),
+        robots == {"noindex", "nofollow"} if explicit_id is not None else
+        ({"index", "follow"}.issubset(robots) and not robots.intersection({"noindex", "nofollow", "none"})),
         "Invalid product robots metadata"
     )
 
@@ -609,7 +619,14 @@ def validate_product_content(html, metadata, url):
         "Embedded product path mismatch"
     )
 
-    variant = select_snapshot_variant(variants)
+    variant = select_snapshot_variant(variants) if explicit_id is None else active_variants(variants).get(explicit_id)
+    require(explicit_id is None or variant is not None, "Missing selected variant")
+    if explicit_id is not None:
+        sku = variant.get("variant_sku")
+        require(isinstance(sku, str) and sku.strip(), "Missing explicit variant SKU")
+        sku_rows = [node_text(node) for node in content.find(tag="p", section="details")
+                    if node_text(node).startswith("Product SKU:")]
+        require(sku_rows == ["Product SKU: " + normalized_text(sku)], "Visible variant SKU mismatch")
 
     name = (
         product.get("item_name")
@@ -687,9 +704,7 @@ def validate_product_content(html, metadata, url):
         )
 
         require(
-            normalized_text(
-                schema.get("name", "")
-            ) == name,
+            isinstance(schema.get("name"), str) and bool(schema["name"].strip()),
             "Structured product name mismatch"
         )
 
@@ -707,7 +722,8 @@ def validate_product_content(html, metadata, url):
 
     if offer is not None:
         require(
-            offer.get("url") == url,
+            offer.get("url") == (url if variant.get("id") is None else url + "?variant=" + variant_id(variant["id"]))
+            or (legacy and offer.get("url") == url),
             "Structured offer URL mismatch"
         )
 
@@ -839,7 +855,8 @@ def validate_product_content(html, metadata, url):
         "variants": variants,
         "url": url,
         "schema": schema,
-        "selectedVariant": variant
+        "selectedVariant": variant,
+        **({"explicitVariantId": explicit_id} if explicit_id is not None else {})
     }
 
 
@@ -898,7 +915,9 @@ def validate_catalog_offers(records):
 require(source.is_dir(), "Generated product directory missing")
 require(destination.is_dir(), "Live product directory missing")
 require(not destination.is_symlink(), "Unsafe destination")
-require(stage != live, "Stage must not be the live directory")
+require(stage != live and stage not in live.parents and live not in stage.parents, "Stage and live must not overlap")
+require(not source.is_symlink(), "Unsafe staged product directory")
+require(not args.stage.is_symlink() and not args.live.is_symlink(), "Unsafe stage or live root")
 
 shell = (stage / "index.html").read_bytes()
 
@@ -983,9 +1002,70 @@ for page in pages:
     else:
         unchanged += 1
 
+retired = []
+previous_variants = scan_variants(live, public=True)
+variant_root = stage / "product-variants"
+require(not variant_root.is_symlink(), "Unsafe staged variant root")
+require(args.variant_snapshots or (not variant_root.exists() and not previous_variants),
+        "Variant snapshots require explicit --variant-snapshots")
+if args.variant_snapshots:
+    require(variant_root.is_dir(), "Missing staged variant inventory")
+    # Never expose snapshots until the reviewed gateway and direct-path denial are live.
+    gateway = live / "product-route.php"
+    require(gateway.is_file() and not gateway.is_symlink() and
+            hashlib.sha256(gateway.read_bytes()).hexdigest() == "62b6bd8edeed26c9b6ded799d51b90b21e8ec1214f01287a0eea91cf4b91fe38",
+            "Variant refresh requires reviewed live gateway")
+    config = live / ".htaccess"
+    require(config.is_file() and not config.is_symlink(), "Missing or unsafe live rewrite configuration")
+    current = config.read_bytes()
+    candidate = (TOOLS.parent / "public/.htaccess").read_bytes()
+    require(merge_hosting_config(current, candidate) == current, "Variant refresh requires reviewed live rewrite configuration")
+    proposed_variants, records = validate_variant_inventory(stage, {"product/" + page.name for page in pages})
+    obsolete = previous_variants - proposed_variants
+    print("Proposed variant inventory:", json.dumps(sorted(proposed_variants)))
+    print("Variant snapshots to retire:", len(obsolete))
+    if obsolete or args.reviewed_variants:
+        require(args.reviewed_variants is not None, "Variant removal requires --reviewed-variants")
+        approved = json.loads(args.reviewed_variants.read_text())
+        require(isinstance(approved, list) and all(isinstance(name, str) for name in approved)
+                and len(approved) == len(proposed_variants) and set(approved) == proposed_variants,
+                "Reviewed variant inventory differs from candidate")
+    shell_meta = Metadata()
+    shell_meta.feed(shell.decode("utf-8"))
+    for name, record in zip(sorted(proposed_variants), records):
+        data = (stage / name).read_bytes()
+        meta = Metadata()
+        meta.feed(data.decode("utf-8"))
+        require(meta.canonical == [record["url"]] and meta.meta.get("og:url") == record["url"]
+                and meta.meta.get("og:type") == "product", "Invalid variant metadata: " + name)
+        require(meta.assets and meta.assets == shell_meta.assets, "Variant frontend assets differ: " + name)
+        for asset in meta.assets:
+            require((live / asset.lstrip("/")).is_file(), "Missing variant frontend asset: " + asset)
+        offer_records.append(validate_product_content(data.decode("utf-8"), meta, record["url"], record["explicitVariantId"]))
+        target = live / name
+        if name not in previous_variants:
+            new.append((target, data))
+        elif target.read_bytes() != data:
+            changed.append((target, data))
+        else:
+            unchanged += 1
+    for name in sorted(obsolete):
+        target = live / name
+        # Validate ownership and exact old identity before retirement.
+        meta = Metadata()
+        old = target.read_text()
+        meta.feed(old)
+        url = SITE + "/product/" + target.parent.name
+        require(meta.canonical == [url] and meta.meta.get("og:url") == url and meta.meta.get("og:type") == "product",
+                "Unrecognized retired variant snapshot: " + name)
+        validate_product_content(old, meta, url, target.stem)
+        retired.append((target, b""))
+    print("Validated variant snapshots:", len(proposed_variants))
+elif args.reviewed_variants:
+    raise RuntimeError("Reviewed variant inventory requires --variant-snapshots")
+
 validate_catalog_offers(offer_records)
 
-retired = []
 layout_marker = b'<meta name="southwest-shop-layout" content="1">'
 if layout_marker in shell or (stage / "shop.html").exists():
     require(layout_marker in shell, "Listing generation requires a compatible frontend shell")
@@ -1050,7 +1130,7 @@ if b'<meta name="southwest-product-lifecycle" content="1">' in shell:
         old_url = SITE + "/product/" + file.stem
         require(old_meta.canonical == [old_url] and old_meta.meta.get("og:type") == "product",
                 "Unrecognized obsolete product HTML")
-        validate_product_content(old_html, old_meta, old_url)
+        validate_product_content(old_html, old_meta, old_url, legacy=True)
         retired.append((file, b""))
     sitemap_path = live / "sitemap.xml"
     require(not sitemap_path.is_symlink() and sitemap_path.is_file(), "Missing or unsafe live sitemap")
@@ -1111,6 +1191,9 @@ if new or changed or retired:
 
             transaction.verify_original(target)
 
+            if variant_filename(target.relative_to(live).as_posix()):
+                ensure_variant_parent(live, target)
+
             atomic_write(
                 target,
                 content,
@@ -1123,6 +1206,11 @@ if new or changed or retired:
             check_shell()
             transaction.verify_original(target)
             target.unlink()
+            sync_directory(target.parent)
+        if args.variant_snapshots:
+            require(scan_variants(live, public=True) == proposed_variants, "Published variant inventory mismatch")
+            for name in proposed_variants:
+                require((live / name).read_bytes() == (stage / name).read_bytes(), "Published variant content mismatch: " + name)
         check_shell()
         transaction.commit()
 

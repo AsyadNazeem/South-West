@@ -38,7 +38,8 @@ const baseVariant = {
 async function generate(
   product = baseProduct,
   variants = [baseVariant],
-  variantFailure = false
+  variantFailure = false,
+  explicitSnapshots = false
 ) {
   const directory = await mkdtemp(
     resolve(tmpdir(), 'sw-static-html-')
@@ -85,7 +86,8 @@ async function generate(
         env: {
           ...process.env,
           VITE_API_URL: 'https://fixture.test/api',
-          SW_SEO_STRICT_REFRESH: '0'
+          SW_SEO_STRICT_REFRESH: '0',
+          SW_SEO_VARIANT_SNAPSHOTS: explicitSnapshots ? '1' : '0'
         }
       }
     )
@@ -111,7 +113,15 @@ async function generate(
       /<script id="southwest-jsonld-product" type="application\/ld\+json">([\s\S]*?)<\/script>/
     )?.[1]
 
+    const snapshots = {}
+    if (explicitSnapshots) {
+      for (const variant of variants.filter(v => ![false, 0, '0'].includes(v.is_active))) {
+        snapshots[variant.id] = await readFile(resolve(directory, 'dist/product-variants', `${product.slug}-${product.public_id}`, `${variant.id}.html`), 'utf8')
+      }
+    }
+    const sitemap = await readFile(resolve(directory, 'public/sitemap.xml'), 'utf8')
     return {
+      snapshots, sitemap,
       html,
       preview,
       schema: schemaText ? JSON.parse(schemaText) : null
@@ -321,4 +331,31 @@ test('static preview contains one heading and no purchase controls', async () =>
     preview,
     /<button\b|<form\b|<input\b|Add to Cart|Buy Now/i
   )
+})
+
+
+test('opt-in static snapshots contain exact variant offers without changing parent or sitemap', async () => {
+  const variants = [
+    { ...baseVariant, variant_sku: 'SKU-FIRST', selling_price: 8150, attributes: { Capacity: '128GB' } },
+    { ...baseVariant, id: '9007199254740993', is_default: false, variant_sku: 'SKU-SECOND', selling_price: 12000, available_quantity: 0, attributes: { Capacity: '256GB' } },
+    { ...baseVariant, id: 3, is_active: false },
+  ]
+  const result = await generate(baseProduct, variants, false, true)
+  const baseline = await generate(baseProduct, variants)
+  assert.equal(result.html, baseline.html)
+  assert.equal(result.sitemap, baseline.sitemap)
+  assert.deepEqual(Object.keys(result.snapshots), ['1', '9007199254740993'])
+  for (const variant of variants.slice(0, 2)) {
+    const html = result.snapshots[variant.id]
+    const schema = JSON.parse(html.match(/<script id="southwest-jsonld-product" type="application\/ld\+json">([\s\S]*?)<\/script>/)[1])
+    assert.equal(schema.sku, variant.variant_sku)
+    assert.equal(schema.offers.price, variant.selling_price.toFixed(2))
+    assert.equal(schema.offers.url, `https://southwest.lk/product/${baseProduct.slug}-${baseProduct.public_id}?variant=${variant.id}`)
+    assert.equal(schema.offers.availability, `https://schema.org/${variant.available_quantity ? 'InStock' : 'OutOfStock'}`)
+    assert.match(html, /noindex, nofollow/)
+    const visible = html.match(/<main[^>]*data-static-product-preview[^>]*>[\s\S]*?<\/main>/)[0]
+    assert.ok(visible.includes(variant.variant_sku))
+    assert.ok(visible.includes(variant.attributes.Capacity))
+    assert.ok(!visible.includes(variants[variant.id === 1 ? 1 : 0].variant_sku))
+  }
 })

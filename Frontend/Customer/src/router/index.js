@@ -209,7 +209,10 @@ const router = createRouter({
     history: createWebHistory(),
     sensitive: true,
     routes,
-    scrollBehavior() {
+    scrollBehavior(to, from, savedPosition) {
+        if (to.name === 'product-details' && to.path === from.path && to.query.variant !== from.query.variant) {
+            return savedPosition || false
+        }
         return { top: 0 }
     },
 })

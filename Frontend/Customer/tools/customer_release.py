@@ -22,6 +22,7 @@ sys.path.insert(0, str(CUSTOMER / "scripts"))
 from landing_inventory import MARKER, validate_landings, check_replacement
 from catalog_completeness import check_catalog_replacement
 from shop_crawl import audit, valid
+from variant_inventory import scan_variants, validate_variant_inventory
 
 ORIGIN = "https://southwest.lk"
 LANDINGS = "shop offers categories brands contact faq shipping returns about privacy-policy terms".split()
@@ -131,7 +132,15 @@ def build_inventory(dist):
     listing = listing_pages(dist,len(products))
     if b'name="southwest-product-lifecycle" content="1"' in (dist/"app-shell.html").read_bytes():
         public.add("product-route.php")
-    expected = taxonomy | listing | PAGES | products | public | bundles | {".vite/manifest.json", ".vite/ssr-manifest.json"}
+    variants, records = validate_variant_inventory(dist, products)
+    if records:
+        subprocess.run([os.environ.get("SW_SEO_NODE") or "node", str(CUSTOMER / "scripts/validate-product-offers.mjs")],
+                       input=json.dumps(records), text=True, capture_output=True, check=True, timeout=120)
+    require(not variants or b'name="southwest-product-lifecycle" content="1"' in (dist / "app-shell.html").read_bytes(),
+            "Variant snapshots require lifecycle gateway")
+    require(not variants or digest(dist / "product-route.php") == "62b6bd8edeed26c9b6ded799d51b90b21e8ec1214f01287a0eea91cf4b91fe38",
+            "Variant snapshots require reviewed variant gateway")
+    expected = taxonomy | listing | PAGES | products | variants | public | bundles | {".vite/manifest.json", ".vite/ssr-manifest.json"}
     require(files == expected, f"Unexpected or missing build files: {sorted(files ^ expected)}")
     require(all((dist / f).stat().st_size for f in expected), "Empty build file")
     require((dist / ".htaccess").read_bytes() == (CUSTOMER / "public/.htaccess").read_bytes(),
@@ -154,10 +163,12 @@ def build_inventory(dist):
         require(head.resources <= files, f"Missing HTML resource: {name}")
         if name != "404.html":
             require(head.entries == {"/" + entry}, f"Wrong module entry: {name}")
-    for name in taxonomy - {"landing-inventory.json"}:
+    for name in (taxonomy - {"landing-inventory.json"}) | variants:
         head = Head()
         head.feed((dist/name).read_text())
-        require(head.entries == {"/"+entry} and head.resources <= files, "Wrong landing shell or missing asset: "+name)
+        require(head.entries == {"/"+entry} and head.resources <= files, "Wrong snapshot shell or missing asset: "+name)
+        if name in variants:
+            require(head.og_urls == [ORIGIN + "/product/" + Path(name).parent.name], "Incorrect variant OG URL: " + name)
     return bundles, products, public
 
 
@@ -205,12 +216,18 @@ def inspect(dist, root, reviewed_catalog=None, reviewed_landings=None):
                 and not gateway.is_symlink() and (not gateway.exists() or digest(gateway)==digest(dist/"landing-route.php")),
                 "Unrecognized landing gateway")
     previous, legacy = live_products(root)
+    variants = scan_variants(dist)
+    previous_variants = scan_variants(root, public=True)
+    require(not previous_variants or (dist / "product-variants").is_dir(), "Variant-enabled live site requires variant candidate inventory")
+    require(not (previous_variants - variants), "Variant removal requires reviewed publication support")
     if lifecycle:
         require((dist/"product-route.php").read_bytes() == (CUSTOMER/"public/product-route.php").read_bytes(),
                 "Unreviewed product gateway")
         gateway = root/"product-route.php"
         require(not gateway.is_symlink() and (not gateway.exists() or
-                (gateway.is_file() and digest(gateway) == digest(dist/"product-route.php"))),
+                (gateway.is_file() and (digest(gateway) == digest(dist/"product-route.php") or
+                 (digest(gateway) == "f28ca7befa753d6d678e83281f39a837ed6818d643817a7f121815a2cbff3486" and
+                  digest(dist/"product-route.php") == "62b6bd8edeed26c9b6ded799d51b90b21e8ec1214f01287a0eea91cf4b91fe38")))),
                 "Unrecognized live product gateway requires ownership review")
         if any(name.removesuffix("/index.html").removesuffix(".html") + ".html" not in products for name in previous):
             require(reviewed_catalog is not None, "Obsolete snapshots require independently reviewed catalog")
@@ -250,6 +267,8 @@ def inspect(dist, root, reviewed_catalog=None, reviewed_landings=None):
         "legacy_directories": sorted(legacy),
         "previous_snapshots": sorted(previous),
         "new_snapshots": sorted(products),
+        "previous_variant_snapshots": sorted(previous_variants),
+        "new_variant_snapshots": sorted(variants),
         "retire_with_previous_tree": sorted(previous - products),
         "retain_existing_assets": sorted(old_assets - bundles),
         "root_symlinks_outside_payload": sorted(p.name for p in root.iterdir() if p.is_symlink()),
@@ -258,11 +277,11 @@ def inspect(dist, root, reviewed_catalog=None, reviewed_landings=None):
         "pages_last": sorted(pages),
         "preserve": sorted(public - lifecycle_files - {".htaccess"}),
         "untouched_root_entries": sorted(p.name for p in root.iterdir()
-            if p.name not in pages | {"product", ".htaccess", "assets"}),
+            if p.name not in pages | {"product", "product-variants", ".htaccess", "assets"}),
         "live_config_sha256": digest(root / ".htaccess"),
         "candidate_config_sha256": digest(dist / ".htaccess"),
     }
-    return inventory, bundles | products | pages | lifecycle_files, previous | old_listings | pages | lifecycle_files | {".htaccess"}
+    return inventory, bundles | products | variants | pages | lifecycle_files, previous | previous_variants | old_listings | pages | lifecycle_files | {".htaccess"}
 
 
 def validate_private_location(out, system, home, temp_root):

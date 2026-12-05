@@ -79,7 +79,71 @@ def atomic_write(target, content, mode=0o644):
 from landing_inventory import FILE as LANDING_FILE, DIRECTORIES, INVENTORY
 
 
+VARIANT_FILENAME = re.compile(
+    r"product-variants/[a-z0-9]+(?:-[a-z0-9]+)*-"
+    r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/"
+    r"[1-9][0-9]{0,19}\.html", re.I | re.ASCII
+)
+
+
+def variant_filename(name):
+    return isinstance(name, str) and bool(VARIANT_FILENAME.fullmatch(name)) and len(name.split("/")[1]) <= 228 and name.startswith("product-variants/") and name.endswith(".html")
+
+
+def checked_nested_path(root, name):
+    """Reject symlinks and non-directory ancestors, including dangling links."""
+    target = root / name
+    for parent in target.parents:
+        if parent == root:
+            break
+        require(not parent.is_symlink() and (not parent.exists() or parent.is_dir()),
+                f"Unsafe nested directory: {parent}")
+    require(not root.is_symlink() and root.is_dir(), f"Unsafe nested root: {root}")
+    return target
+
+
+def ensure_variant_parent(live, target):
+    """Create only reviewed public variant directories, under publisher lock."""
+    name = target.relative_to(live).as_posix()
+    require(variant_filename(name), "Invalid variant publication path")
+    checked_nested_path(live, name)
+    for directory in (live / "product-variants", target.parent):
+        if not directory.exists():
+            directory.mkdir(mode=0o755)
+            directory.chmod(0o755)
+            sync_directory(directory.parent)
+        require(not directory.is_symlink() and directory.is_dir()
+                and stat.S_IMODE(directory.stat().st_mode) == 0o755,
+                f"Unsafe variant directory permissions: {directory}")
+
+
+def backup_path(root, name, create=False):
+    target = checked_nested_path(root, name)
+    if variant_filename(name):
+        for directory in (root / "product-variants", target.parent):
+            if create and not directory.exists():
+                directory.mkdir(mode=0o700)
+                directory.chmod(0o700)
+                sync_directory(directory.parent)
+            require(directory.is_dir() and not directory.is_symlink()
+                    and stat.S_IMODE(directory.stat().st_mode) == 0o700,
+                    f"Unsafe variant backup directory: {directory}")
+    return target
+
+
+def publication_name(live, target):
+    require(live in target.parents, "Publication target outside product directory")
+    relative = target.relative_to(live).as_posix()
+    return relative if variant_filename(relative) else target.name
+
+
 def publication_target(live, name):
+    if variant_filename(name):
+        target = checked_nested_path(live, name)
+        for directory in (live / "product-variants", target.parent):
+            require(not directory.exists() or stat.S_IMODE(directory.stat().st_mode) == 0o755,
+                    f"Unsafe variant directory permissions: {directory}")
+        return target
     if isinstance(name, str) and (listing_file(name) or LANDING_FILE.fullmatch(name) or name in DIRECTORIES | {INVENTORY,"sitemap.xml"}):
         return live / name
     validate_filename(name)
@@ -87,7 +151,7 @@ def publication_target(live, name):
 
 
 def can_retire(name):
-    return bool(LANDING_FILE.fullmatch(name) or PRODUCT_FILENAME.fullmatch(name) or (listing_file(name) and name != "shop.html"))
+    return bool(variant_filename(name) or LANDING_FILE.fullmatch(name) or PRODUCT_FILENAME.fullmatch(name) or (listing_file(name) and name != "shop.html"))
 
 def validate_filename(name):
     require(
@@ -241,8 +305,9 @@ class PublicationTransaction:
 
                 target = Path(target)
 
-                approved = publication_target(live, target.name)
-                require(operation != "retired" or can_retire(target.name), "Invalid retirement")
+                name = publication_name(live, target)
+                approved = publication_target(live, name)
+                require(operation != "retired" or can_retire(name), "Invalid retirement")
 
                 require(
                     target == approved,
@@ -250,11 +315,11 @@ class PublicationTransaction:
                 )
 
                 require(
-                    target.name not in seen,
+                    name not in seen,
                     "Duplicate publication target"
                 )
 
-                seen.add(target.name)
+                seen.add(name)
 
                 require(
                     isinstance(content, bytes),
@@ -267,7 +332,7 @@ class PublicationTransaction:
                 )
 
                 entry = {
-                    "name": target.name,
+                    "name": name,
                     "operation": operation,
                     "published_sha256": None if operation == "retired" else checksum(content)
                 }
@@ -283,7 +348,7 @@ class PublicationTransaction:
 
                     original = target.read_bytes()
 
-                    backup = backup_dir / target.name
+                    backup = backup_path(backup_dir, name, create=True)
 
                     atomic_write(
                         backup,
@@ -416,7 +481,7 @@ class PublicationTransaction:
         )
 
         require(
-            target == publication_target(self.live, target.name),
+            target == publication_target(self.live, publication_name(self.live, target)),
             "Publication target outside product directory"
         )
 
@@ -427,7 +492,7 @@ class PublicationTransaction:
 
         entries = [
             entry for entry in self.manifest["entries"]
-            if entry["name"] == target.name
+            if entry["name"] == publication_name(self.live, target)
         ]
 
         require(
@@ -486,6 +551,8 @@ class PublicationTransaction:
 
             if entry["operation"] == "retired":
                 require(not target.exists() and not target.is_symlink(), "Retired listing still exists")
+                if variant_filename(entry["name"]) and target.parent.is_dir():
+                    sync_directory(target.parent)
                 continue
             require(
                 not target.is_symlink()
@@ -577,7 +644,7 @@ class PublicationTransaction:
             if entry["operation"] in {"changed", "retired"}:
 
                 backup = (
-                    self.directory / "backup" / name
+                    backup_path(self.directory / "backup", name)
                 )
 
                 require(
@@ -626,7 +693,7 @@ class PublicationTransaction:
             if entry["operation"] in {"changed", "retired"}:
 
                 backup = (
-                    self.directory / "backup" / name
+                    backup_path(self.directory / "backup", name)
                 )
 
                 original = backup.read_bytes()
@@ -636,6 +703,9 @@ class PublicationTransaction:
                     == entry["original_sha256"],
                     f"Recovery backup changed: {name}"
                 )
+
+                if variant_filename(name):
+                    ensure_variant_parent(self.live, target)
 
                 if (
                     not target.is_file()
@@ -667,8 +737,13 @@ class PublicationTransaction:
                     f"Restored checksum mismatch: {name}"
                 )
 
+                if variant_filename(name):
+                    sync_directory(target.parent)
+
             else:
                 target.unlink(missing_ok=True)
+                if variant_filename(name) and target.parent.is_dir():
+                    sync_directory(target.parent)
 
                 require(
                     not target.exists(),

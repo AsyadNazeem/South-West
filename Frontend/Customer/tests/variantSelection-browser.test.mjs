@@ -41,6 +41,37 @@ test('built product selects connector, resets quantity and sends its SKU on all 
     if (u.pathname.endsWith('/variants')) return json({ data: visibleVariants, preferred_attributes: ['Connector Type'] })
     return json({ data: u.searchParams.has('publicId') ? [product] : [] })
   })
+  // Deep links, history and invalid query values use actual catalog variants.
+  const deepLink = url + '?ref=fixture&variant=206#details'
+  await page.goto(deepLink)
+  await page.getByText('SKU-206', { exact: true }).waitFor()
+  assert.match(await page.locator('.stock-line').innerText(), /1 available/)
+  assert.match(await page.locator('meta[name=robots]').getAttribute('content'), /noindex/)
+  assert.equal(await page.locator('link[rel=canonical]').getAttribute('href'), 'https://southwest.lk' + new URL(url).pathname)
+  await page.getByRole('button', { name: '3.5MM', exact: true }).click()
+  await page.waitForURL(u => u.searchParams.get('variant') === '182')
+  await page.getByText('SKU-182', { exact: true }).waitFor()
+  assert.equal(new URL(page.url()).searchParams.get('ref'), 'fixture')
+  assert.equal(new URL(page.url()).hash, '#details')
+  await page.goBack()
+  await page.getByText('SKU-206', { exact: true }).waitFor()
+  await page.goForward()
+  await page.getByText('SKU-182', { exact: true }).waitFor()
+  await page.goto(deepLink)
+  await page.reload()
+  await page.getByText('SKU-206', { exact: true }).waitFor()
+  for (const query of ['variant=999', 'variant=182&variant=206', 'variant=']) {
+    await page.goto(url + '?' + query)
+    await page.getByText('SKU-182', { exact: true }).waitFor()
+    await page.getByText('The requested variant is unavailable.', { exact: false }).waitFor()
+  }
+  visibleVariants = [variants[0], { ...variants[1], available_quantity: 0, in_stock: false }]
+  await page.goto(url + '?variant=206')
+  await page.getByText('SKU-206', { exact: true }).waitFor()
+  assert.ok(await page.locator('.cart-button').isDisabled())
+  assert.ok(await page.locator('.buy-button').isDisabled())
+  visibleVariants = variants
+
   for (const signedIn of [false, true]) {
     await page.goto(url)
     await page.getByRole('button', { name: '3.5MM', exact: true }).waitFor()

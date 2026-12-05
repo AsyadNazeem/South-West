@@ -4,7 +4,9 @@ import { writeShopPages } from './shopPages.mjs'
 import { escapeHtml, updateMeta, updateCanonical } from './htmlMeta.mjs'
 import { removeHomepageOrganizationSchema } from './homepageStructuredData.mjs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { resolve, dirname } from 'node:path'
+import { variantSnapshotEntries } from './variantSnapshots.mjs'
+import { isActiveVariant } from '../src/utils/variantUrl.js'
 import { loadEnv } from 'vite'
 import { selectDefaultVariant } from '../src/utils/productOffer.js'
 import { productSchema as sharedProductSchema } from '../src/utils/structuredData.js'
@@ -37,6 +39,8 @@ const seenCursors = new Set()
 let invalidActiveRecords = 0
 const products = []
 const listingOffers = new Map()
+// Opt-in until routing, publication and rollback support are validated.
+const generateVariantSnapshots = process.env.SW_SEO_VARIANT_SNAPSHOTS === '1'
 const strictRefresh = process.env.SW_SEO_STRICT_REFRESH === '1'
 
 async function fetchProducts() {
@@ -193,7 +197,7 @@ async function fetchVariants(product) {
       }
 
       return payload.data.filter(
-        variant => variant?.is_active !== false
+        isActiveVariant
       )
 
     } catch (error) {
@@ -395,7 +399,7 @@ function createVisibleProductSpecifications(product, variant) {
     </section>`
 }
 
-function createVisibleProductDetails(product, productSchema) {
+function createVisibleProductDetails(product, productSchema, explicitVariant = null) {
   const name = String(
     product.item_name ||
     product.name ||
@@ -412,7 +416,7 @@ function createVisibleProductDetails(product, productSchema) {
   ).trim()
 
   const sku = String(
-    product.item_code || product.sku || ''
+    explicitVariant ? (explicitVariant.variant_sku || '') : (product.item_code || product.sku || '')
   ).trim()
 
   const offer = productSchema?.offers
@@ -515,7 +519,7 @@ function createVisibleProductDetails(product, productSchema) {
     </section>`
 }
 
-function createProductHtml(template, product, variant, variants) {
+function createProductHtml(template, product, variant, variants, explicitVariant = false) {
   const name = String(
     product.item_name || product.name || product.product_name || 'Product'
   ).trim()
@@ -527,11 +531,12 @@ function createProductHtml(template, product, variant, variants) {
         product,
         canonicalUrl,
         getActualProductImage(product),
-        variant
+        variant,
+        variants
       )
     : null
 
-  if (productSchema) listingOffers.set(product.path, productSchema)
+  if (productSchema && !explicitVariant) listingOffers.set(product.path, productSchema)
 
   const breadcrumbSchema = {
     '@context': 'https://schema.org',
@@ -569,7 +574,7 @@ function createProductHtml(template, product, variant, variants) {
   )
 
   html = updateMeta(html, 'name', 'description', description)
-  html = updateMeta(html, 'name', 'robots', 'index, follow')
+  html = updateMeta(html, 'name', 'robots', explicitVariant ? 'noindex, nofollow' : 'index, follow')
   html = updateMeta(html, 'property', 'og:type', type)
   html = updateMeta(html, 'property', 'og:title', title)
   html = updateMeta(html, 'property', 'og:description', description)
@@ -603,7 +608,7 @@ function createProductHtml(template, product, variant, variants) {
         <span aria-current="page">${escapeHtml(name)}</span>
       </nav>
       ${['category','brand'].filter(kind=>product[kind+'_path']).map(kind=>'<a href="'+escapeHtml(product[kind+'_path'])+'">'+escapeHtml(product[kind])+'</a>').join(' · ')}
-      ${createVisibleProductDetails(product, productSchema)}
+      ${createVisibleProductDetails(product, productSchema, explicitVariant ? variant : null)}
       ${createVisibleProductSpecifications(product, variant)}
     </main>`
 
@@ -620,6 +625,11 @@ function createProductHtml(template, product, variant, variants) {
 
 async function generateProductPages(template) {
   let generated = 0
+  let generatedVariants = 0
+  if (generateVariantSnapshots) {
+    // A fresh directory prevents retired variant files surviving a rebuild.
+    await mkdir(resolve('dist', 'product-variants'))
+  }
   const concurrency = 6
 
   for (let start = 0; start < products.length; start += concurrency) {
@@ -645,6 +655,15 @@ async function generateProductPages(template) {
         'utf8'
       )
 
+      if (generateVariantSnapshots) {
+        for (const entry of variantSnapshotEntries(product, variants)) {
+          const file = resolve('dist', entry.file)
+          await mkdir(dirname(file), { recursive: true })
+          await writeFile(file, createProductHtml(template, product, entry.variant, variants, true), 'utf8')
+          generatedVariants += 1
+        }
+      }
+
       generated += 1
     }
 
@@ -653,6 +672,7 @@ async function generateProductPages(template) {
     )
   }
 
+  console.log(`Generated ${generatedVariants} static variant HTML pages.`)
   return generated
 }
 

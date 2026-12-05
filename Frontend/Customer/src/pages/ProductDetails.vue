@@ -2,7 +2,7 @@
 import { isPaymentMethodEnabled } from '../config/paymentAvailability.js'
 
 import { buildVariantChoices, choiceColors, chooseOption, isColorKey, normalizeAttributes, variantColors } from '@/utils/variantSelection.js'
-import { selectDefaultVariant } from '@/utils/productOffer.js'
+import { resolveVariantSelection, isActiveVariant } from '@/utils/variantUrl.js'
 import {
   getResponsiveImageSrcSet,
   getResponsiveImageUrl,
@@ -58,6 +58,8 @@ const ZOOM_PANE_RATIO = 1.5 // pane width / height (landscape)
 const zoomPoint = ref({ x: 0.5, y: 0.5 })
 const mainImageRef = ref(null)
 const selectedVariantId = ref('')
+const invalidVariantRequest = ref(false)
+const variantNavigationPending = ref(false)
 const selectedColor = ref('')
 const quantity = ref(1)
 const addingToCart = ref(false)
@@ -310,7 +312,7 @@ const variants = computed(() => {
   const list = product.value?.variants
   if (!Array.isArray(list)) return []
 
-  return list.filter(variant => variant.is_active !== false)
+  return list.filter(isActiveVariant)
 })
 
 const selectedVariant = computed(() =>
@@ -575,15 +577,12 @@ function selectVariantChoice(key) {
   const choice = picker.value.choices.find(group => group.key === key)
   const option = chooseOption(choice, selectedColor.value)
   if (!option) return
-  selectedVariantId.value = option.id
-  const matching = option.colors.find(color => color.name.toLowerCase() === selectedColor.value.toLowerCase())
-  selectedColor.value = (matching || option.colors[0]).name
+  return navigateToVariant(option.id)
 }
 
 function selectAvailableColor(color) {
   if (!color.available) return
-  selectedColor.value = color.name
-  selectedVariantId.value = color.id
+  return navigateToVariant(color.id)
 }
 
 function getColorSwatchStyle(color) {
@@ -984,10 +983,40 @@ function getProductList(payload) {
   return null
 }
 
-function chooseDefaultVariant(item) {
-  const variant = selectDefaultVariant(item?.variants)
+function applyRouteVariant(item) {
+  const { variant, invalid } = resolveVariantSelection(item?.variants, route.query.variant)
+  invalidVariantRequest.value = invalid
   selectedVariantId.value = variant ? String(variant.id) : ''
   selectedColor.value = variantColors(variant)[0]?.name || ''
+}
+
+async function navigateToVariant(id) {
+  if (variantNavigationPending.value || addingToCart.value || buyNowLoading.value ||
+      !product.value || productPathFor(product.value) !== route.path) return
+  if (route.query.variant === id) return
+  variantNavigationPending.value = true
+  try {
+    await router.push({ path: route.path, query: { ...route.query, variant: id }, hash: route.hash })
+  } catch {
+    cartError.value = 'Unable to change the selected variant. Please try again.'
+  } finally {
+    variantNavigationPending.value = false
+  }
+}
+
+function refreshSelectedProductSchema() {
+  if (!product.value || productPathFor(product.value) !== route.path) return
+  if (invalidVariantRequest.value) {
+    setStructuredData('product', null)
+    return
+  }
+  // A static fallback cannot confirm live variant price or stock.
+  if (usingStaticProductData.value) {
+    if (route.query.variant !== undefined) setStructuredData('product', null)
+    return
+  }
+  const image = getResponsiveImageUrl(product.value.image || product.value.image_url || product.value.images?.[0])
+  setStructuredData('product', productSchema(product.value, route.path, image, selectedVariant.value))
 }
 
 function onVariantChange() {
@@ -1032,6 +1061,7 @@ async function loadProduct() {
   selectedImage.value = 0
   selectedVariantId.value = ''
   selectedColor.value = ''
+  invalidVariantRequest.value = false
   quantity.value = 1
 
   try {
@@ -1064,7 +1094,9 @@ const found = publicId
       if (requestId !== latestProductLoadId) return
       if (data?.status === 301 && typeof data.path === 'string' &&
           /^\/product\/[a-z0-9-]+$/i.test(data.path) && productPublicId(data.path) && data.path !== route.path) {
-        await router.replace({path:data.path, query:route.query, hash:route.hash})
+        const query = { ...route.query }
+        if (productPublicId(data.path)?.toLowerCase() !== publicId?.toLowerCase()) delete query.variant
+        await router.replace({path:data.path, query, hash:route.hash})
         return
       }
       if (data?.status !== 404 && data?.status !== 410) throw new Error('The product URL is temporarily unavailable.')
@@ -1099,24 +1131,14 @@ const found = publicId
     }
 
 const seoName = product.value.item_name || product.value.name || product.value.product_name || 'Product'
-const productImage = getResponsiveImageUrl(product.value.image || product.value.image_url || product.value.images?.[0])
 setPageMeta({
   ...productMetadata(product.value),
   index: isProductRouteIndexable(route.query),
 })
 
-// Select the default variant before generating Product structured data.
-chooseDefaultVariant(product.value)
-
-setStructuredData(
-  'product',
-  productSchema(
-    product.value,
-    productPath,
-    productImage,
-    selectedVariant.value
-  )
-)
+// Resolve the current URL after the asynchronous variant request.
+applyRouteVariant(product.value)
+refreshSelectedProductSchema()
 
 setStructuredData(
   'breadcrumb',
@@ -1163,7 +1185,8 @@ await Promise.all([
           is_new: false,
         }
         usingStaticProductData.value = true
-        chooseDefaultVariant(staticProduct)
+        applyRouteVariant(staticProduct)
+        refreshSelectedProductSchema()
         const fallbackPath = productPathFor(staticProduct)
         if (fallbackPath && !document.head.querySelector('link[rel="canonical"]')) {
           setPageMeta({
@@ -1206,6 +1229,7 @@ function increaseQuantity() {
 }
 
 async function addToCart() {
+  if (variantNavigationPending.value) return
   cartMessage.value = ''
   cartError.value = ''
 
@@ -1291,7 +1315,7 @@ async function addToCart() {
 
 
 async function buyNow() {
-  if (buyNowLoading.value || addingToCart.value) return
+  if (buyNowLoading.value || addingToCart.value || variantNavigationPending.value) return
   cartMessage.value = ''
   cartError.value = ''
 
@@ -1433,6 +1457,12 @@ onUnmounted(unlockPageScroll)
 watch(selectedVariantId, onVariantChange)
 
 watch(() => route.params.productSlug, loadProduct)
+
+watch(() => route.query.variant, () => {
+  if (!product.value || productPathFor(product.value) !== route.path) return
+  applyRouteVariant(product.value)
+  refreshSelectedProductSchema()
+})
 
 onMounted(() => {
   window.addEventListener('pointermove', handleWindowPointerMove, { passive: true })
@@ -1658,6 +1688,10 @@ onMounted(loadProduct)
   @select-color="selectAvailableColor"
 />
 
+<p v-if="invalidVariantRequest" class="variant-notice" role="status">
+  The requested variant is unavailable. The displayed option is selected instead.
+</p>
+
 <div class="payment-prices">
   <div class="payment-grid">
     <div v-if="selectedVariant && price > 0 && !paymentPrices.some(option => option.id === 'cash' && option.price === price)" class="payment-card">
@@ -1835,7 +1869,7 @@ onMounted(loadProduct)
             <button
               type="button"
               class="buy-button"
-              :disabled="usingStaticProductData || !inStock || buyNowLoading || addingToCart"
+              :disabled="usingStaticProductData || !inStock || buyNowLoading || addingToCart || variantNavigationPending"
               @click="buyNow"
             >
               {{ buyNowLoading ? 'Starting checkout…' : 'Buy Now' }}
@@ -1844,7 +1878,7 @@ onMounted(loadProduct)
             <button
               type="button"
               class="cart-button"
-              :disabled="usingStaticProductData || !inStock || addingToCart || buyNowLoading"
+              :disabled="usingStaticProductData || !inStock || addingToCart || buyNowLoading || variantNavigationPending"
               @click="addToCart"
             >
               {{ addingToCart ? 'Adding...' : 'Add to Cart' }}
