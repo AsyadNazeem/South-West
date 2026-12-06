@@ -137,7 +137,7 @@ async function retryFailed(){busy.value=true;stage.value='importing';message.val
         <h2>Fill in the workbook</h2>
 
         <ul class="plain-list">
-          <li>Add each product once on <strong>Products</strong>. Choose Unit of Measure, Warranty, and Condition from the lists, and enter Shipping Weight in kilograms.</li>
+          <li>Add each product once on <strong>Products</strong>. Choose Unit of Measure, Warranty, and Condition from the lists, and enter the actual Shipping Weight with its kg or g unit.</li>
           <li>Add at least one row for each product on <strong>Variants</strong>. Enter a selling price and all four checkout prices for each variant. QuickBooks Item Code is optional text for that variant.</li>
           <li>Enter a non-negative Reorder Quantity for each variant. It accepts zero and up to three decimal places. Enter Stock Quantity separately for opening stock.</li>
           <li>Choose an active Stock Location when Stock Quantity or Reorder Quantity is greater than zero. The preview shows the location and reorder quantity for each variant.</li>
@@ -300,7 +300,7 @@ async function retryFailed(){busy.value=true;stage.value='importing';message.val
                 <th>Unit</th>
                 <th>Warranty</th>
                 <th>Condition</th>
-                <th>Shipping weight (kg)</th>
+                <th>Shipping weight</th>
                 <th>Mark as New</th>
                 <th>Variants</th>
                 <th>Check</th>
@@ -316,7 +316,12 @@ async function retryFailed(){busy.value=true;stage.value='importing';message.val
                 <td>{{ row.unitOfMeasure || '—' }}</td>
                 <td>{{ row.warranty || 'No warranty' }}</td>
                 <td>{{ row.condition || '—' }}</td>
-                <td>{{ row.shippingWeight ?? '—' }}</td>
+                <td>
+                    {{ row.shippingWeight ?? '—' }}
+                    {{ row.shippingWeight != null
+                        ? (row.shippingWeightUnit || 'kg')
+                        : '' }}
+                  </td>
                 <td>{{ row.isNew ? 'Yes' : 'No' }}</td>
                 <td class="variants-cell">
                   <p v-for="fact in row.specifications" :key="fact.id">Product · {{ fact.name }}: {{ fact.value }}</p>

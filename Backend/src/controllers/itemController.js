@@ -1,3 +1,5 @@
+const { parseWeight } = require('../services/shippingWeight');
+
 const { allocateSlug, rememberUrl, retirement } = require('../services/productUrlService');
 const { validateLabel, labelChanges } = require('../utils/itemNewLabel');
 const { Op, Sequelize } = require('sequelize');
@@ -363,6 +365,18 @@ const createItem = async (req, res) => {
     is_active
 } = req.body;
 
+        const parsedShippingWeight = parseWeight(
+            shipping_weight,
+            shipping_weight_unit
+        );
+
+        if (!parsedShippingWeight) {
+            await transaction.rollback();
+            return res.status(400).json({
+                message: 'Enter a valid positive shipping weight and select kg or g (maximum three decimal places).'
+            });
+        }
+
         const labelError = validateLabel(req.body);
         if (labelError) {
             await transaction.rollback();
@@ -398,13 +412,11 @@ item_name: item_name.trim(),
 
             description: description || null,
 
-            shipping_weight:
-                shipping_weight !== undefined && shipping_weight !== null
-                    ? shipping_weight
-                    : null,
+            shipping_weight_verified:
+                req.body.shipping_weight_verified === true,
 
-            shipping_weight_unit:
-                shipping_weight_unit || 'kg',
+            shipping_weight: parsedShippingWeight.value,
+            shipping_weight_unit: parsedShippingWeight.unit,
 
             condition: condition || 'new',
 
@@ -518,6 +530,41 @@ const updateItem = async (req, res) => {
             is_active
         } = req.body
 
+        const hasShippingWeight =
+            Object.prototype.hasOwnProperty.call(req.body, 'shipping_weight');
+
+        const hasShippingUnit =
+            Object.prototype.hasOwnProperty.call(req.body, 'shipping_weight_unit');
+
+        const shippingWeightProvided =
+            hasShippingWeight || hasShippingUnit;
+
+        const parsedShippingWeight = shippingWeightProvided
+            ? parseWeight(shipping_weight, shipping_weight_unit)
+            : null;
+
+        // Older clients may resubmit an unchanged legacy value.
+        // Preserve that value without treating it as a new weight.
+        const unchangedLegacyWeight =
+            hasShippingWeight &&
+            hasShippingUnit &&
+            String(shipping_weight ?? '') === String(item.shipping_weight ?? '') &&
+            shipping_weight_unit === item.shipping_weight_unit;
+
+        if (
+            shippingWeightProvided &&
+            (
+                !hasShippingWeight ||
+                !hasShippingUnit ||
+                (!parsedShippingWeight && !unchangedLegacyWeight)
+            )
+        ) {
+            await transaction.rollback();
+            return res.status(400).json({
+                message: 'Provide a valid shipping weight and its kg or g unit together.'
+            });
+        }
+
         const labelError = validateLabel(req.body);
         if (labelError) {
             await transaction.rollback();
@@ -584,12 +631,26 @@ const updateItem = async (req, res) => {
                 ? description
                 : item.description,
 
-            shipping_weight: shipping_weight !== undefined
-                ? shipping_weight
+            shipping_weight_verified:
+                parsedShippingWeight
+                    ? (
+                        req.body.shipping_weight_verified === true ||
+                        (
+                            Boolean(item.shipping_weight_verified) &&
+                            Number(item.shipping_weight) ===
+                                parsedShippingWeight.value &&
+                            item.shipping_weight_unit ===
+                                parsedShippingWeight.unit
+                        )
+                    )
+                    : Boolean(item.shipping_weight_verified),
+
+            shipping_weight: parsedShippingWeight
+                ? parsedShippingWeight.value
                 : item.shipping_weight,
 
-            shipping_weight_unit: shipping_weight_unit !== undefined
-                ? shipping_weight_unit
+            shipping_weight_unit: parsedShippingWeight
+                ? parsedShippingWeight.unit
                 : item.shipping_weight_unit,
 
             condition: condition !== undefined

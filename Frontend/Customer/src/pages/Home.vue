@@ -2042,3 +2042,20 @@ onBeforeUnmount(() => {
 }
 
 </style>
+
+<style>
+/* Homepage category link appearance */
+#app a[href^="/category/"] {
+    color: inherit;
+    text-decoration: none !important;
+}
+
+#app a[href^="/category/"]:hover {
+    text-decoration: none !important;
+}
+
+#app a[href^="/category/"]:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 3px;
+}
+</style>

@@ -61,6 +61,14 @@ function evaluate(row,policy) {
     if (!['NEW','USED','REFURBISHED'].includes(condition)) add('INVALID_CONDITION','review');
     if (row.groupSize>1 && (!Object.keys(review?.dimensions || {}).length || !row.verifiedGroup)) add('UNSUPPORTED_VARIANT_GROUP','review');
     if (!policy.shipping || !['g','kg'].includes(item.shipping_weight_unit) || !(Number(item.shipping_weight)>0)) add('SHIPPING_CONFIGURATION_MISSING','review');
+
+    if (
+        item.shipping_weight_verified !== true &&
+        item.shipping_weight_verified !== 1
+    ) {
+        add('SHIPPING_WEIGHT_UNVERIFIED','review');
+    }
+
     if (policy.confirmation.enabled && price?.original_price>policy.confirmation.threshold) add('STOCK_CONFIRMATION_REQUIRED','excluded');
     if (!policy.crawl) add('CRAWL_VALIDATION_REQUIRED','review');
     if (!policy.returns) add('RETURN_POLICY_REVIEW_REQUIRED','review');

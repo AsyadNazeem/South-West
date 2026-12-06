@@ -1,3 +1,5 @@
+const { parseWeight, addLineWeight } = require('./shippingWeight');
+
 const { Op } = require('sequelize')
 const { Item, ItemPrice } = require('../models')
 
@@ -157,17 +159,14 @@ const calculateItem = async ({
     const grossAmount = numericQuantity * price
     const lineTotal = grossAmount - discount
 
-    const shippingWeight = Number(item.shipping_weight || 0)
+    const parsedShippingWeight = parseWeight(
+        item.shipping_weight,
+        item.shipping_weight_unit
+    )
 
-    let shippingWeightKg = 0
-
-    if (shippingWeight > 0) {
-        if (item.shipping_weight_unit === 'g') {
-            shippingWeightKg = shippingWeight / 1000
-        } else {
-            shippingWeightKg = shippingWeight
-        }
-    }
+    const shippingWeightKg = parsedShippingWeight
+        ? parsedShippingWeight.milligrams / 1000000
+        : 0
 
     return {
         item_id: item.id,
@@ -200,7 +199,13 @@ const calculateItem = async ({
         shipping_weight_kg: shippingWeightKg,
 
         total_shipping_weight_kg:
-            shippingWeightKg * numericQuantity
+            parsedShippingWeight
+                ? addLineWeight(
+                    0,
+                    parsedShippingWeight.milligrams,
+                    numericQuantity
+                ) / 1000000
+                : 0
     }
 }
 

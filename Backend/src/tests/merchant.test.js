@@ -4,7 +4,7 @@ const {validGtin,reviewFields,evaluate}=require('../services/merchantOffers');
 const {configuration,client}=require('../services/merchantApi');
 const cfg=configuration({MERCHANT_SYNC_ENABLED:'true',MERCHANT_SYNC_DRY_RUN:'false'});
 const row={item:{id:1,public_id:'00000000-0000-0000-0000-000000000001',slug:'lamp',item_name:'Lamp',description:'Desk lamp',condition:'new',
-    shipping_weight:150,shipping_weight_unit:'g',is_active:true},variant:{id:'9007199254740993',variant_sku:'REAL-SKU',is_active:true},
+    shipping_weight:150,shipping_weight_unit:'g',shipping_weight_verified:true,is_active:true},variant:{id:'9007199254740993',variant_sku:'REAL-SKU',is_active:true},
     price:{currency:'LKR',payment_method:'cash',original_price:1000,final_price:899.99},review:{gtin:'012345678905'},stock:0,brand:'Example',
     images:['https://api.southwest.lk/uploads/lamp.png'],groupSize:1};
 const policy={shipping:true,crawl:true,returns:true,confirmation:{enabled:true,threshold:50000}};
@@ -58,5 +58,58 @@ test('malformed prices, landing identities and unsafe images fail before authent
         const payload=evaluate(row,policy).payload;
         Object.assign(payload.productAttributes,change);
         await assert.rejects(api.insert(payload),/MERCHANT_INVALID_PAYLOAD/);
+    }
+});
+
+
+test('unverified shipping weights cannot produce a Merchant submission payload',()=>{
+    const approved=evaluate(row,policy,cfg);
+
+    assert.ok(approved.payload);
+
+    for(const verified of [false,0,null,undefined,'false']){
+        const result=evaluate({
+            ...row,
+            item:{
+                ...row.item,
+                shipping_weight_verified:verified
+            }
+        },policy,cfg);
+
+        assert.equal(
+            Boolean(result.payload),
+            false,
+            `Unexpected eligibility for ${String(verified)}`
+        );
+
+        assert.ok(
+            JSON.stringify(result.reasons).includes(
+                'SHIPPING_WEIGHT_UNVERIFIED'
+            )
+        );
+    }
+});
+
+test('explicitly verified gram and kilogram weights remain eligible',()=>{
+    for(const [weight,unit] of [
+        [500,'g'],
+        [0.5,'kg']
+    ]){
+        const result=evaluate({
+            ...row,
+            item:{
+                ...row.item,
+                shipping_weight:weight,
+                shipping_weight_unit:unit,
+                shipping_weight_verified:true
+            }
+        },policy,cfg);
+
+        assert.ok(result.payload);
+
+        assert.deepEqual(
+            result.payload.productAttributes.shippingWeight,
+            {value:weight,unit}
+        );
     }
 });

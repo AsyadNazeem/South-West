@@ -1,3 +1,8 @@
+const {
+    parseWeight,
+    addLineWeight
+} = require('../services/shippingWeight');
+
 const { catalogId } = require('../utils/catalogId');
 const { issueQuotation, requireQuotation, guestLines } = require('../services/checkoutQuotation');
 'use strict';
@@ -937,20 +942,17 @@ async function quoteGuestCheckout(req, res) {
 
             let subtotal = 0;
             let campaignDiscount = 0;
-            let totalWeightKg = 0;
+            let totalWeightMilligrams = 0;
 
             for (const entry of items) {
                 const item = await Item.findByPk(entry.item_id, {
                     transaction
                 });
 
-                if (
-                    !item ||
-                    !['kg','g'].includes(item.shipping_weight_unit) ||
-                item.shipping_weight == null ||
-                    !Number.isFinite(Number(item.shipping_weight)) ||
-                    Number(item.shipping_weight) <= 0
-                ) {
+                if (!parseWeight(
+                    item?.shipping_weight,
+                    item?.shipping_weight_unit
+                )) {
                     throw createCheckoutError(
                         `A valid shipping weight must be configured for ${entry.item_name}.`,
                         409
@@ -966,18 +968,19 @@ async function quoteGuestCheckout(req, res) {
                     campaignDiscount + unitDiscount * quantity
                 );
 
-                const weightKg = item.shipping_weight_unit === 'g'
-                    ? Number(item.shipping_weight) / 1000
-                    : Number(item.shipping_weight);
+                const lineWeight = parseWeight(
+                item.shipping_weight,
+                item.shipping_weight_unit
+            );
 
-                totalWeightKg += weightKg * quantity;
+                totalWeightMilligrams = addLineWeight(totalWeightMilligrams, lineWeight.milligrams, quantity);
             }
 
             const deliveryPricing = await calculateDeliveryCharge({
                 paymentMethod,
                 district,
                 area,
-                totalWeightKg,
+                totalWeightMilligrams,
                 transaction
             });
 
@@ -1073,7 +1076,7 @@ async function quoteGuestCheckout(req, res) {
                 shipping_amount: shippingAmount,
                 normal_delivery_amount: deliveryPricing.normalDeliveryCharge,
                 additional_shipping_amount: deliveryPricing.additionalShippingAmount,
-                total_weight_kg: money(totalWeightKg),
+                total_weight_kg: totalWeightMilligrams / 1000000,
                 billable_weight_kg: deliveryPricing.billableKg,
                 total_amount: totalAmount,
                 payment_method: paymentMethod,
@@ -1493,7 +1496,7 @@ async function checkoutGuest(req, res) {
 
         let subtotal = 0;
         let campaignDiscount = 0;
-        let totalWeightKg = 0;
+        let totalWeightMilligrams = 0;
 
         const preparedItems = [];
 
@@ -1509,12 +1512,10 @@ async function checkoutGuest(req, res) {
                 );
             }
 
-            if (
-                !['kg','g'].includes(item.shipping_weight_unit) ||
-                item.shipping_weight == null ||
-                !Number.isFinite(Number(item.shipping_weight)) ||
-                Number(item.shipping_weight) <= 0
-            ) {
+            if (!parseWeight(
+                    item?.shipping_weight,
+                    item?.shipping_weight_unit
+                )) {
                 throw createCheckoutError(
                     `A valid shipping weight must be configured for ${entry.item_name}.`,
                     409
@@ -1534,11 +1535,12 @@ async function checkoutGuest(req, res) {
                 campaignDiscount + lineDiscount
             );
 
-            const weightKg = item.shipping_weight_unit === 'g'
-                ? Number(item.shipping_weight) / 1000
-                : Number(item.shipping_weight);
+            const lineWeight = parseWeight(
+                item.shipping_weight,
+                item.shipping_weight_unit
+            );
 
-            totalWeightKg += weightKg * quantity;
+            totalWeightMilligrams = addLineWeight(totalWeightMilligrams, lineWeight.milligrams, quantity);
 
             preparedItems.push({
                 item,
@@ -1558,7 +1560,7 @@ async function checkoutGuest(req, res) {
             paymentMethod,
             district,
             area,
-            totalWeightKg,
+            totalWeightMilligrams,
             transaction
         });
 

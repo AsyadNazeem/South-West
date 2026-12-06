@@ -40,6 +40,7 @@ const form = ref({
 const selectedImage = ref(null)
 const imagePreview = ref("")
 const existingImageUrl = ref("")
+const removeExistingImage = ref(false)
 
 const getImageUrl = (path) => getMediaUrl(path)
 const handleImageChange = (event) => {
@@ -60,6 +61,7 @@ const handleImageChange = (event) => {
   }
 
   errorMessage.value = ""
+  removeExistingImage.value = false
   selectedImage.value = file
 
   if (imagePreview.value.startsWith("blob:")) {
@@ -75,6 +77,15 @@ const clearSelectedImage = () => {
   }
 
   selectedImage.value = null
+  removeExistingImage.value = Boolean(existingImageUrl.value)
+  imagePreview.value = ""
+
+  const input = document.getElementById("brand-image")
+  if (input) input.value = ""
+}
+
+const undoImageRemoval = () => {
+  removeExistingImage.value = false
   imagePreview.value = existingImageUrl.value
 }
 
@@ -100,6 +111,7 @@ const loadBrand = async () => {
   : ""
 
 imagePreview.value = existingImageUrl.value
+removeExistingImage.value = false
 
     if (!brand) {
       throw new Error("Brand not found.")
@@ -165,6 +177,8 @@ payload.append("is_active", String(form.value.is_active))
 
 if (selectedImage.value) {
   payload.append("image", selectedImage.value)
+} else if (isEditMode.value && removeExistingImage.value) {
+  payload.append("remove_image", "true")
 }
 
     /* =====================================================
@@ -341,13 +355,26 @@ onBeforeUnmount(() => {
   <small>JPG or PNG, maximum 5MB. A square image is recommended.</small>
 
   <button
-    v-if="selectedImage"
+    v-if="imagePreview"
     type="button"
-    class="btn-secondary"
+    class="remove-uploaded-image"
     @click="clearSelectedImage"
   >
-    Cancel image replacement
+    Remove Image
   </button>
+
+  <button
+    v-if="removeExistingImage"
+    type="button"
+    class="btn-secondary"
+    @click="undoImageRemoval"
+  >
+    Undo removal
+  </button>
+
+  <small v-if="removeExistingImage">
+    The existing image will be removed when you save.
+  </small>
 </div>
 
         <div class="form-grid">
@@ -760,5 +787,33 @@ onBeforeUnmount(() => {
   .btn-secondary {
     width: 100%;
   }
+}
+</style>
+
+
+<style scoped>
+.remove-uploaded-image {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: fit-content;
+    padding: 8px 14px;
+    margin-top: 8px;
+    border: 1px solid #dc2626;
+    border-radius: 6px;
+    background: transparent;
+    color: #dc2626;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.remove-uploaded-image:hover {
+    background: rgba(220, 38, 38, 0.08);
+}
+
+.remove-uploaded-image:focus-visible {
+    outline: 2px solid #dc2626;
+    outline-offset: 3px;
 }
 </style>

@@ -424,102 +424,65 @@
       <section class="form-section">
         <div class="section-header">
           <h2>Shipping Information</h2>
-          <p>Select a predefined weight range or enter a custom range.</p>
+          <p>
+            Enter the actual shipping weight of the item,
+            including packaging.
+          </p>
         </div>
 
         <div class="form-grid">
           <div class="form-group">
-            <label for="shipping_weight_range">
-              Shipping Weight Range <span>*</span>
+            <label for="shipping_weight">
+              Shipping Weight <span>*</span>
+            </label>
+
+            <input
+              id="shipping_weight"
+              type="number"
+              min="0.001"
+              max="9999999.999"
+              step="0.001"
+              v-model="form.shipping_weight"
+              placeholder="Enter actual weight"
+              @input="form.shipping_weight_changed = true"
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="shipping_weight_unit">
+              Measurement Unit <span>*</span>
             </label>
 
             <select
-              id="shipping_weight_range"
-              v-model="form.shipping_weight_range"
-              @change="form.shipping_weight_range_changed = form.shipping_weight_range !== 'preserve'"
-              required
+              id="shipping_weight_unit"
+              :value="form.shipping_weight_unit"
+              @change="changeShippingWeightUnit"
             >
-              <option value="">Select shipping weight range</option>
-              <option
-                v-if="
-                  isEditMode &&
-                  (
-                    !form.shipping_weight_range ||
-                    form.shipping_weight_range === 'preserve'
-                  )
-                "
-                value="preserve"
-              >
-                Preserve existing shipping weight
-              </option>
-              <option value="0.5">Below 1 kg</option>
-              <option value="1.5">1 kg to below 2 kg</option>
-              <option value="2.5">2 kg to below 3 kg</option>
-              <option value="3.5">3 kg to below 4 kg</option>
-              <option value="4.5">4 kg to below 5 kg</option>
-              <option value="custom">Add custom weight range</option>
+              <option value="kg">Kilograms (kg)</option>
+              <option value="g">Grams (g)</option>
             </select>
           </div>
 
-          <template v-if="form.shipping_weight_range === 'custom'">
-            <div class="form-group">
-              <label for="shipping_weight_min">
-                Minimum Weight (kg) <span>*</span>
-              </label>
+          <div class="form-group">
+            <small v-if="validShippingWeight(form.shipping_weight)">
+              Equivalent weight:
+              {{ normalizedShippingWeight }} kg
+            </small>
 
-              <input
-                id="shipping_weight_min"
-                v-model.number="form.shipping_weight_min"
-                type="number"
-                min="0"
-                step="0.001"
-                placeholder="e.g. 5"
-                required
-                @input="form.shipping_weight_range_changed = true"
-              />
-            </div>
+            <small v-else-if="form.shipping_weight !== ''">
+              Enter a positive weight with up to three decimal places.
+            </small>
 
-            <div class="form-group">
-              <label for="shipping_weight_max">
-                Maximum Weight (kg) <span>*</span>
-              </label>
+            <small v-if="isEditMode &&
+                !form.shipping_weight_changed &&
+                !form.shipping_weight_verified">
+              Existing weight is retained until you explicitly update it.
+              Previously estimated weights should be checked against the
+              actual packaged item.
+            </small>
 
-              <input
-                id="shipping_weight_max"
-                v-model.number="form.shipping_weight_max"
-                type="number"
-                min="0"
-                step="0.001"
-                placeholder="e.g. 6"
-                required
-                @input="form.shipping_weight_range_changed = true"
-              />
-            </div>
-
-            <div class="form-group">
-              <small>
-                The estimated shipping weight is calculated using the midpoint
-                of the selected range.
-              </small>
-
-              <small
-                v-if="
-                  Number.isFinite(Number(form.shipping_weight_min)) &&
-                  Number.isFinite(Number(form.shipping_weight_max)) &&
-                  form.shipping_weight_max > form.shipping_weight_min &&
-                  form.shipping_weight_min >= 0
-                "
-              >
-                Estimated weight:
-                {{ ((form.shipping_weight_min + form.shipping_weight_max) / 2).toFixed(3) }} kg
-              </small>
-            </div>
-          </template>
-
-          <div v-else class="form-group">
             <small>
-              The selected range is converted into an estimated weight for
-              delivery charge calculation.
+              Delivery charges use the combined weight of all purchased items.
             </small>
           </div>
         </div>
@@ -1402,20 +1365,12 @@ const closeUnitModal = () => {
   resetUnitForm()
 }
 
-const getShippingWeightRange = (weight, unit = "kg") => {
-  if (weight === null || weight === undefined || weight === "") return "preserve"
+const validShippingWeight = (value) => {
+  const text = String(value ?? "").trim()
 
-  const weightKg = unit === "g"
-    ? Number(weight) / 1000
-    : Number(weight)
-
-  if (!Number.isFinite(weightKg) || weightKg <= 0) return "preserve"
-  if (weightKg < 1) return "0.5"
-  if (weightKg < 2) return "1.5"
-  if (weightKg < 3) return "2.5"
-  if (weightKg < 4) return "3.5"
-  if (weightKg < 5) return "4.5"
-  return "custom"
+  return /^\d{1,7}(?:\.\d{1,3})?$/.test(text) &&
+      Number(text) > 0 &&
+      Number(text) <= 9999999.999
 }
 
 /* =========================================================
@@ -1435,10 +1390,8 @@ item_name: "",
 
   shipping_weight: "",
   shipping_weight_unit: "kg",
-  shipping_weight_range: "",
-  shipping_weight_range_changed: false,
-  shipping_weight_min: "",
-  shipping_weight_max: "",
+  shipping_weight_changed: false,
+  shipping_weight_verified: false,
 
   condition: "new",
   is_serialized: false,
@@ -1450,6 +1403,53 @@ item_name: "",
 
   specifications: []
 })
+
+const normalizedShippingWeight = computed(() => {
+  if (!validShippingWeight(form.value.shipping_weight)) return ""
+
+  const weight = Number(form.value.shipping_weight)
+
+  return Number((
+    form.value.shipping_weight_unit === "g"
+      ? weight / 1000
+      : weight
+  ).toFixed(6))
+})
+
+function changeShippingWeightUnit(event) {
+  const nextUnit = event.target.value
+  const oldUnit = form.value.shipping_weight_unit
+
+  if (nextUnit === oldUnit) return
+
+  if (validShippingWeight(form.value.shipping_weight)) {
+    const oldWeight = Number(form.value.shipping_weight)
+
+    const converted = oldUnit === "kg"
+        ? oldWeight * 1000
+        : oldWeight / 1000
+
+    const nextValue = Number(converted.toFixed(6))
+
+    if (!validShippingWeight(nextValue)) {
+      event.target.value = oldUnit
+
+      alert(
+        "This weight cannot be represented exactly in the selected unit. " +
+        "Keep the original unit or enter a new weight."
+      )
+
+      return
+    }
+
+    form.value.shipping_weight = String(nextValue)
+  }
+
+  form.value.shipping_weight_unit = nextUnit
+  form.value.shipping_weight_changed = true
+}
+
+
 
 
 /* =========================================================
@@ -1955,30 +1955,10 @@ const loadItem = async () => {
   form.value.shipping_weight_unit =
       item.shipping_weight_unit ?? "kg"
 
-  form.value.shipping_weight_range =
-      getShippingWeightRange(
-          item.shipping_weight,
-          item.shipping_weight_unit ?? "kg"
-      )
-
-  const existingWeightKg =
-      item.shipping_weight_unit === "g"
-          ? Number(item.shipping_weight) / 1000
-          : Number(item.shipping_weight)
-
-  if (
-      Number.isFinite(existingWeightKg) &&
-      existingWeightKg >= 5
-  ) {
-      form.value.shipping_weight_min = Math.floor(existingWeightKg)
-      form.value.shipping_weight_max = Math.floor(existingWeightKg) + 1
-  } else {
-      form.value.shipping_weight_min = ""
-      form.value.shipping_weight_max = ""
-  }
-
-  // Preserve the original exact weight unless the admin changes the range.
-  form.value.shipping_weight_range_changed = false
+  form.value.shipping_weight_changed = false
+  form.value.shipping_weight_verified =
+      item.shipping_weight_verified === true ||
+      Number(item.shipping_weight_verified) === 1
 
   form.value.condition =
       item.condition ?? "new"
@@ -2101,44 +2081,21 @@ const submitForm = async () => {
 
   errorMessage.value = ""
 
-  if (
-    !isEditMode.value &&
-    (
-      !form.value.shipping_weight_range ||
-      form.value.shipping_weight_range === "preserve"
-    )
-  ) {
-    errorMessage.value = "Please select a shipping weight range."
-    alert(errorMessage.value)
-    return
-  }
+  const includeShippingWeight =
+      !isEditMode.value || form.value.shipping_weight_changed
 
   if (
-    isEditMode.value &&
-    form.value.shipping_weight_range === "preserve" &&
-    form.value.shipping_weight_range_changed
+      includeShippingWeight &&
+      (
+          !validShippingWeight(form.value.shipping_weight) ||
+          !["kg", "g"].includes(form.value.shipping_weight_unit)
+      )
   ) {
-    errorMessage.value = "Please select a valid shipping weight range."
+    errorMessage.value =
+        "Enter a valid positive shipping weight and select kg or g."
+
     alert(errorMessage.value)
     return
-  }
-
-  if (form.value.shipping_weight_range === "custom") {
-    const min = Number(form.value.shipping_weight_min)
-    const max = Number(form.value.shipping_weight_max)
-
-    if (
-      form.value.shipping_weight_min === "" ||
-      form.value.shipping_weight_max === "" ||
-      !Number.isFinite(min) ||
-      !Number.isFinite(max) ||
-      min < 0 ||
-      max <= min
-    ) {
-      errorMessage.value = "Enter a valid custom weight range. The maximum must be greater than the minimum."
-      alert(errorMessage.value)
-      return
-    }
   }
 
   try {
@@ -2174,24 +2131,11 @@ qb_item_code: null,
       description:
           (form.value.description || "").trim() || null,
 
-      shipping_weight:
-          form.value.shipping_weight_range_changed
-              ? (
-                  form.value.shipping_weight_range === "custom"
-                      ? Number((
-                          Number(form.value.shipping_weight_min) +
-                          Number(form.value.shipping_weight_max)
-                      ) / 2)
-                      : Number(form.value.shipping_weight_range)
-                )
-              : (form.value.shipping_weight !== ""
-                  ? Number(form.value.shipping_weight)
-                  : null),
-
-      shipping_weight_unit:
-          form.value.shipping_weight_range_changed
-              ? "kg"
-              : form.value.shipping_weight_unit,
+      ...(includeShippingWeight ? {
+        shipping_weight: String(form.value.shipping_weight),
+        shipping_weight_unit: form.value.shipping_weight_unit,
+        shipping_weight_verified: true
+      } : {}),
 
       condition:
       form.value.condition,

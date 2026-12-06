@@ -1,6 +1,10 @@
 'use strict';
 
 const {createHash}=require('node:crypto');
+const {
+    parseWeight,
+    billableKilograms
+}=require('./shippingWeight');
 
 function amount(value) {
     if (
@@ -16,23 +20,12 @@ function amount(value) {
 }
 
 function weightKg(item) {
-    const raw=item?.shipping_weight;
+    const weight=parseWeight(
+        item?.shipping_weight,
+        item?.shipping_weight_unit
+    );
 
-    if (
-        !['string','number'].includes(typeof raw) ||
-        !/^\d+(?:\.\d+)?$/.test(String(raw))
-    ) return null;
-
-    const weight=Number(raw);
-    const unit=item.shipping_weight_unit;
-
-    if (
-        !Number.isFinite(weight) ||
-        weight<=0 ||
-        !['kg','g'].includes(unit)
-    ) return null;
-
-    return unit==='g' ? weight/1000 : weight;
+    return weight ? weight.milligrams / 1000000 : null;
 }
 
 function shippingSnapshot(rows) {
@@ -124,7 +117,14 @@ function shippingSnapshot(rows) {
 }
 
 function shippingCoverage(item,snapshot,env=process.env) {
-    const kg=weightKg(item);
+    const parsedWeight=parseWeight(
+        item?.shipping_weight,
+        item?.shipping_weight_unit
+    );
+
+    const kg=parsedWeight
+        ? parsedWeight.milligrams / 1000000
+        : null;
 
     const maximumKg=Number(
         env.MERCHANT_SHIPPING_MAX_KG
@@ -134,7 +134,7 @@ function shippingCoverage(item,snapshot,env=process.env) {
 
     const billableKg=kg===null
         ? null
-        : Math.max(1,Math.ceil(kg));
+        : billableKilograms(parsedWeight.milligrams);
 
     let minimum=null;
     let maximum=null;

@@ -48,6 +48,8 @@ const showParentCategoryDropdown = ref(false)
 
 const selectedImage = ref(null);
 const imagePreview = ref('');
+const existingImageUrl = ref('');
+const removeExistingImage = ref(false);
 
 const getImageUrl = (path) => getMediaUrl(path);
 
@@ -74,6 +76,7 @@ const onImageSelected = (event) => {
         URL.revokeObjectURL(imagePreview.value);
     }
 
+    removeExistingImage.value = false;
     selectedImage.value = file;
     imagePreview.value = URL.createObjectURL(file);
 };
@@ -84,10 +87,16 @@ const removeSelectedImage = () => {
     }
 
     selectedImage.value = null;
+    removeExistingImage.value = Boolean(existingImageUrl.value);
     imagePreview.value = '';
 
     const input = document.getElementById('category-image');
     if (input) input.value = '';
+};
+
+const undoImageRemoval = () => {
+    removeExistingImage.value = false;
+    imagePreview.value = existingImageUrl.value;
 };
 
 // --------------------------------------------------
@@ -178,9 +187,12 @@ const loadCategory = async () => {
 
     selectedImage.value = null;
 
-    imagePreview.value = category.image_url
+    existingImageUrl.value = category.image_url
       ? getImageUrl(category.image_url)
       : '';
+
+    imagePreview.value = existingImageUrl.value;
+    removeExistingImage.value = false;
 
     // Fill the form
     form.value = {
@@ -262,6 +274,8 @@ const saveCategory = async () => {
 
   if (selectedImage.value) {
     payload.append('image', selectedImage.value);
+  } else if (isEditMode.value && removeExistingImage.value) {
+    payload.append('remove_image', 'true');
   }
 
   try {
@@ -543,11 +557,24 @@ onMounted(async () => {
       <button
         v-if="imagePreview"
         type="button"
-        class="secondary-button"
+        class="remove-uploaded-image"
         @click="removeSelectedImage"
       >
-        Remove preview
+        Remove Image
       </button>
+
+      <button
+        v-if="removeExistingImage"
+        type="button"
+        class="secondary-button"
+        @click="undoImageRemoval"
+      >
+        Undo removal
+      </button>
+
+      <small v-if="removeExistingImage">
+        The existing image will be removed when you save.
+      </small>
     </div>
   </div>
 </div>
@@ -1099,5 +1126,33 @@ button:disabled {
   .form-actions button {
     width: 100%;
   }
+}
+</style>
+
+
+<style scoped>
+.remove-uploaded-image {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: fit-content;
+    padding: 8px 14px;
+    margin-top: 8px;
+    border: 1px solid #dc2626;
+    border-radius: 6px;
+    background: transparent;
+    color: #dc2626;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.remove-uploaded-image:hover {
+    background: rgba(220, 38, 38, 0.08);
+}
+
+.remove-uploaded-image:focus-visible {
+    outline: 2px solid #dc2626;
+    outline-offset: 3px;
 }
 </style>

@@ -472,6 +472,7 @@ const allowedFields = [
     'parent_id',
     'is_active',
     'image_url',
+    'remove_image',
 ];
 
         const unexpected = Object.keys(req.body).find(
@@ -486,6 +487,29 @@ if (Object.keys(req.body).length === 0 && !req.file) {
             return sendValidationError(
                 res,
                 'Provide at least one field to update'
+            );
+        }
+
+        const removeImage =
+            req.body.remove_image === true ||
+            req.body.remove_image === 'true';
+
+        if (
+            req.body.remove_image !== undefined &&
+            ![true, false, 'true', 'false'].includes(
+                req.body.remove_image
+            )
+        ) {
+            return sendValidationError(
+                res,
+                'remove_image must be true or false'
+            );
+        }
+
+        if (removeImage && req.file) {
+            return sendValidationError(
+                res,
+                'Cannot remove and replace an image at the same time'
             );
         }
 
@@ -616,8 +640,10 @@ if (is_active !== undefined) {
         is_active === '1';
 }
 
-// Only replace the image when a new file was uploaded.
-if (req.file) {
+// Remove or replace an image only on explicit request.
+if (removeImage) {
+    updates.image_url = null;
+} else if (req.file) {
     updates.image_url = `/uploads/${req.file.relativePath}`;
 }
 
@@ -642,7 +668,7 @@ if (parent_id !== undefined) {
 await recordAuditLog({ userId: req.user?.id ?? null, action: 'CATEGORY_UPDATED', module: 'categories', entityType: 'Category', entityId: category.id, description: `Updated category ${category.name}`, oldValues, newValues: category.toJSON(), ipAddress: req.ip, userAgent: req.get('user-agent') || null, requestId: req.id || null });
 
 if (
-    req.file &&
+    (req.file || removeImage) &&
     previousImageUrl &&
     previousImageUrl !== category.image_url
 ) {

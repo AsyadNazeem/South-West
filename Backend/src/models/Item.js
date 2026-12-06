@@ -179,6 +179,12 @@ qb_item_code: {
                 allowNull: true
             },
 
+            shipping_weight_verified: {
+                type: DataTypes.BOOLEAN,
+                allowNull: false,
+                defaultValue: false,
+            },
+
             shipping_weight: {
                 type: DataTypes.DECIMAL(10, 3),
                 allowNull: true

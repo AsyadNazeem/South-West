@@ -98,6 +98,7 @@ test('disposable engine validates Merchant migration, retries, SQL prices, catal
     await item.update({
         shipping_weight:2.4,
         shipping_weight_unit:'kg',
+        shipping_weight_verified:true,
         description:'<p>Fixture product</p>',
         condition:'new'
     });

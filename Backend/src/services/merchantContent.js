@@ -119,6 +119,9 @@ function reviewDetails(row) {
             Number.isSafeInteger(stock) && stock>=0
                 ? stock
                 : null,
+        shipping_weight_verified:
+            item.shipping_weight_verified === true ||
+            item.shipping_weight_verified === 1,
         shipping_weight:item.shipping_weight ?? null,
         shipping_weight_unit:item.shipping_weight_unit ?? null,
         image_count:Array.isArray(row.images)

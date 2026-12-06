@@ -1,3 +1,8 @@
+const {
+    parseWeight,
+    addLineWeight
+} = require('../services/shippingWeight');
+
 const { catalogId } = require('../utils/catalogId');
 const { issueQuotation, requireQuotation } = require('../services/checkoutQuotation');
 'use strict';
@@ -601,7 +606,7 @@ const activeCampaigns = await getActiveCampaigns(pricingNow, transaction);
 let totalDiscountAmount = 0;
 
 let subtotal = 0;
-let totalWeightKg = 0;
+let totalWeightMilligrams = 0;
 const items = [];
 const promotionItems = [];
 
@@ -659,21 +664,20 @@ const pricing = await customerPricing.resolveVariantPrice({
 });
 const unitPrice = pricing.original_price;
 
-            if (
-                !['kg','g'].includes(item.shipping_weight_unit) ||
-                item.shipping_weight == null ||
-                !Number.isFinite(Number(item.shipping_weight)) ||
-                Number(item.shipping_weight) <= 0
-            ) {
+            if (!parseWeight(
+                    item?.shipping_weight,
+                    item?.shipping_weight_unit
+                )) {
                 throw createCheckoutError(
                     `A valid shipping weight is not configured for ${item.item_name}.`,
                     409
                 );
             }
 
-            const weightKg = item.shipping_weight_unit === 'g'
-                ? Number(item.shipping_weight) / 1000
-                : Number(item.shipping_weight);
+            const lineWeight = parseWeight(
+                item.shipping_weight,
+                item.shipping_weight_unit
+            );
 
 
 const campaignDiscount = pricing.campaign;
@@ -699,7 +703,7 @@ promotionItems.push({
 
 subtotal = money(subtotal + money(unitPrice * itemQuantity));
 totalDiscountAmount = money(totalDiscountAmount + lineDiscount);
-totalWeightKg += weightKg * itemQuantity;
+totalWeightMilligrams = addLineWeight(totalWeightMilligrams, lineWeight.milligrams, itemQuantity);
 
 items.push({
     item_id: item.id,
@@ -793,7 +797,7 @@ items.push({
             paymentMethod: payment_method,
             district,
             area,
-            totalWeightKg,
+            totalWeightMilligrams,
             transaction
         });
 
@@ -848,7 +852,7 @@ const totalAmount = money(
                 normal_delivery_amount: deliveryPricing.normalDeliveryCharge,
                 additional_shipping_amount: deliveryPricing.additionalShippingAmount,
                 total_amount: totalAmount,
-                total_weight_kg: money(totalWeightKg),
+                total_weight_kg: totalWeightMilligrams / 1000000,
 discount_amount: combinedDiscountAmount,
 promo_code: promotion ? promotion.promotion_code : null,
 promo_discount_amount: promoDiscountAmount,
@@ -1135,7 +1139,7 @@ const preparedItems = [];
 const promotionItems = [];
 
 let subtotal = 0;
-let totalWeightKg = 0;
+let totalWeightMilligrams = 0;
 
         for (const cartItem of cartItems) {
             const item = await Item.findByPk(cartItem.item_id, {
@@ -1189,21 +1193,20 @@ const pricing = await customerPricing.resolveVariantPrice({
 });
 const unitPrice = pricing.original_price;
 
-            if (
-                !['kg','g'].includes(item.shipping_weight_unit) ||
-                item.shipping_weight == null ||
-                !Number.isFinite(Number(item.shipping_weight)) ||
-                Number(item.shipping_weight) <= 0
-            ) {
+            if (!parseWeight(
+                    item?.shipping_weight,
+                    item?.shipping_weight_unit
+                )) {
                 throw createCheckoutError(
                     `A valid shipping weight must be configured for ${item.item_name}.`,
                     409
                 );
             }
 
-            const weightKg = item.shipping_weight_unit === 'g'
-                ? Number(item.shipping_weight) / 1000
-                : Number(item.shipping_weight);
+            const lineWeight = parseWeight(
+                item.shipping_weight,
+                item.shipping_weight_unit
+            );
 
 
 
@@ -1230,7 +1233,7 @@ quantity,
 
 subtotal = money(subtotal + money(unitPrice * quantity));
 totalDiscountAmount = money(totalDiscountAmount + lineDiscount);
-totalWeightKg += weightKg * quantity;
+totalWeightMilligrams = addLineWeight(totalWeightMilligrams, lineWeight.milligrams, quantity);
 
 preparedItems.push({
     item,
@@ -1264,7 +1267,7 @@ discountCampaign: campaignDiscount
             paymentMethod: payment_method,
             district,
             area,
-            totalWeightKg,
+            totalWeightMilligrams,
             transaction
         });
 

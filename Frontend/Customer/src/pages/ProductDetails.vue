@@ -5345,3 +5345,21 @@ onMounted(loadProduct)
 }
 
 </style>
+
+<style scoped>
+/* Product brand link appearance */
+a[href^="/brand/"],
+a[href^="/brand/"]:link,
+a[href^="/brand/"]:visited,
+a[href^="/brand/"]:hover,
+a[href^="/brand/"]:active {
+    text-decoration: none !important;
+    color: var(--primary, #a52232);
+    font-weight: 600;
+}
+
+a[href^="/brand/"]:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 3px;
+}
+</style>
