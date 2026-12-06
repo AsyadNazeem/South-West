@@ -11,7 +11,7 @@ const url = origin + '/product/' + product.slug + '-' + product.public_id
 const variants = [182, 206].map((id, index) => ({
   id, variant_name: index ? 'H01 USB' : 'H01 3.5', variant_sku: 'SKU-' + id,
   attributes: JSON.stringify({ Model: 'H01-' + id, 'Connector Type': index ? 'USB' : '3.5MM' }),
-  available_quantity: index ? 1 : 5, is_default: !index, selling_price: 4000,
+  available_quantity: index ? 1 : 5, is_default: !index, selling_price: index ? 3990 : 4000,
   payment_prices: index ? { cash: 3990, card: 4200, koko: 4815, mintpay: 4765 } :
     { cash: 4000, card: 4100, koko: 4715, mintpay: 4715 }
 }))
@@ -86,7 +86,7 @@ test('built product selects connector, resets quantity and sends its SKU on all 
     assert.ok(await page.getByRole('button', { name: 'Increase quantity' }).isDisabled())
     assert.match(await page.locator('.stock-line').innerText(), /1 available/)
     assert.deepEqual(await page.locator('.payment-amount').allTextContents().then(a => a.map(s => Number(s.replace(/[^0-9.]/g, '').replace(/^\./, '')))),
-      [4000, 3990, 4200])
+      [3990])
     for (const [button, suffix] of [
       ['Add to Cart', signedIn ? '/customer-cart/items' : '/guest-checkout/session'],
       ['Add to Cart', signedIn ? '/customer-cart/items' : '/guest-checkout/session/items'],
@@ -101,7 +101,7 @@ test('built product selects connector, resets quantity and sends its SKU on all 
 
   visibleVariants = [
     { ...variants[0], attributes: {}, colors: ['Black'], in_stock: false, available_quantity: 0 },
-    { ...variants[1], attributes: {}, colors: [], selling_price: 4400 }
+    { ...variants[1], attributes: {}, colors: [], selling_price: 4400, payment_prices:{cash:4400} }
   ]
   await page.goto(url)
   await page.getByText('SKU-182', { exact: true }).waitFor()
@@ -112,14 +112,14 @@ test('built product selects connector, resets quantity and sends its SKU on all 
   await page.getByText('SKU-206', { exact: true }).waitFor()
   assert.ok(await page.locator('.cart-button').isEnabled())
   assert.ok(await page.locator('.buy-button').isEnabled())
-  assert.match(await page.locator('.payment-card').filter({ hasText: 'SELLING PRICE' }).innerText(), /4,400/)
+  assert.match(await page.locator('.payment-card').filter({ hasText: 'CASH PRICE' }).innerText(), /4,400/)
   visibleVariants = [variants[0]]
   await page.reload()
   await page.getByText('SKU-182', { exact: true }).waitFor()
   assert.equal(await page.locator('.variant-selector').count(), 0)
 })
 
-test('guest checkout review switches both SKU line totals to the selected payment method', {
+test('guest checkout review shows both authoritative COD lines and hides unavailable providers', {
   skip: !process.env.CHROME_BIN, timeout: 30000
 }, async t => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN })
@@ -156,22 +156,9 @@ test('guest checkout review switches both SKU line totals to the selected paymen
     return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: { data } })
   })
   await page.goto(origin + '/checkout/' + token)
-  await page.locator('input[value="card"]').waitFor({
-    state: 'attached'
-  })
-
-  // Disabled payment providers must not be selectable.
-  for (const method of ['koko', 'mintpay']) {
-    assert.equal(
-      await page.locator('input[value="' + method + '"]').count(),
-      0
-    )
-  }
-
-  for (const [id, amount] of [['card', '4,200']]) {
-    await page.locator('label.choice').filter({ has: page.locator('input[value="' + id + '"]') }).click()
-    const usb = page.locator('.summary-item').filter({ hasText: 'H01 USB' })
-    await usb.locator('.summary-item-total').filter({ hasText: amount }).waitFor()
-    assert.equal(await page.locator('.summary-item').count(), 2)
-  }
+  const usb = page.locator('.summary-item').filter({hasText:'H01 USB'})
+  await usb.locator('.summary-item-total').filter({hasText:'3,990'}).waitFor()
+  assert.equal(await page.locator('.summary-item').count(),2)
+  for (const method of ['card','koko','mintpay'])
+    assert.equal(await page.locator('input[value="'+method+'"]').count(),0)
 })

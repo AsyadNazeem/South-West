@@ -245,6 +245,7 @@ app.use('/api/store/faqs', publicFaqRoutes);
 app.use('/api/faqs', faqRoutes);
 app.use('/api/store/contact-information', publicContactInformationRoutes);
 app.use('/api/contact-information', contactInformationRoutes);
+app.use('/api/merchant', require('./routes/merchantRoutes'));
 app.use('/api/stock-confirmation', stockConfirmationRoutes);
 app.use('/api/discount-campaigns', discountCampaignRoutes);
 app.use('/api/campaign-frames', campaignFrameRoutes);

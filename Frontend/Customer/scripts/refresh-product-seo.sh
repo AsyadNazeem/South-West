@@ -38,8 +38,8 @@ command -v flock >/dev/null
 exec 9>"$LOCK"
 
 if ! flock -n 9; then
-    echo "Another publishing process is running. Skipping."
-    exit 0
+    echo "SKIPPED: another publishing process holds the refresh lock."
+    exit 75
 fi
 
 if [ "$MODE" = "--recover-only" ]; then

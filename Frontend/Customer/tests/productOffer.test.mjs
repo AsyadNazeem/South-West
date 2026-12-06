@@ -107,7 +107,7 @@ test('Product schema uses the selected variant selling price', () => {
   assert.equal(schema.offers.url, canonical)
 })
 
-test('Product schema skips invalid numeric price fields', () => {
+test('Product schema withholds an Offer when an invalid authoritative price has a legacy fallback', () => {
   const variant = {
     selling_price: 'invalid',
     price: '3200',
@@ -116,7 +116,7 @@ test('Product schema skips invalid numeric price fields', () => {
 
   const schema = productSchema(product, path, image, variant)
 
-  assert.equal(schema.offers.price, '3200.00')
+  assert.equal(schema, null)
 })
 
 test('Product schema rejects a zero selected variant price', () => {

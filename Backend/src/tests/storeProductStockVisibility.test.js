@@ -13,7 +13,7 @@ function response() {
     };
 }
 
-function loadController(withSecondVariant = false, visibleAfterSelection = true) {
+function loadController(withSecondVariant = false, visibleAfterSelection = true, pricing = {}) {
     const variant = {
         id: 15,
         item_id: 9,
@@ -27,6 +27,7 @@ function loadController(withSecondVariant = false, visibleAfterSelection = true)
 const item = {
     id: 9,
     item_name: 'Never Stocked Product',
+    is_active: true,
     category_id: 2,
     item_type_id: 3,
     images: [{
@@ -58,23 +59,43 @@ Item: {
                 async findByPk() { return { id: 15, colors: [] }; },
             },
 ItemPrice: {
-    async findOne() {
-        return { id: 1, price: 1000, currency: 'LKR' };
+    async findOne({ where, order }) {
+        assert.equal(where.item_id, 9);
+        assert.ok([15, 16].includes(where.variant_id));
+        assert.equal(where.currency, 'LKR');
+        assert.equal(where.is_active, true);
+        assert.deepEqual(order, [['effective_from', 'DESC'], ['id', 'DESC']]);
+        return pricing.missingSelling ? null : { id: 1, price: 1000, currency: 'LKR' };
     },
     async findAll() {
-        return [{
-            id: 1,
-            item_id: 9,
-            variant_id: 15,
-            price: 1000,
-            currency: 'LKR',
-            effective_from: new Date('2026-01-01'),
-            effective_to: null,
-        }];
+        return pricing.missingSelling ? [] : variants.map(v => ({
+            id: v.id, item_id: 9, variant_id: v.id, price: 1000, currency: 'LKR',
+            effective_from: new Date('2026-01-01'), effective_to: null,
+        }));
     },
 },
             ItemPaymentPrice: {
-                async findAll() { return []; },
+                async findAll({ where, order }) {
+                    assert.equal(where.currency, 'LKR');
+                    assert.equal(where.payment_method, 'cash');
+                    assert.deepEqual(order, [['id', 'DESC']]);
+                    if (pricing.queryError) throw new Error('Simulated database failure');
+                    return variants.flatMap(v => {
+                        const price = pricing.byVariant?.[v.id] ?? pricing.cash;
+                        return price === undefined ? [] : [{ id: v.id, item_id: 9, variant_id: v.id, price }];
+                    });
+                },
+                async findOne({ where, order }) {
+                    assert.equal(where.item_id, 9);
+                    assert.ok([15, 16].includes(where.variant_id));
+                    assert.equal(where.currency, 'LKR');
+                    assert.equal(where.is_active, true);
+                    assert.equal(where.payment_method, 'cash');
+                    assert.deepEqual(order, [['id', 'DESC']]);
+                    if (pricing.queryError) throw new Error('Simulated database failure');
+                    const price = pricing.byVariant?.[where.variant_id] ?? pricing.cash;
+                    return price === undefined ? null : { id: 2, price };
+                },
             },
             ItemImage: {},
             ItemSpecificationValue: {},
@@ -115,7 +136,13 @@ ProductReview: {
             getEligibleCustomerVariantIds: async () => new Set(variants.map(v => String(v.id))),
         },
 '../services/discountCampaignService': {
-    getActiveCampaigns: async () => [],
+    getActiveCampaigns: async () => pricing.campaigns || [],
+    campaignTargetsItem: () => true,
+    calculateDiscount: (campaign, base) => {
+        const discount_amount = Math.min(base, campaign.amount);
+        return { discount_amount, discounted_price: base - discount_amount,
+            discount_percentage: discount_amount / base * 100 };
+    },
     getBestVisualCampaignForItem: async () => null,
 },
         '../utils/fileStorage': {
@@ -187,4 +214,75 @@ test('a numbered page cannot report a false terminal page after eligibility chan
     await loadController(false, false).getStoreProducts({query:{paginate:'1', catalogPage:'2'}}, res);
     assert.equal(res.statusCode,503);
     assert.equal(res.body.success,false);
+});
+
+
+test('variant API advertises final COD price and deterministic campaign, not disabled providers', async () => {
+    const res = response();
+    await loadController(false, true, { cash: '900.00', campaigns: [
+        { id: 10, amount: 100 }, { id: 2, amount: 100 }
+    ] }).getStoreProductVariants({ params: { id: '9' } }, res);
+    assert.equal(res.statusCode, 200);
+    const row = res.body.data[0];
+    assert.equal(row.original_price, 900);
+    assert.equal(row.selling_price, 800);
+    assert.equal(row.discount_amount, 100);
+    assert.equal(row.discount_campaign.id, 2);
+    assert.deepEqual(row.payment_prices, { cash: 800 });
+});
+
+test('variant API falls back to exact selling price only when COD price is absent', async () => {
+    const res = response();
+    await loadController().getStoreProductVariants({ params: { id: '9' } }, res);
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body.data[0].payment_prices, { cash: 1000 });
+    assert.equal(res.body.data[0].selling_price, 1000);
+});
+
+test('variant API omits invalid offers while retaining eligible sibling variants', async () => {
+    const res = response();
+    await loadController(true, true, { byVariant: { 15: '0.00', 16: '950.00' } })
+        .getStoreProductVariants({ params: { id: '9' } }, res);
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body.data.map(row => [row.id, row.selling_price]), [[16, 950]]);
+});
+
+test('variant API fails closed for missing or invalid prices and full discounts', async () => {
+    for (const pricing of [{ cash: '0.00' }, { cash: '-1.00' }, { cash: '1.001' },
+        { missingSelling: true, cash: 900 }, { campaigns: [{ id: 1, amount: 1000 }] }]) {
+        const res = response();
+        await loadController(false, true, pricing).getStoreProductVariants({ params: { id: '9' } }, res);
+        assert.equal(res.statusCode, 404, JSON.stringify(res.body));
+        assert.equal(res.body.data, undefined);
+    }
+});
+
+test('variant API returns server failure for unexpected price query errors', async () => {
+    const res = response();
+    await loadController(false, true, { queryError: true }).getStoreProductVariants({ params: { id: '9' } }, res);
+    assert.equal(res.statusCode, 500);
+    assert.equal(res.body.data, undefined);
+});
+
+
+test('bulk listing chooses the lowest valid discounted COD offer, not an invalid cheaper SKU', async () => {
+    const res = response();
+    await loadController(true, true, { byVariant: { 15: '0.00', 16: '950.00' },
+        campaigns: [{ id: 10, amount: 50 }, { id: 2, amount: 50 }] }).getStoreProducts({ query: {} }, res);
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    assert.equal(res.body.data[0].price, 900);
+    assert.equal(res.body.data[0].original_price, 950);
+    assert.equal(res.body.data[0].discount_campaign.id, 2);
+});
+
+test('bulk listing excludes all invalid offers and rejects unexpected query failures', async () => {
+    for (const pricing of [{ cash: '0.00' }, { missingSelling: true }, { campaigns: [{ id: 1, amount: 1000 }] }]) {
+        const res = response();
+        await loadController(false, true, pricing).getStoreProducts({ query: {} }, res);
+        assert.equal(res.statusCode, 200);
+        assert.deepEqual(res.body.data, []);
+    }
+    const res = response();
+    await loadController(false, true, { queryError: true }).getStoreProducts({ query: {} }, res);
+    assert.equal(res.statusCode, 500);
 });

@@ -924,6 +924,7 @@ async function placeOrder(confirmedStockKey = '') {
     if (isGuest.value) {
       // Guest checkout
       const payload = {
+        quotation_fingerprint: quote.value.quotation_fingerprint,
         recipient_name: guestDetails.recipient_name.trim(),
         customer_email: guestDetails.customer_email.trim(),
         phone: guestDetails.phone.trim(),
@@ -969,6 +970,7 @@ billing_address: billingSameAsShipping.value
     } else {
       // Registered checkout. Keep the existing request unchanged.
 const payload = {
+        quotation_fingerprint: quote.value.quotation_fingerprint,
   address_id: Number(selectedAddressId.value),
   payment_method: paymentMethod.value.value,
   billing_same_as_shipping: billingSameAsShipping.value,
@@ -1088,6 +1090,11 @@ const payload = {
   } catch (err) {
     const responseData = err.response?.data
 
+    if (responseData?.code === 'QUOTE_RECONFIRMATION_REQUIRED') {
+      await refreshQuote()
+      error.value = 'Your quotation has changed or expired. Review the amounts and select Place order to confirm.'
+      return
+    }
     if (
       responseData?.code === 'STOCK_CONFIRMATION_REQUIRED' &&
       responseData.stock_confirmation &&

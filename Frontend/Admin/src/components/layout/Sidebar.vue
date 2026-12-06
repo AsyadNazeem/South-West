@@ -103,6 +103,7 @@ const menuDefinitions = [
     label: 'Marketing',
     icon: Megaphone,
     children: [
+      { label: 'Merchant Center', to: '/admin/marketing/merchant-center', permissions: ['products.view'] },
       { label: 'Promotions', to: '/admin/marketing/promotions', permissions: ['promotions.view'] },
       { label: 'Campaign Frames', to: '/admin/marketing/campaign-frames', permissions: ['discount_campaigns.view']},
       { label: 'Discount Campaigns', to: '/admin/marketing/discount-campaigns', permissions: ['discount_campaigns.view']},

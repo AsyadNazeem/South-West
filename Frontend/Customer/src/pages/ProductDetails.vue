@@ -1,5 +1,6 @@
 <script setup>
-import { isPaymentMethodEnabled } from '../config/paymentAvailability.js'
+import { codOffer } from '../utils/codOffer.js'
+import { addGuestCartItem } from '../utils/guestCartSession.js'
 
 import { buildVariantChoices, choiceColors, chooseOption, isColorKey, normalizeAttributes, variantColors } from '@/utils/variantSelection.js'
 import { resolveVariantSelection, isActiveVariant } from '@/utils/variantUrl.js'
@@ -646,40 +647,9 @@ const displayedSku = computed(() =>
 // Payment method prices
 // --------------------------------------------------
 
-const paymentPrices = computed(() => {
-  const data =
-    (selectedVariant.value
-      ? selectedVariant.value.payment_prices || selectedVariant.value.paymentPrices
-      : product.value?.payment_prices) || {}
-
-  const getPrice = (...keys) => {
-    for (const key of keys) {
-      const value = data[key]
-
-      if (value !== null && value !== undefined && value !== '') {
-        const parsed = Number(value)
-        if (Number.isFinite(parsed) && parsed > 0) return parsed
-      }
-    }
-
-    return null
-  }
-
-  const cash = getPrice('cash', 'cash_price', 'cashPrice')
-  const card = getPrice('card', 'card_price', 'cardPrice')
-  const koko = getPrice('koko', 'koko_price', 'kokoPrice')
-  const mintpay = getPrice('mintpay', 'mintpay_price', 'mintPayPrice')
-
-  return [
-    { id: 'cash', label: 'CASH PRICE', price: cash, type: 'cash' },
-    { id: 'card', label: 'CARD PAYMENTS', price: card, type: 'card' },
-    { id: 'koko', label: 'KOKO', price: koko, type: 'koko' },
-    { id: 'mintpay', label: 'MINTPAY', price: mintpay, type: 'mintpay' }
-  ].filter(option =>
-    isPaymentMethodEnabled(option.id) &&
-    option.price !== null
-  )
-})
+const selectedOffer = computed(() => invalidVariantRequest.value ? null : codOffer(selectedVariant.value))
+const paymentPrices = computed(() => selectedOffer.value
+  ? [{id:'cash',label:'CASH PRICE',price:selectedOffer.value.price,type:'cash'}] : [])
 
 // --------------------------------------------------
 // Price and stock
@@ -701,33 +671,8 @@ function numberFrom(object, keys, fallback = 0) {
   return fallback
 }
 
-const price = computed(() => {
-  const variant = selectedVariant.value
-
-  if (variant) {
-    return numberFrom(
-      variant,
-      ['selling_price', 'price', 'unit_price', 'sale_price'],
-      0
-    )
-  }
-
-  return numberFrom(
-    product.value,
-    ['price', 'selling_price'],
-    0
-  )
-})
-
-const comparePrice = computed(() => {
-  const source = selectedVariant.value || product.value
-
-  return numberFrom(
-    source,
-    ['compare_at_price', 'original_price', 'mrp'],
-    0
-  )
-})
+const price = computed(() => selectedOffer.value?.price ?? null)
+const comparePrice = computed(() => selectedOffer.value?.original ?? null)
 
 const discount = computed(() =>
   comparePrice.value > price.value && price.value > 0
@@ -1149,7 +1094,7 @@ setStructuredData(
   ])
 )
 
-trackProductView(product.value, price.value)
+if (selectedOffer.value) trackProductView(product.value, price.value, selectedVariant.value)
 
 reviews.value = []
 averageReviewRating.value = null
@@ -1238,7 +1183,7 @@ async function addToCart() {
     return
   }
 
-  if (selectedVariant.value && !(price.value > 0)) {
+  if (!(price.value > 0)) {
     cartError.value = 'This variant does not have a valid price yet.'
     return
   }
@@ -1270,30 +1215,10 @@ async function addToCart() {
     if (customerToken) {
       await api.post('/customer-cart/items', payload)
     } else {
-      let guestToken = sessionStorage.getItem('guestCheckoutToken')
-
-      const headers = guestToken
-        ? { 'x-guest-checkout-token': guestToken }
-        : {}
-
-      if (guestToken) {
-        await api.post('/guest-checkout/session/items', payload, {
-          headers
-        })
-      } else {
-        const response = await api.post('/guest-checkout/session', payload)
-
-        guestToken = response?.data?.token
-
-        if (!/^[a-f0-9]{64}$/i.test(guestToken || '')) {
-          throw new Error('Unable to start your guest cart. Please try again.')
-        }
-
-        sessionStorage.setItem('guestCheckoutToken', guestToken)
-      }
+      await addGuestCartItem(api, payload, sessionStorage)
     }
 
-    trackAddToCart(product.value, quantity.value, price.value)
+    trackAddToCart(product.value, quantity.value, price.value, selectedVariant.value)
 
     const variantDescription = selectedVariant.value
       ? ` (${selectedVariant.value.variant_name || displayedSku.value})`
@@ -1693,6 +1618,7 @@ onMounted(loadProduct)
 </p>
 
 <div class="payment-prices">
+    <p v-if="!selectedOffer">Pricing unavailable for this option.</p>
   <div class="payment-grid">
     <div v-if="selectedVariant && price > 0 && !paymentPrices.some(option => option.id === 'cash' && option.price === price)" class="payment-card">
       <span class="payment-label">SELLING PRICE</span>
@@ -1869,7 +1795,7 @@ onMounted(loadProduct)
             <button
               type="button"
               class="buy-button"
-              :disabled="usingStaticProductData || !inStock || buyNowLoading || addingToCart || variantNavigationPending"
+              :disabled="usingStaticProductData || !selectedOffer || !inStock || buyNowLoading || addingToCart || variantNavigationPending"
               @click="buyNow"
             >
               {{ buyNowLoading ? 'Starting checkout…' : 'Buy Now' }}
@@ -1878,7 +1804,7 @@ onMounted(loadProduct)
             <button
               type="button"
               class="cart-button"
-              :disabled="usingStaticProductData || !inStock || addingToCart || buyNowLoading || variantNavigationPending"
+              :disabled="usingStaticProductData || !selectedOffer || !inStock || addingToCart || buyNowLoading || variantNavigationPending"
               @click="addToCart"
             >
               {{ addingToCart ? 'Adding...' : 'Add to Cart' }}

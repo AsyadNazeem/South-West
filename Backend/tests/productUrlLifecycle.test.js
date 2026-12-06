@@ -31,7 +31,7 @@ test('product URL lifecycle on an isolated SQL engine and HTTP server',
     });
     process.env.UPLOAD_ROOT = temp;
     const db = {sequelize, Sequelize};
-    for (const name of ['Item','ItemVariant','ItemImage','ItemPrice']) {
+    for (const name of ['Item','ItemVariant','ItemImage','ItemPrice','ItemPaymentPrice']) {
         db[name] = require('../src/models/'+name)(sequelize, DataTypes);
         await db[name].sync();
     }

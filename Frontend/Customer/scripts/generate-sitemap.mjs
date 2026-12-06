@@ -1,3 +1,4 @@
+import {sourceIdentity} from './seoSource.mjs'
 import {landingPath} from '../src/utils/landingPage.js'
 import {landingMarker, writeLandings, groupLandings} from './landingPages.mjs'
 import { writeShopPages } from './shopPages.mjs'
@@ -710,6 +711,8 @@ try {
 }
 
 if (template) {
+  const pinned=template.match(/<meta name="southwest-seo-source" content="([a-f0-9]{64})"/)
+  if (pinned && pinned[1] !== sourceIdentity()) throw new Error('Active storefront requires a different SEO source revision')
   if (invalidActiveRecords) throw new Error('Cannot generate a complete public listing with invalid product URLs')
   let entities
   if (template.includes(landingMarker)) {

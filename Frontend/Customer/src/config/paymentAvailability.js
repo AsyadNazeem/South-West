@@ -4,7 +4,7 @@
 
 export const PAYMENT_AVAILABILITY = Object.freeze({
   cash: true,
-  card: true,
+  card: false,
   koko: false,
   mintpay: false
 })

@@ -19,8 +19,9 @@ const {
     getEligibleBrandIds,
 } = require('../utils/storeProductListingQuery');
 const { getAllProductsWithValidImages, getProductsWithValidImages } = require('../utils/productStockHistory');
-const { getEligibleCustomerVariantIds, hasCustomerVisibleProduct } = require('../utils/customerProductEligibility');
+const { hasCustomerVisibleProduct } = require('../utils/customerProductEligibility');
 const { isPaymentMethodEnabled } = require('../config/paymentAvailability');
+const { createCustomerPricingService, resolveCatalogOffers } = require('../services/customerPricingService');
 const {
     Item,
     ItemVariant,
@@ -83,6 +84,7 @@ async function getStoreProducts(req, res, { topRatedMode = false, landing = null
 
         let pagination = null;
         let topRatedSummaries = new Map();
+        let selectedPrices = new Map();
         let selectedIds = Array.isArray(req._storeProductIds)
             ? req._storeProductIds.map(String)
             : null;
@@ -200,6 +202,7 @@ async function getStoreProducts(req, res, { topRatedMode = false, landing = null
                 : pageRows;
 
             selectedIds = currentPage.map(row => String(row.id));
+            selectedPrices = new Map(currentPage.filter(row => row.catalog_price != null).map(row => [String(row.id), Number(row.catalog_price)]));
             if (topRatedMode) {
                 topRatedSummaries = new Map(currentPage.map(row => [String(row.id), {
                     rating: Number(row.rating),
@@ -244,6 +247,7 @@ async function getStoreProducts(req, res, { topRatedMode = false, landing = null
             },
             attributes: [
                 'id',
+                'is_active',
                 'public_id',
 'slug',
                 'item_code',
@@ -362,7 +366,7 @@ async function getStoreProducts(req, res, { topRatedMode = false, landing = null
                 item_id: { [Op.in]: ids },
                 is_active: true,
             },
-            attributes: ['id', 'item_id'],
+            attributes: ['id', 'item_id', 'is_active'],
             order: [['id', 'ASC']],
         });
 
@@ -379,73 +383,19 @@ async function getStoreProducts(req, res, { topRatedMode = false, landing = null
             variantsByItem.get(key).push(variant);
         }
 
-        const priceWhere = {
-            item_id: { [Op.in]: ids },
-            price_type: 'selling',
-            currency: 'LKR',
-            is_active: true,
-            [Op.and]: [
-                {
-                    [Op.or]: [
-                        { effective_from: null },
-                        { effective_from: { [Op.lte]: now } },
-                    ],
-                },
-                {
-                    [Op.or]: [
-                        { effective_to: null },
-                        { effective_to: { [Op.gte]: now } },
-                    ],
-                },
-            ],
-        };
-
-        const priceConditions = variantIds.length
-            ? [
-                { variant_id: { [Op.in]: variantIds } },
-                {
-                    variant_id: null,
-                    item_id: { [Op.in]: ids },
-                },
-            ]
-            : [{ variant_id: null }];
-
-        const pricesPromise = ItemPrice.findAll({
-            where: {
-                ...priceWhere,
-                [Op.or]: priceConditions,
-            },
-            attributes: [
-                'id',
-                'item_id',
-                'variant_id',
-                'price',
-                'currency',
-                'effective_from',
-                'effective_to',
-            ],
-            order: [
-                ['effective_from', 'DESC'],
-                ['id', 'DESC'],
-            ],
-        });
+        const offersPromise = resolveCatalogOffers({ ItemPrice, ItemPaymentPrice, Op,
+            getActiveCampaigns, campaignTargetsItem, calculateDiscount, methodEnabled: isPaymentMethodEnabled },
+            { items, variants, now, campaigns });
 
         const stockWhere = {
             item_id: { [Op.in]: ids },
             is_active: true,
         };
 
-        const stockConditions = variantIds.length
-            ? [
-                { variant_id: { [Op.in]: variantIds } },
-                { variant_id: null },
-            ]
-            : [{ variant_id: null }];
-
         const stocksPromise = InventoryStock.findAll({
             where: {
                 ...stockWhere,
-                [Op.or]: stockConditions,
+                variant_id: { [Op.in]: variantIds },
             },
             attributes: [
                 'item_id',
@@ -479,35 +429,13 @@ async function getStoreProducts(req, res, { topRatedMode = false, landing = null
 
         // All three queries use the already-loaded item/variant ids and are
         // independent, so run them together instead of serializing DB latency.
-        const [prices, stocks, reviews] = await Promise.all([
-            pricesPromise,
+        const [offers, stocks, reviews] = await Promise.all([
+            offersPromise,
             stocksPromise,
             reviewsPromise,
         ]);
 
-        const eligibleVariantIds = await getEligibleCustomerVariantIds(variantIds, now);
-
-        const priceByVariant = new Map();
-        const priceByItem = new Map();
-
-        for (const price of prices) {
-            if (price.variant_id !== null) {
-                const key = String(price.variant_id);
-
-                if (!priceByVariant.has(key)) {
-                    priceByVariant.set(key, price);
-                }
-            } else {
-                const key = String(price.item_id);
-
-                if (!priceByItem.has(key)) {
-                    priceByItem.set(key, price);
-                }
-            }
-        }
-
         const stockByVariant = new Map();
-        const stockByItem = new Map();
 
         for (const stock of stocks) {
             const available = Math.max(
@@ -516,18 +444,9 @@ async function getStoreProducts(req, res, { topRatedMode = false, landing = null
                 (Number(stock.quantity_reserved) || 0)
             );
 
-            if (stock.variant_id !== null) {
+            if (stock.variant_id != null) {
                 const key = String(stock.variant_id);
-                stockByVariant.set(
-                    key,
-                    (stockByVariant.get(key) || 0) + available
-                );
-            } else {
-                const key = String(stock.item_id);
-                stockByItem.set(
-                    key,
-                    (stockByItem.get(key) || 0) + available
-                );
+                stockByVariant.set(key, (stockByVariant.get(key) || 0) + available);
             }
         }
 
@@ -537,42 +456,10 @@ async function getStoreProducts(req, res, { topRatedMode = false, landing = null
             const itemKey = String(item.id);
             const itemVariants = variantsByItem.get(itemKey) || [];
 
-            if (itemVariants.length) {
-                const pricedVariants = itemVariants
-                    .map(variant => ({
-                        variant,
-                        price: priceByVariant.get(String(variant.id)),
-                    }))
-                    .filter(entry => entry.price && Number(entry.price.price) > 0 && eligibleVariantIds.has(String(entry.variant.id)));
-
-                const lowest = pricedVariants.reduce(
-                    (best, entry) =>
-                        !best ||
-                        Number(entry.price.price) < Number(best.price.price)
-                            ? entry
-                            : best,
-                    null
-                );
-
-                const availableQuantity = itemVariants.reduce(
-                    (total, variant) =>
-                        total +
-                        (eligibleVariantIds.has(String(variant.id)) ? (stockByVariant.get(String(variant.id)) || 0) : 0),
-                    0
-                );
-
-                listingByItem.set(itemKey, {
-                    currentPrice: lowest?.price || null,
-                    availableQuantity,
-                });
-            } else {
-                // Legacy products without active variants may use parent-level
-                // pricing and stock. Never combine these with variant records.
-                listingByItem.set(itemKey, {
-                    currentPrice: priceByItem.get(itemKey) || null,
-                    availableQuantity: stockByItem.get(itemKey) || 0,
-                });
-            }
+            const valid = itemVariants.map(variant => offers.get(String(variant.id))).filter(Boolean);
+            const lowest = valid.reduce((best, offer) => !best || offer.final_price < best.final_price ? offer : best, null);
+            const availableQuantity = valid.reduce((sum, offer) => sum + (stockByVariant.get(String(offer.variant_id)) || 0), 0);
+            listingByItem.set(itemKey, { currentPrice: lowest, availableQuantity });
         }
 
         // Only approved reviews contribute to customer ratings.
@@ -601,35 +488,8 @@ const currentPrice = listing?.currentPrice || null;
 const availableQuantity = listing?.availableQuantity || 0;
 const rating = ratingByItem.get(key);
 
-                const originalPrice = currentPrice
-    ? Number(currentPrice.price)
-    : null;
-
-let campaignDiscount = null;
-
-if (originalPrice !== null) {
-    for (const campaign of campaigns) {
-        if (!campaignTargetsItem(campaign, product)) {
-            continue;
-        }
-
-        const pricing = calculateDiscount(campaign, originalPrice);
-
-        if (
-            pricing.discount_amount > 0 &&
-            (
-                !campaignDiscount ||
-                pricing.discount_amount > campaignDiscount.discount_amount
-            )
-        ) {
-            campaignDiscount = {
-                campaign_id: campaign.id,
-                campaign_name: campaign.campaign_name,
-                ...pricing
-            };
-        }
-    }
-}
+                const originalPrice = currentPrice?.original_price ?? null;
+                const campaignDiscount = currentPrice?.campaign || null;
 
                 const selectedVisual = getBestVisualCampaignForItem(
                     product,
@@ -699,9 +559,7 @@ return {
                     shipping_weight_unit: product.shipping_weight_unit,
                     is_new: isNewLabelActive(product),
                     new_label_expires_at_ms: Number(product.new_label_expires_at_ms) || null,
-            price: campaignDiscount
-    ? campaignDiscount.discounted_price
-    : originalPrice,
+            price: currentPrice?.final_price ?? null,
 
 original_price: originalPrice,
 
@@ -737,6 +595,9 @@ available_quantity: availableQuantity,
             // Never advertise products without a valid selling price.
             .filter(product => Number(product.price) > 0 && product.images.length > 0);
 
+        if (paginationEnabled && selectedPrices.size && (data.length !== selectedIds.length || data.some(row => selectedPrices.get(String(row.id)) !== row.price))) {
+            return res.status(503).json({success:false, message:"The catalog changed. Please retry."});
+        }
         if (catalogPage !== undefined && data.length !== selectedIds.length) {
             return res.status(503).json({success:false, message:'The catalog changed. Please retry.'});
         }
@@ -956,9 +817,10 @@ async function getRelatedStoreProducts(req, res) {
 
 async function getStoreProductFilters(req, res) {
     try {
+        const now = new Date();
         const [eligibleBrandIds, warranties, itemColors, specificationColors] =
             await Promise.all([
-                getEligibleBrandIds({ sequelize: db.sequelize, imageItemIds: [...await getAllProductsWithValidImages()] }),
+                getEligibleBrandIds({ sequelize: db.sequelize, now, imageItemIds: [...await getAllProductsWithValidImages()], campaigns: await getActiveCampaigns(now) }),
                 Warranty.findAll({
                     where: { is_active: true },
                     attributes: ['id', 'name'],
@@ -1045,7 +907,7 @@ async function getStoreProductVariants(req, res) {
                 id,
                 is_active: true,
             },
-            attributes: ['id', 'item_code', 'category_id', 'brand_id', 'item_type_id'],
+            attributes: ['id', 'item_code', 'category_id', 'brand_id', 'item_type_id', 'is_active'],
         });
 
         if (!item) {
@@ -1082,111 +944,41 @@ async function getStoreProductVariants(req, res) {
             ],
         });
 
-        const eligibleVariantIds = await getEligibleCustomerVariantIds(
-            variants.map(variant => variant.id),
-            new Date()
-        );
-        const visibleVariants = variants.filter(variant => eligibleVariantIds.has(String(variant.id)));
-
         const now = new Date();
+        const visibleVariants = variants;
+
         const campaigns = await getActiveCampaigns(now);
 
-        const data = await Promise.all(
+        const customerPricing = createCustomerPricingService({
+            ItemPrice, ItemPaymentPrice, Op, getActiveCampaigns,
+            campaignTargetsItem, calculateDiscount, methodEnabled: isPaymentMethodEnabled
+        });
+        const data = (await Promise.all(
             visibleVariants.map(async variant => {
-                const paymentPrices = await ItemPaymentPrice.findAll({
-    where: {
-        item_id: item.id,
-        variant_id: variant.id,
-        is_active: true,
-    },
-    attributes: [
-        'payment_method',
-        'price',
-        'currency',
-    ],
-});
-
-const paymentPricesByMethod = {};
-
-for (const paymentPrice of paymentPrices) {
-    paymentPricesByMethod[
-        String(paymentPrice.payment_method).toLowerCase()
-    ] = Number(paymentPrice.price);
-}
-
-// Expose only enabled payment methods to storefront customers.
-// Disabled provider prices remain stored for future reactivation.
-const payment_prices = Object.fromEntries(
-    ['cash', 'card', 'koko', 'mintpay']
-        .filter(method => isPaymentMethodEnabled(method))
-        .map(method => [
-            method,
-            paymentPricesByMethod[method] ?? null
-        ])
-);
-
-                // Current effective LKR selling price for this variant.
-                const currentPrice = await ItemPrice.findOne({
-                    where: {
-                        variant_id: variant.id,
-                        price_type: 'selling',
-                        currency: 'LKR',
-                        is_active: true,
-                        [Op.and]: [
-                            {
-                                [Op.or]: [
-                                    { effective_from: null },
-                                    { effective_from: { [Op.lte]: now } },
-                                ],
-                            },
-                            {
-                                [Op.or]: [
-                                    { effective_to: null },
-                                    { effective_to: { [Op.gte]: now } },
-                                ],
-                            },
-                        ],
-                    },
-                    attributes: ['id', 'price', 'currency'],
-                    order: [
-                        ['effective_from', 'DESC'],
-                        ['id', 'DESC'],
-                    ],
-                });
-
-                const originalPrice = currentPrice
-                    ? Number(currentPrice.price)
-                    : null;
-
-                let campaignDiscount = null;
-
-                if (originalPrice !== null) {
-                    for (const campaign of campaigns) {
-                        if (!campaignTargetsItem(campaign, item)) {
-                            continue;
-                        }
-
-                        const pricing = calculateDiscount(
-                            campaign,
-                            originalPrice
-                        );
-
-                        if (
-                            pricing.discount_amount > 0 &&
-                            (
-                                !campaignDiscount ||
-                                pricing.discount_amount >
-                                    campaignDiscount.discount_amount
-                            )
-                        ) {
-                            campaignDiscount = {
-                                campaign_id: campaign.id,
-                                campaign_name: campaign.campaign_name,
-                                ...pricing,
-                            };
-                        }
+                const options = { item, variant, now, campaigns };
+                const resolveOffer = async paymentMethod => {
+                    try {
+                        return await customerPricing.resolveVariantPrice({ ...options, paymentMethod });
+                    } catch (error) {
+                        // Expected unavailable offers are omitted; database and
+                        // unexpected application failures must not masquerade as stock changes.
+                        if (error.statusCode === 409 && [
+                            'INVALID_VARIANT', 'INVALID_SELLING_PRICE',
+                            'INVALID_PAYMENT_PRICE', 'INVALID_FINAL_PRICE'
+                        ].includes(error.code)) return null;
+                        throw error;
                     }
+                };
+                const cash = await resolveOffer('cash');
+                if (!cash) return null;
+                const payment_prices = { cash: cash.final_price };
+                for (const method of ['card', 'koko', 'mintpay']) {
+                    if (!isPaymentMethodEnabled(method)) continue;
+                    const offer = await resolveOffer(method);
+                    if (offer) payment_prices[method] = offer.final_price;
                 }
+                const originalPrice = cash.original_price;
+                const campaignDiscount = cash.campaign;
 
                 // Only count active stock at active online locations.
                 const stocks = await InventoryStock.findAll({
@@ -1259,9 +1051,7 @@ const payment_prices = Object.fromEntries(
                     is_active: variant.is_active,
 
                     // Prices are calculated on the backend.
-                    selling_price: campaignDiscount
-                        ? campaignDiscount.discounted_price
-                        : originalPrice,
+                    selling_price: cash.final_price,
                     original_price: originalPrice,
                     discount_amount: campaignDiscount
                         ? campaignDiscount.discount_amount
@@ -1275,7 +1065,7 @@ const payment_prices = Object.fromEntries(
                             campaign_name: campaignDiscount.campaign_name,
                         }
                         : null,
-currency: currentPrice?.currency || 'LKR',
+currency: cash.currency,
 payment_prices,
 available_quantity: availableQuantity,
 in_stock: availableQuantity > 0,
@@ -1285,7 +1075,10 @@ colors,
 color: colors[0] || null,
                 };
             })
-        );
+        )).filter(Boolean);
+        if (!data.length) {
+            return res.status(404).json({ success: false, message: 'Product not found' });
+        }
 
         // Only names of ordered, configured Select dimensions are public.
         // Variant values and commercial eligibility still come from the SKUs.

@@ -35,8 +35,8 @@ test('queries only eligible active products with valid selling prices', async ()
     assert.match(captured.sql, /eligible_price\.currency = 'LKR'/);
     assert.match(captured.sql, /eligible_price\.is_active = 1/);
     assert.match(captured.sql, /eligible_price\.price > 0/);
-    assert.match(captured.sql, /eligible_price\.effective_from <= :now/);
-    assert.match(captured.sql, /eligible_price\.effective_to >= :now/);
+    assert.match(captured.sql, /eligible_price\.effective_from <= FROM_UNIXTIME\(:pricingEpoch\)/);
+    assert.match(captured.sql, /eligible_price\.effective_to >= FROM_UNIXTIME\(:pricingEpoch\)/);
     assert.deepEqual(captured.options.replacements.imageItemIds, ['3', '4']);
     assert.equal(captured.options.replacements.limit, 21);
 });
@@ -149,7 +149,7 @@ test('top-rated listing ranks eligible items by approved rating and review count
     assert.match(captured.sql, /INNER JOIN \([\s\S]*AVG\(rating\)[\s\S]*COUNT\(\*\)[\s\S]*FROM product_reviews[\s\S]*WHERE status = 'approved'/);
     assert.match(captured.sql, /approved_review_summary\.rating >= :minRating/);
     assert.match(captured.sql, /ORDER BY approved_review_summary\.rating DESC, approved_review_summary\.review_count DESC, items\.id ASC/);
-    assert.doesNotMatch(captured.sql, /LEFT JOIN/);
+    assert.doesNotMatch(captured.sql, /LEFT JOIN \(\s*SELECT item_id, AVG/);
     assert.equal(captured.options.replacements.minRating, 4);
     assert.equal(captured.options.replacements.limit, 13);
     assert.equal(rows.some(row => row.rating == null), false);
@@ -164,7 +164,7 @@ test('eligible brand ids use the same active-product and current selling-price r
         },
     };
 
-    const ids = await getEligibleBrandIds({ sequelize, now: new Date('2026-11-07T00:00:00Z'), imageItemIds: ['3', '4'] });
+    const ids = await getEligibleBrandIds({ sequelize, now: new Date('2026-11-07T00:00:00Z'), imageItemIds: ['3', '4'], campaigns: [] });
 
     assert.deepEqual(ids, [4, 9]);
     assert.match(captured.sql, /SELECT DISTINCT items\.brand_id/);
@@ -177,9 +177,9 @@ test('eligible brand ids use the same active-product and current selling-price r
     assert.match(captured.sql, /eligible_price\.currency = 'LKR'/);
     assert.match(captured.sql, /eligible_price\.is_active = 1/);
     assert.match(captured.sql, /eligible_price\.price > 0/);
-    assert.match(captured.sql, /eligible_price\.effective_from <= :now/);
-    assert.match(captured.sql, /eligible_price\.effective_to >= :now/);
-    assert.equal(captured.options.replacements.now.toISOString(), '2026-11-07T00:00:00.000Z');
+    assert.match(captured.sql, /eligible_price\.effective_from <= FROM_UNIXTIME\(:pricingEpoch\)/);
+    assert.match(captured.sql, /eligible_price\.effective_to >= FROM_UNIXTIME\(:pricingEpoch\)/);
+    assert.equal(new Date(captured.options.replacements.pricingEpoch * 1000).toISOString(), '2026-11-07T00:00:00.000Z');
 });
 
 test('numbered Shop pages use deterministic ordering and a bound offset', async () => {
@@ -191,4 +191,24 @@ test('numbered Shop pages use deterministic ordering and a bound offset', async 
     assert.match(result.sql,/OFFSET :catalogOffset/);
     assert.equal(result.options.replacements.catalogOffset,40);
     assert.equal(result.options.replacements.limit,21);
+});
+
+
+test('SQL chooses latest selling and cash records before validating price and discounts each eligible SKU', async () => {
+    let captured;
+    await getEligibleProductPage({ sequelize: { async query(sql, options) { captured = { sql, options }; return []; } },
+        seed: SEED, limit: 20, sort: 'price_asc', filters: { minPrice: 50, maxPrice: 1000, inStock: true },
+        campaigns: [{ id: 1, target_type: 'all_products', discount_type: 'percentage', discount_value: 10 }] });
+    const { sql, options } = captured;
+    assert.match(sql, /ORDER BY candidate\.effective_from DESC, candidate\.id DESC LIMIT 1/);
+    assert.doesNotMatch(sql, /candidate\.price > 0/);
+    assert.match(sql, /payment\.payment_method = 'cash'/);
+    assert.match(sql, /ORDER BY payment\.id DESC LIMIT 1/);
+    assert.match(sql, /COALESCE\(cash_price\.price, eligible_price\.price\)/);
+    assert.match(sql, /MIN\(ROUND/);
+    assert.match(sql, /AS catalog_price/);
+    assert.match(sql, /stock\.variant_id = eligible_variant\.id/);
+    assert.equal(options.replacements.campaign_0_value, 10);
+    assert.equal(options.replacements.minPrice, 50);
+    assert.equal(options.replacements.maxPrice, 1000);
 });

@@ -1,4 +1,5 @@
 'use strict';
+process.env.CHECKOUT_QUOTE_SECRET = require('node:crypto').randomBytes(32).toString('hex');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -184,8 +185,12 @@ function createHarness(options = {}) {
         // Payment-method-specific price override.
         // Return null to use the normal selling price.
         ItemPaymentPrice: {
-            async findOne() {
-                return null;
+            async findOne(query) {
+                assert.equal(query.transaction, transaction);
+                assert.deepEqual(query.where, { item_id: 4, variant_id: 9,
+                    payment_method: 'cash', currency: 'LKR', is_active: true });
+                assert.deepEqual(query.order, [['id', 'DESC']]);
+                return options.paymentPrice ?? null;
             }
         },
 
@@ -374,19 +379,18 @@ function createHarness(options = {}) {
             },
 
             '../services/discountCampaignService': {
-                async getActiveCampaigns() {
-                    return [];
+                async getActiveCampaigns(now, tx) {
+                    assert.equal(tx, transaction);
+                    calls.pricingNow = now;
+                    return options.campaigns ?? [];
                 },
 
-                campaignTargetsItem() {
-                    return false;
-                },
+                campaignTargetsItem() { return true; },
 
-                calculateDiscount() {
-                    return {
-                        discountAmount: 0,
-                        discount_amount: 0
-                    };
+                calculateDiscount(campaign, price) {
+                    const amount = Math.min(price, campaign.amount);
+                    return { discount_amount: amount, discounted_price: price - amount,
+                        discount_percentage: Number((amount / price * 100).toFixed(2)) };
                 }
             },
 
@@ -395,7 +399,8 @@ function createHarness(options = {}) {
                     return null;
                 },
 
-                calculatePromotionDiscount() {
+                calculatePromotionDiscount(promotion, items) {
+                    calls.promotionItems = items;
                     return {
                         discountAmount: 0,
                         discount_amount: 0
@@ -449,7 +454,14 @@ function createHarness(options = {}) {
 
     return {
         quote: controller.quote,
-        checkout,
+        checkout: async (request,response) => {
+            if (request.body.quotation_fingerprint === undefined) {
+                const preview=createHarness(options);
+                await preview.quote(request,preview.res);
+                request.body.quotation_fingerprint=preview.res.body?.quote?.quotation_fingerprint;
+            }
+            return checkout(request,response);
+        },
         req,
         res,
         calls,
@@ -479,7 +491,7 @@ test(
 );
 
 test(
-    'checkout falls back to the parent price when no variant price exists',
+    'checkout rejects missing variant price without parent fallback',
     async () => {
         const h = createHarness({
             variantPrice: null,
@@ -488,14 +500,10 @@ test(
 
         await h.checkout(h.req, h.res);
 
-        assert.equal(h.res.statusCode, 201);
-
-        assert.deepEqual(
-            h.calls.priceQueries.map(query => query.variant_id),
-            [9, null]
-        );
-
-        assert.equal(h.calls.orderItems[0].unit_price, 1000);
+        assert.equal(h.res.statusCode, 409);
+        assert.deepEqual(h.calls.priceQueries.map(query => query.variant_id), [9]);
+        assert.equal(h.calls.orderCreated, false);
+        assert.equal(h.transaction.finished, 'rollback');
     }
 );
 
@@ -644,12 +652,12 @@ for (const method of ['online', 'card', 'koko', 'mintpay']) {
             assert.equal(h.calls.orderCreated, false);
 assert.equal(
     h.transaction.finished,
-    method === 'card' ? 'rollback' : undefined
+    undefined
 );
 
             assert.equal(
                 h.calls.transactionsStarted,
-                method === 'card' ? 1 : 0
+                0
             );
         }
     );
@@ -687,4 +695,66 @@ test('registered checkout accepts the confirmation key from its qualifying quote
     await h.checkout(h.req, h.res);
     assert.equal(h.res.statusCode, 201, JSON.stringify(h.res.body));
     assert.equal(h.calls.orderItems[0].unit_price, 60000);
+});
+
+for (const price of ['0.00', '-1.00', '1.001']) {
+    test(`registered quote and order reject invalid explicit COD price ${price}`, async () => {
+        for (const action of ['quote', 'checkout']) {
+            const h = createHarness({ paymentPrice: { id: 92, price } });
+            await h[action](h.req, h.res);
+            assert.equal(h.res.statusCode, 409);
+            assert.equal(h.transaction.finished, 'rollback');
+            assert.equal(h.calls.orderCreated, false);
+        }
+    });
+}
+
+test('registered quote and order agree on COD override and campaign discount', async () => {
+    const opts = { paymentPrice: { id: 92, price: '1100.00' }, campaigns: [
+        { id: 10, amount: 100, allow_promo_code: false },
+        { id: 2, amount: 100, allow_promo_code: true }
+    ] };
+    const q = createHarness(opts);
+    await q.quote(q.req, q.res);
+    assert.equal(q.res.statusCode, 200, JSON.stringify(q.res.body));
+    const quote = q.res.body.quote;
+    assert.equal(quote.items[0].unit_price, 1100);
+    assert.equal(quote.items[0].discount_campaign.id, 2);
+    assert.equal(quote.items[0].line_total, 2000);
+    const h = createHarness(opts);
+    await h.checkout(h.req, h.res);
+    assert.equal(h.res.statusCode, 201, JSON.stringify(h.res.body));
+    assert.equal(h.calls.orderItems[0].unit_price, 1100);
+    assert.equal(h.calls.orderItems[0].line_total, 2000);
+    assert.equal(h.calls.orderValues.total_amount, quote.total_amount);
+});
+
+test('registered quote rejects missing exact selling price even with COD price', async () => {
+    const h = createHarness({ variantPrice: null, paymentPrice: { id: 92, price: '1100.00' } });
+    await h.quote(h.req, h.res);
+    assert.equal(h.res.statusCode, 409);
+    assert.deepEqual(h.calls.priceQueries.map(q => q.variant_id), [9]);
+    assert.equal(h.transaction.finished, 'rollback');
+});
+
+test('registered order rejects a campaign that reduces the unit price to zero', async () => {
+    const h = createHarness({ campaigns: [{ id: 1, amount: 1200 }] });
+    await h.checkout(h.req, h.res);
+    assert.equal(h.res.statusCode, 409);
+    assert.equal(h.calls.orderCreated, false);
+    assert.equal(h.transaction.finished, 'rollback');
+});
+
+test('a changed registered quote or missing signature rolls back before an order or stock mutation',async()=>{
+    const initial=createHarness({variantPrice:{id:91,price:1200}});
+    await initial.quote(initial.req,initial.res);
+    for(const token of [null,initial.res.body.quote.quotation_fingerprint]) {
+        const changed=createHarness({variantPrice:{id:91,price:1210}});
+        changed.req.body.quotation_fingerprint=token;
+        await changed.checkout(changed.req,changed.res);
+        assert.equal(changed.res.statusCode,409);
+        assert.equal(changed.res.body.code,'QUOTE_RECONFIRMATION_REQUIRED');
+        assert.equal(changed.calls.orderCreated,false);
+        assert.equal(changed.transaction.finished,'rollback');
+    }
 });

@@ -204,14 +204,16 @@ export function analyticsItem(product, quantity = 1) {
   }
 }
 
-export function trackProductView(product, priceOverride) {
+export function trackProductView(product, priceOverride, variant) {
   const item = analyticsItem(product)
+  if (variant?.variant_sku) item.item_variant = String(variant.variant_sku)
   if (Number.isFinite(Number(priceOverride)) && Number(priceOverride) > 0) item.price = Number(priceOverride)
   trackEvent('view_item', { currency: 'LKR', value: item.price, items: [item] })
 }
 
-export function trackAddToCart(product, quantity = 1, priceOverride) {
+export function trackAddToCart(product, quantity = 1, priceOverride, variant) {
   const item = analyticsItem(product, quantity)
+  if (variant?.variant_sku) item.item_variant = String(variant.variant_sku)
   if (Number.isFinite(Number(priceOverride)) && Number(priceOverride) > 0) item.price = Number(priceOverride)
   trackEvent('add_to_cart', { currency: 'LKR', value: item.price * item.quantity, items: [item] })
 }

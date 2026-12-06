@@ -29,7 +29,7 @@ test('real landing endpoints apply storefront eligibility, ordered boundaries, h
     });
     const q = db.sequelize.getQueryInterface();
     for (const name of ['Item','Brand','Category','Warranty','ItemImage','ItemSpecificationValue','ItemSpecification',
-        'ItemVariant','ItemPrice','InventoryStock','InventoryLocation','ProductReview','DiscountCampaign',
+        'ItemVariant','ItemPrice','ItemPaymentPrice','InventoryStock','InventoryLocation','ProductReview','DiscountCampaign',
         'DiscountCampaignItem','DiscountCampaignCategory','DiscountCampaignBrand','CampaignFrame','ItemColor','ItemVariantColor']) {
         const m = db[name];
         const attrs = Object.fromEntries(Object.entries(m.rawAttributes).filter(([,v])=>v.type.key !== 'VIRTUAL').map(([key,v])=>{

@@ -10,60 +10,14 @@ function addListCondition(column, values, replacements, key) {
     return `AND ${column} IN (:${key})`;
 }
 
-const ELIGIBLE_VARIANT_CONDITION = `
-    EXISTS (
-        SELECT 1
-        FROM item_variants AS eligible_variant
-        INNER JOIN item_prices AS eligible_price
-          ON eligible_price.variant_id = eligible_variant.id
-         AND eligible_price.item_id = items.id
-         AND eligible_price.price_type = 'selling'
-         AND eligible_price.currency = 'LKR'
-         AND eligible_price.is_active = 1
-         AND eligible_price.price > 0
-         AND (eligible_price.effective_from IS NULL OR eligible_price.effective_from <= :now)
-         AND (eligible_price.effective_to IS NULL OR eligible_price.effective_to >= :now)
-        WHERE eligible_variant.item_id = items.id
-          AND eligible_variant.is_active = 1
-    )
-`;
-
 function imageIdsCondition(imageItemIds) {
     if (!Array.isArray(imageItemIds)) return '';
     if (!imageItemIds.length) return 'AND 1 = 0';
     return 'AND items.id IN (:imageItemIds)';
 }
 
-function buildListingExpressions(campaigns, replacements) {
-    const latestVariantPrice = `
-        SELECT MIN(selected_prices.price)
-        FROM item_variants AS priced_variants
-        INNER JOIN item_prices AS selected_prices
-            ON selected_prices.id = (
-                SELECT candidate.id
-                FROM item_prices AS candidate
-                WHERE candidate.item_id = items.id
-                  AND candidate.variant_id = priced_variants.id
-                  AND candidate.price_type = 'selling'
-                  AND candidate.currency = 'LKR'
-                  AND candidate.is_active = 1
-                  AND (candidate.effective_from IS NULL
-                       OR candidate.effective_from <= :now)
-                  AND (candidate.effective_to IS NULL
-                       OR candidate.effective_to >= :now)
-                  AND candidate.price > 0
-                ORDER BY candidate.effective_from DESC, candidate.id DESC
-                LIMIT 1
-            )
-        WHERE priced_variants.item_id = items.id
-          AND priced_variants.is_active = 1
-          AND selected_prices.price > 0
-    `;
-
-    const basePrice = `
-        (${latestVariantPrice})
-    `;
-
+function buildListingExpressions(campaigns, replacements, variantRestriction = '') {
+    const base = 'COALESCE(cash_price.price, eligible_price.price)';
     const campaignDiscounts = [];
 
     (campaigns || []).forEach((campaign, index) => {
@@ -93,31 +47,44 @@ function buildListingExpressions(campaigns, replacements) {
         }
 
         const value = Number(campaign.discount_value);
-        if (!Number.isFinite(value) || value <= 0) return;
-
+        if (!Number.isFinite(value) || value <= 0 ||
+            !['percentage', 'fixed_amount'].includes(campaign.discount_type) ||
+            (campaign.discount_type === 'percentage' && value > 100)) {
+            throw new Error('Invalid campaign discount');
+        }
         replacements[`${key}_value`] = value;
-
         const amount = campaign.discount_type === 'percentage'
-            ? `(${basePrice} * :${key}_value / 100)`
-            : `:${key}_value`;
-
-        campaignDiscounts.push(`
-            CASE WHEN ${targetCondition}
-                THEN ROUND(LEAST((${basePrice}), ${amount}), 2)
-                ELSE 0
-            END
-        `);
+            ? `(${base} * :${key}_value / 100)` : `:${key}_value`;
+        campaignDiscounts.push(`CASE WHEN ${targetCondition} THEN ROUND(LEAST(${base}, ${amount}), 2) ELSE 0 END`);
     });
-
-    const bestDiscount = campaignDiscounts.length
-        ? `GREATEST(${campaignDiscounts.join(', ')})`
-        : '0';
-
-    const discountedPrice = `
-        ROUND(GREATEST(0, (${basePrice}) - (${bestDiscount})), 2)
-    `;
-
-    return { basePrice, bestDiscount, discountedPrice };
+    const discount = campaignDiscounts.length ? `GREATEST(0, ${campaignDiscounts.join(', ')})` : '0';
+    const final = `ROUND(${base} - (${discount}), 2)`;
+    const from = `FROM item_variants AS eligible_variant
+        INNER JOIN item_prices AS eligible_price ON eligible_price.id = (
+            SELECT candidate.id FROM item_prices candidate
+            WHERE candidate.item_id = eligible_variant.item_id AND candidate.variant_id = eligible_variant.id
+              AND candidate.price_type = 'selling' AND candidate.currency = 'LKR' AND candidate.is_active = 1
+              AND (candidate.effective_from IS NULL OR candidate.effective_from <= FROM_UNIXTIME(:pricingEpoch))
+              AND (candidate.effective_to IS NULL OR candidate.effective_to >= FROM_UNIXTIME(:pricingEpoch))
+            ORDER BY candidate.effective_from DESC, candidate.id DESC LIMIT 1
+        )
+        LEFT JOIN item_payment_prices cash_price ON cash_price.id = (
+            SELECT payment.id FROM item_payment_prices payment
+            WHERE payment.item_id = eligible_variant.item_id AND payment.variant_id = eligible_variant.id
+              AND payment.payment_method = 'cash' AND payment.currency = 'LKR' AND payment.is_active = 1
+            ORDER BY payment.id DESC LIMIT 1
+        )
+        WHERE eligible_variant.item_id = items.id AND eligible_variant.is_active = 1
+          AND eligible_price.price_type = 'selling' AND eligible_price.currency = 'LKR' AND eligible_price.is_active = 1
+          AND (eligible_price.effective_from IS NULL OR eligible_price.effective_from <= FROM_UNIXTIME(:pricingEpoch))
+          AND (eligible_price.effective_to IS NULL OR eligible_price.effective_to >= FROM_UNIXTIME(:pricingEpoch))
+          AND eligible_price.price > 0 AND eligible_price.price < 10000000000000
+          AND (cash_price.id IS NULL OR (cash_price.price > 0 AND cash_price.price < 10000000000000))
+          AND ${base} > 0 AND ${base} < 10000000000000
+          AND (${final}) > 0 ${variantRestriction}`;
+    const discountedPrice = `(SELECT MIN(${final}) ${from})`;
+    const bestDiscount = `(SELECT ${discount} ${from} ORDER BY ${final} ASC, eligible_variant.id ASC LIMIT 1)`;
+    return { basePrice: discountedPrice, bestDiscount, discountedPrice };
 }
 
 async function getEligibleProductPage({
@@ -136,7 +103,7 @@ async function getEligibleProductPage({
     let scoreExpression = getShuffleScoreExpression(seed).val;
 
     const replacements = {
-        now,
+        pricingEpoch: Math.floor(now.getTime()/1000),
         limit: limit + 1,
     };
     if (Array.isArray(imageItemIds) && imageItemIds.length) {
@@ -258,44 +225,13 @@ async function getEligibleProductPage({
     }
 
     if (filters.inStock) {
-        conditions.push(`
-            AND (
-                CASE
-                    WHEN EXISTS (
-                        SELECT 1 FROM item_variants AS stock_variants
-                        WHERE stock_variants.item_id = items.id
-                          AND stock_variants.is_active = 1
-                    )
-                    THEN EXISTS (
-                        SELECT 1
-                        FROM inventory_stock AS stock
-                        INNER JOIN inventory_locations AS locations
-                            ON locations.id = stock.location_id
-                            AND locations.location_type = 'online'
-                            AND locations.is_active = 1
-                        INNER JOIN item_variants AS stock_variants
-                            ON stock_variants.id = stock.variant_id
-                            AND stock_variants.item_id = items.id
-                            AND stock_variants.is_active = 1
-                        WHERE stock.item_id = items.id
-                          AND stock.is_active = 1
-                          AND stock.quantity_on_hand > stock.quantity_reserved
-                    )
-                    ELSE EXISTS (
-                        SELECT 1
-                        FROM inventory_stock AS stock
-                        INNER JOIN inventory_locations AS locations
-                            ON locations.id = stock.location_id
-                            AND locations.location_type = 'online'
-                            AND locations.is_active = 1
-                        WHERE stock.item_id = items.id
-                          AND stock.variant_id IS NULL
-                          AND stock.is_active = 1
-                          AND stock.quantity_on_hand > stock.quantity_reserved
-                    )
-                END
-            ) = 1
-        `);
+        const stockRestriction = `AND EXISTS (SELECT 1 FROM inventory_stock stock
+            INNER JOIN inventory_locations locations ON locations.id = stock.location_id
+                AND locations.location_type = 'online' AND locations.is_active = 1
+            WHERE stock.item_id = items.id AND stock.variant_id = eligible_variant.id
+              AND stock.is_active = 1 AND stock.quantity_on_hand > stock.quantity_reserved)`;
+        const stocked = buildListingExpressions(campaigns, replacements, stockRestriction);
+        conditions.push(`AND (${stocked.discountedPrice}) IS NOT NULL`);
     }
 
     if (filters.offers) {
@@ -420,14 +356,14 @@ async function getEligibleProductPage({
             items.id,
             ${catalogOffset !== null ? 'COUNT(*) OVER () AS catalog_total,' : ''}
             ${topRated || catalogOffset !== null ? 'NULL' : scoreExpression} AS shuffle_score,
-            ${usesSortValue ? discountedPrice : usesNameValue ? 'items.item_name' : 'NULL'} AS sort_value
+            ${usesSortValue ? discountedPrice : usesNameValue ? 'items.item_name' : 'NULL'} AS sort_value,
+            ${discountedPrice} AS catalog_price
             ${topRated ? ', approved_review_summary.rating AS rating, approved_review_summary.review_count AS review_count' : ''}
         FROM items
         ${approvedReviewJoin}
         WHERE
             items.is_active = 1
             ${imageIdsCondition(imageItemIds)}
-            AND (${ELIGIBLE_VARIANT_CONDITION})
             AND (${basePrice}) IS NOT NULL
             ${topRatedCondition}
             ${conditions.join('\n')}
@@ -443,19 +379,19 @@ async function getEligibleProductPage({
     });
 }
 
-async function getEligibleBrandIds({ sequelize, now = new Date(), imageItemIds }) {
-    const replacements = { now };
+async function getEligibleBrandIds({ sequelize, now = new Date(), imageItemIds, campaigns }) {
+    if (campaigns === undefined) campaigns = await require('../services/discountCampaignService').getActiveCampaigns(now);
+    const replacements = { pricingEpoch: Math.floor(now.getTime()/1000) };
     if (Array.isArray(imageItemIds) && imageItemIds.length) {
         replacements.imageItemIds = imageItemIds;
     }
-    const { basePrice } = buildListingExpressions([], replacements);
+    const { basePrice } = buildListingExpressions(campaigns, replacements);
     const sql = `
         SELECT DISTINCT items.brand_id
         FROM items
         WHERE items.is_active = 1
           ${imageIdsCondition(imageItemIds)}
           AND items.brand_id IS NOT NULL
-          AND (${ELIGIBLE_VARIANT_CONDITION})
           AND (${basePrice}) IS NOT NULL
         ORDER BY items.brand_id ASC
     `;
@@ -466,11 +402,11 @@ async function getEligibleBrandIds({ sequelize, now = new Date(), imageItemIds }
     return rows.map(row => row.brand_id).filter(id => id !== null && id !== undefined);
 }
 
-async function getLandingFacetRows({ sequelize, now, campaigns, imageItemIds, kind, ids }) {
+async function getLandingFacetRows({ sequelize, now = new Date(), campaigns, imageItemIds, kind, ids }) {
     if (!['category', 'brand'].includes(kind) || !Array.isArray(ids) || !ids.length ||
         !Array.isArray(imageItemIds)) throw new Error('Invalid landing facet scope');
     if (!imageItemIds.length) return [];
-    const replacements = { now, imageItemIds, scopeIds: ids };
+    const replacements = { pricingEpoch: Math.floor(now.getTime()/1000), imageItemIds, scopeIds: ids };
     const { basePrice, discountedPrice } = buildListingExpressions(campaigns, replacements);
     const scopeColumn = kind === 'brand' ? 'brand_id' : 'category_id';
     return sequelize.query(`
@@ -480,7 +416,6 @@ async function getLandingFacetRows({ sequelize, now, campaigns, imageItemIds, ki
         WHERE items.is_active = 1
           AND items.${scopeColumn} IN (:scopeIds)
           ${imageIdsCondition(imageItemIds)}
-          AND (${ELIGIBLE_VARIANT_CONDITION})
           AND (${basePrice}) IS NOT NULL
           AND (${discountedPrice}) > 0
         ORDER BY items.id ASC
@@ -491,6 +426,6 @@ module.exports = {
     getLandingFacetRows,
     getEligibleProductPage,
     getEligibleBrandIds,
-    ELIGIBLE_VARIANT_CONDITION,
+    buildListingExpressions,
     imageIdsCondition,
 };

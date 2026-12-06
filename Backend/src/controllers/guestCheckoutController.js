@@ -1,3 +1,5 @@
+const { catalogId } = require('../utils/catalogId');
+const { issueQuotation, requireQuotation, guestLines } = require('../services/checkoutQuotation');
 'use strict';
 
 const {
@@ -9,7 +11,7 @@ const {
 
 const crypto = require('crypto');
 const { isPaymentMethodEnabled } = require('../config/paymentAvailability');
-const { findPaymentPrice } = require('../services/checkoutPaymentPrice');
+const { createCustomerPricingService } = require('../services/customerPricingService');
 const {
     sendOrderConfirmationEmail,
     sendAdminNewOrderEmail
@@ -56,10 +58,13 @@ const {
     campaignTargetsItem,
     calculateDiscount
 } = require('../services/discountCampaignService');
+const customerPricing = createCustomerPricingService({
+    ItemPrice, ItemPaymentPrice, Op, getActiveCampaigns,
+    campaignTargetsItem, calculateDiscount, methodEnabled: isPaymentMethodEnabled
+});
 const { getResponsiveImageMetadata } = require('../utils/fileStorage');
 
 const CURRENCY = 'LKR';
-const PRICE_TYPE = 'selling';
 const SESSION_HOURS = 24;
 const MAX_CART_ITEMS = 100;
 
@@ -72,11 +77,7 @@ function hashToken(token) {
 }
 
 function isValidId(value) {
-    return (
-        (typeof value === 'number' || /^\d+$/.test(String(value))) &&
-        Number.isSafeInteger(Number(value)) &&
-        Number(value) > 0
-    );
+    return catalogId(value) !== null;
 }
 
 function isValidQuantity(value) {
@@ -127,57 +128,6 @@ async function getSession(req, transaction = undefined, lock = false) {
     });
 }
 
-async function getSellingPrice(itemId, variantId, transaction) {
-    const now = new Date();
-
-    const commonWhere = {
-        item_id: itemId,
-        price_type: PRICE_TYPE,
-        currency: CURRENCY,
-        is_active: true,
-        [Op.and]: [
-            {
-                [Op.or]: [
-                    { effective_from: null },
-                    { effective_from: { [Op.lte]: now } }
-                ]
-            },
-            {
-                [Op.or]: [
-                    { effective_to: null },
-                    { effective_to: { [Op.gte]: now } }
-                ]
-            }
-        ]
-    };
-
-    const variantPrice = await ItemPrice.findOne({
-        where: {
-            ...commonWhere,
-            variant_id: variantId
-        },
-        order: [
-            ['effective_from', 'DESC'],
-            ['id', 'DESC']
-        ],
-        transaction
-    });
-
-    if (variantPrice) return variantPrice;
-
-    return ItemPrice.findOne({
-        where: {
-            ...commonWhere,
-            variant_id: null
-        },
-        order: [
-            ['effective_from', 'DESC'],
-            ['id', 'DESC']
-        ],
-        transaction
-    });
-}
-
 async function getOnlineStock(variantId, transaction) {
     const stocks = await InventoryStock.findAll({
         where: {
@@ -212,7 +162,7 @@ async function resolveVariant(itemId, variantId, transaction) {
     if (variantId != null) {
         variant = await ItemVariant.findOne({
             where: {
-                id: Number(variantId),
+                id: catalogId(variantId),
                 item_id: itemId,
                 is_active: true
             },
@@ -258,7 +208,7 @@ async function resolveVariant(itemId, variantId, transaction) {
     return { variant };
 }
 
-async function validateCartItems(items, transaction, paymentMethod = null) {
+async function validateCartItems(items, transaction, paymentMethod = null, displayOnly = false) {
     items = parseStoredCartItems(items);
 
     if (
@@ -286,10 +236,10 @@ async function validateCartItems(items, transaction, paymentMethod = null) {
             );
         }
 
-        const itemId = Number(entry.item_id);
+        const itemId = catalogId(entry.item_id);
         const variantId = entry.variant_id == null
             ? null
-            : Number(entry.variant_id);
+            : catalogId(entry.variant_id);
         const key = `${itemId}:${variantId ?? 'null'}`;
         const existing = normalizedItems.get(key);
         const combinedQuantity = Number(entry.quantity) +
@@ -305,13 +255,15 @@ async function validateCartItems(items, transaction, paymentMethod = null) {
         normalizedItems.set(key, {
             item_id: itemId,
             variant_id: variantId,
+            stored_unit_price: entry.stored_unit_price ?? null,
             quantity: combinedQuantity
         });
     }
 
     items = Array.from(normalizedItems.values());
 
-    const campaigns = await getActiveCampaigns(new Date(), transaction);
+    const pricingNow = new Date();
+    const campaigns = await getActiveCampaigns(pricingNow, transaction);
     const result = [];
 
     for (const entry of items) {
@@ -326,7 +278,7 @@ async function validateCartItems(items, transaction, paymentMethod = null) {
             );
         }
 
-        const item = await Item.findByPk(Number(entry.item_id), {
+        const item = await Item.findByPk(catalogId(entry.item_id), {
             include: [{
                 model: ItemImage,
                 as: 'images',
@@ -370,22 +322,29 @@ async function validateCartItems(items, transaction, paymentMethod = null) {
         }
 
         const variant = resolved.variant;
-        const price = await getSellingPrice(
-            item.id,
-            variant.id,
-            transaction
-        );
-
-        if (!price || Number(price.price) <= 0) {
-            throw Object.assign(
-                new Error(`No valid selling price is available for ${item.item_name}.`),
-                { statusCode: 409 }
-            );
+        const prior = result.find(row=>String(row.variant_id) === String(variant.id));
+        if (prior) {
+            const combined = prior.quantity + Number(entry.quantity);
+            if (!isValidQuantity(combined) || (!displayOnly && combined > prior.available_quantity))
+                throw createCheckoutError('Insufficient stock for the combined quantity.', 409);
+            prior.quantity = combined;
+            if (paymentMethod) prior.line_total = money(prior.discounted_price * combined);
+            continue;
         }
-
+        let pricing;
+        try {
+            pricing = await customerPricing.resolveVariantPrice({item,variant,paymentMethod:paymentMethod ?? 'cash',
+                now:pricingNow,transaction,campaigns});
+        } catch(error) {
+            if (!displayOnly || !['INVALID_SELLING_PRICE','INVALID_PAYMENT_PRICE','INVALID_FINAL_PRICE'].includes(error.code)) throw error;
+            result.push({item_id:item.id,variant_id:variant.id,item_name:item.item_name,variant_name:variant.variant_name,
+                quantity:entry.quantity,images:item.images ?? [],pricing_available:false,pricing_error:error.code,
+                unit_price:null,discounted_price:null,stored_unit_price:entry.stored_unit_price});
+            continue;
+        }
         const available = await getOnlineStock(variant.id, transaction);
 
-        if (Number(entry.quantity) > available) {
+        if (!displayOnly && Number(entry.quantity) > available) {
             throw Object.assign(
                 new Error(
                     `Insufficient online stock for ${item.item_name}. Available: ${available}.`
@@ -394,55 +353,23 @@ async function validateCartItems(items, transaction, paymentMethod = null) {
             );
         }
 
-        let unitPrice = Number(price.price);
-        if (paymentMethod) {
-            const methodPrice = await findPaymentPrice(ItemPaymentPrice, item.id, variant.id, paymentMethod, transaction);
-            // Cash checkout historically accepts the current selling price.
-            // Prepaid methods require an explicitly configured price for this SKU.
-            if (methodPrice || paymentMethod !== 'cash') {
-                unitPrice = Number(methodPrice?.price);
-                if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
-                    throw createCheckoutError(
-                        `No valid ${paymentMethod} price is configured for ${item.item_name} (${variant.variant_name}).`,
-                        409
-                    );
-                }
-            }
-        }
-
-        let bestDiscount = null;
-
-        for (const campaign of campaigns) {
-            if (!campaignTargetsItem(campaign, item)) continue;
-
-            const discount = calculateDiscount(campaign, unitPrice);
-
-            if (
-                discount.discount_amount > 0 &&
-                (!bestDiscount ||
-                    discount.discount_amount > bestDiscount.discount_amount)
-            ) {
-                bestDiscount = {
-                    campaign_id: campaign.id,
-                    campaign_name: campaign.campaign_name,
-                    ...discount
-                };
-            }
-        }
+        const unitPrice = pricing.original_price;
+        const bestDiscount = pricing.campaign;
 
         result.push({
             item_id: item.id,
             variant_id: variant.id,
             quantity: Number(entry.quantity),
-            unit_price: unitPrice,
-            ...(paymentMethod ? { line_total: money((unitPrice - (bestDiscount?.discount_amount || 0)) * entry.quantity) } : {}),
+            unit_price: unitPrice, pricing_available:true,stored_unit_price:entry.stored_unit_price,
+            price_changed:entry.stored_unit_price!=null && Number(entry.stored_unit_price)!==unitPrice,
+            ...(paymentMethod ? { line_total: money(pricing.final_price * entry.quantity) } : {}),
             available_quantity: available,
             item_name: item.item_name,
             images: item.images ?? [],
             variant_name: variant.variant_name,
             original_price: unitPrice,
-            discount_amount: bestDiscount?.discount_amount || 0,
-            discounted_price: bestDiscount?.discounted_price || unitPrice,
+            discount_amount: pricing.discount_amount,
+            discounted_price: pricing.final_price,
             discount_campaign: bestDiscount
                 ? {
                     id: bestDiscount.campaign_id,
@@ -504,8 +431,8 @@ function hashGuestCheckoutRequest(sessionId, details, items) {
     const payload = {
         sessionId: Number(sessionId),
         items: items.map(item => ({
-            item_id: Number(item.item_id),
-            variant_id: Number(item.variant_id),
+            item_id: catalogId(item.item_id),
+            variant_id: catalogId(item.variant_id),
             quantity: Number(item.quantity)
         })),
         customer_email: details.customer_email.trim().toLowerCase(),
@@ -585,7 +512,7 @@ async function createSession(req, res) {
             cart_items: validated.map(entry => ({
                 item_id: entry.item_id,
                 variant_id: entry.variant_id,
-                quantity: entry.quantity
+                quantity: entry.quantity,stored_unit_price:entry.unit_price
             })),
             expires_at: expiresAt
         });
@@ -634,7 +561,7 @@ async function getGuestCart(req, res) {
         } else {
             // Validate normally when the cart contains items.
             items = await sequelize.transaction(async transaction => {
-                return validateCartItems(storedItems, transaction);
+                return validateCartItems(storedItems, transaction, null, true);
             });
         }
 
@@ -643,6 +570,7 @@ async function getGuestCart(req, res) {
         return res.status(200).json({
             message: 'Guest cart retrieved successfully.',
             data: {
+                pricing_available:items.every(item=>item.pricing_available!==false),
                 items,
                 currency: CURRENCY
             }
@@ -688,8 +616,8 @@ async function addGuestCartItem(req, res) {
             const currentItems = requireStoredCartItems(session.cart_items);
 
             const existing = currentItems.find(entry =>
-                Number(entry.item_id) === Number(item_id) &&
-                Number(entry.variant_id) === Number(variant_id)
+                catalogId(entry.item_id) === catalogId(item_id) &&
+                catalogId(entry.variant_id) === catalogId(variant_id)
             );
 
             const nextQuantity = Number(quantity) +
@@ -704,10 +632,10 @@ async function addGuestCartItem(req, res) {
                 : [
                     ...currentItems,
                     {
-                        item_id: Number(item_id),
+                        item_id: catalogId(item_id),
                         variant_id: variant_id == null
                             ? null
-                            : Number(variant_id),
+                            : catalogId(variant_id),
                         quantity: Number(quantity)
                     }
                 ];
@@ -725,7 +653,7 @@ async function addGuestCartItem(req, res) {
             );
 
             await session.update({
-                cart_items: nextItems
+                cart_items: validated.map(i=>({item_id:i.item_id,variant_id:i.variant_id,quantity:i.quantity,stored_unit_price:i.stored_unit_price ?? i.unit_price}))
             }, { transaction });
 
             return { items: validated };
@@ -786,8 +714,8 @@ async function updateGuestCartItem(req, res) {
             const items = requireStoredCartItems(session.cart_items);
 
             const index = items.findIndex(entry =>
-                Number(entry.item_id) === Number(item_id) &&
-                Number(entry.variant_id) === Number(variant_id)
+                catalogId(entry.item_id) === catalogId(item_id) &&
+                catalogId(entry.variant_id) === catalogId(variant_id)
             );
 
             if (index < 0) {
@@ -854,8 +782,8 @@ async function removeGuestCartItem(req, res) {
             const items = requireStoredCartItems(session.cart_items);
 
             const nextItems = items.filter(entry => !(
-                Number(entry.item_id) === Number(item_id) &&
-                Number(entry.variant_id) === Number(variant_id)
+                catalogId(entry.item_id) === catalogId(item_id) &&
+                catalogId(entry.variant_id) === catalogId(variant_id)
             ));
 
             if (nextItems.length === items.length) {
@@ -1018,7 +946,8 @@ async function quoteGuestCheckout(req, res) {
 
                 if (
                     !item ||
-                    item.shipping_weight == null ||
+                    !['kg','g'].includes(item.shipping_weight_unit) ||
+                item.shipping_weight == null ||
                     !Number.isFinite(Number(item.shipping_weight)) ||
                     Number(item.shipping_weight) <= 0
                 ) {
@@ -1131,6 +1060,8 @@ async function quoteGuestCheckout(req, res) {
             );
 
             return {
+                quotation_fingerprint: issueQuotation({owner:'guest:'+session.id,method:paymentMethod,district:district.id,
+                    area:area.id,shipping:shippingAmount,total:totalAmount,lines:guestLines(items)}),
                 stock_confirmation:
                     await buildStockConfirmation(items, { transaction }),
                 items,
@@ -1579,6 +1510,7 @@ async function checkoutGuest(req, res) {
             }
 
             if (
+                !['kg','g'].includes(item.shipping_weight_unit) ||
                 item.shipping_weight == null ||
                 !Number.isFinite(Number(item.shipping_weight)) ||
                 Number(item.shipping_weight) <= 0
@@ -1610,7 +1542,7 @@ async function checkoutGuest(req, res) {
 
             preparedItems.push({
                 item,
-                variantId: Number(entry.variant_id),
+                variantId: catalogId(entry.variant_id),
                 quantity,
                 unitPrice,
                 lineDiscount,
@@ -1721,6 +1653,8 @@ async function checkoutGuest(req, res) {
             }
         }
 
+        requireQuotation(req.body?.quotation_fingerprint,{owner:'guest:'+session.id,method:paymentMethod,district:district.id,
+            area:area.id,shipping:shippingAmount,total:totalAmount,lines:guestLines(validatedItems)});
         // Reserve the idempotency key in the same transaction as the order.
         const idempotencyRecord = await GuestCheckoutIdempotency.create({
             guest_checkout_session_id: session.id,
@@ -1986,6 +1920,7 @@ async function checkoutGuest(req, res) {
         return res.status(error.statusCode || 500).json({
             message: error.message ||
                 'Unable to complete guest checkout.',
+            ...(error.code === 'QUOTE_RECONFIRMATION_REQUIRED' ? {code:error.code} : {}),
             ...(error.stock_confirmation ? {
                 code: error.code,
                 stock_confirmation: error.stock_confirmation

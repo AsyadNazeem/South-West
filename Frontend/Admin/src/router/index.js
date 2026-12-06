@@ -745,6 +745,12 @@ const routes = [
     meta: { permission: 'homepage_banners.update' }
 },
 {
+    path: 'marketing/merchant-center',
+    name: 'MerchantCenter',
+    component: () => import('@/pages/marketing/MerchantCenter.vue'),
+    meta: { permission: 'products.view' }
+},
+{
     path: 'marketing/discount-campaigns',
     name: 'DiscountCampaigns',
     component: DiscountCampaigns,

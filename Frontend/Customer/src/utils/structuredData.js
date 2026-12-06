@@ -1,3 +1,4 @@
+import { codOffer } from './codOffer.js'
 import { normalizeAttributes, variantColors } from './variantSelection.js'
 import { isActiveVariant } from './variantUrl.js'
 
@@ -108,26 +109,7 @@ export function productSchema(product, path, image, selectedVariant = null, vari
     const matches = variants.filter(v => isActiveVariant(v) && variantId(v) === id)
     if (matches.length !== 1 || matches[0] !== selectedVariant) return null
   }
-  const priceSource = selectedVariant || product
-  const priceKeys = selectedVariant
-    ? ['selling_price', 'price', 'unit_price', 'sale_price']
-    : ['price', 'selling_price']
-
-  let rawPrice = null
-
-  for (const key of priceKeys) {
-    const value = priceSource?.[key]
-
-    if (value === null || value === undefined || value === '') continue
-
-    const numericValue = Number(value)
-
-    if (Number.isFinite(numericValue)) {
-      rawPrice = numericValue
-      break
-    }
-  }
-
+  const rawPrice = selectedVariant ? codOffer(selectedVariant)?.price : (product?.price ?? product?.selling_price)
   const price = Number(rawPrice)
   const productPath = String(path || '')
 

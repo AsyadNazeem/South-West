@@ -1,4 +1,5 @@
 'use strict';
+process.env.CHECKOUT_QUOTE_SECRET = require('node:crypto').randomBytes(32).toString('hex');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -80,7 +81,7 @@ function hydratedCart(images) {
         quantity: 1,
         unit_price: 125,
         item,
-        variant: { id: 10, variant_sku: 'SKU-1-A', variant_name: 'Default' },
+        variant: { id: 10, item_id: 1, is_active: true, variant_sku: 'SKU-1-A', variant_name: 'Default' },
         setDataValue(key, value) { cartItemExtras[key] = value; },
         toJSON() {
             return {
@@ -155,6 +156,7 @@ function cartController(images) {
             async findAll() { return [variant]; },
         },
         ItemPrice: { async findOne() { return { price: 125 }; } },
+        ItemPaymentPrice: { async findOne() { return null; } },
         ItemImage: {},
         InventoryStock: { async findAll() { return [{ quantity_on_hand: 20, quantity_reserved: 0 }]; } },
         InventoryLocation: {},
@@ -210,7 +212,7 @@ function guestCheckoutController(images) {
             async create(values) { Object.assign(session, values); return session; },
         },
         Item: { async findByPk() { return item; } },
-        ItemVariant: { async findOne() { return { id: 10, variant_name: 'Default' }; } },
+        ItemVariant: { async findOne() { return { id: 10, item_id: 1, is_active: true, variant_name: 'Default' }; } },
         ItemPrice: { async findOne() { return { price: 125 }; } },
         ItemPaymentPrice: {
             async findOne({ where }) {
@@ -259,9 +261,9 @@ test('guest checkout preserves Buy Now and normal cart items when MySQL returns 
         body: { item_id: 1, variant_id: 10, quantity: 2 },
     }, buyNowResponse);
 
-    assert.equal(buyNowResponse.statusCode, 201);
+    assert.equal(buyNowResponse.statusCode, 201, JSON.stringify(buyNowResponse.body));
     assert.deepEqual(session.cart_items, [
-        { item_id: 1, variant_id: 10, quantity: 2 },
+        { item_id: 1, variant_id: 10, quantity: 2, stored_unit_price: 125 },
     ]);
 
     // MariaDB may expose its JSON alias (LONGTEXT) as a string through mysql2.
@@ -284,7 +286,7 @@ test('guest checkout preserves Buy Now and normal cart items when MySQL returns 
     }, addResponse);
     assert.equal(addResponse.statusCode, 200);
     assert.deepEqual(normalCartSession.cart_items, [
-        { item_id: 1, variant_id: 10, quantity: 2 },
+        { item_id: 1, variant_id: 10, quantity: 2, stored_unit_price: 125 },
     ]);
 
     const emptyResponse = mockResponse();
@@ -312,6 +314,8 @@ test('customer cart retrieval, add, and update preserve structure and attach mul
     assert.equal(directoryReads, 1);
     const cartImages = getResponse.body.data.items[0].item.images;
     assert.equal(getResponse.body.data.id, 2);
+    assert.equal(getResponse.body.data.items[0].pricing_available, true);
+    assert.equal(getResponse.body.data.items[0].discounted_unit_price, 125);
     assert.equal(cartImages.length, 2);
     assert.equal(cartImages[0].url, images[0].url);
     assert.deepEqual(cartImages[1].responsive_images.map(value => value.width), [320, 640]);
@@ -346,21 +350,25 @@ test('guest session, cart retrieval, add, update, and quote responses include im
 
     const createResponse = mockResponse();
     await controller.createSession({ body: { items: [{ item_id: 1, variant_id: 10, quantity: 1 }] } }, createResponse);
+    assert.equal(createResponse.statusCode, 201, JSON.stringify(createResponse.body));
     assert.equal(createResponse.body.data.items[0].images.length, 2);
     assert.equal(createResponse.body.data.items[0].images[0].url, images[0].url);
     assert.deepEqual(createResponse.body.data.items[0].images[1].responsive_images.map(value => value.width), [320, 640]);
 
     const getResponse = mockResponse();
     await controller.getGuestCart(guestRequest(), getResponse);
+    assert.equal(getResponse.statusCode, 200, JSON.stringify(getResponse.body));
     assert.equal(getResponse.body.data.items[0].item_name, 'Sample product');
     assert.equal(getResponse.body.data.items[0].images.length, 2);
 
     const addResponse = mockResponse();
     await controller.addGuestCartItem(guestRequest({ item_id: 1, variant_id: 10, quantity: 1 }), addResponse);
+    assert.equal(addResponse.statusCode, 200, JSON.stringify(addResponse.body));
     assert.equal(addResponse.body.data.items[0].images.length, 2);
 
     const updateResponse = mockResponse();
     await controller.updateGuestCartItem(guestRequest({ item_id: 1, variant_id: 10, quantity: 2 }), updateResponse);
+    assert.equal(updateResponse.statusCode, 200, JSON.stringify(updateResponse.body));
     assert.equal(updateResponse.body.data.items[0].quantity, 2);
     assert.equal(updateResponse.body.data.items[0].images[1].url, images[1].url);
 

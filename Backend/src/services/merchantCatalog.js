@@ -1,0 +1,106 @@
+'use strict';
+
+const {Op,QueryTypes}=require('sequelize');
+const db=require('../models');
+const {evaluate}=require('./merchantOffers');
+const {policyApprovals}=require('./merchantPolicies');
+const {shippingSnapshot,shippingCoverage}=require('./merchantShipping');
+const {reviewDetails}=require('./merchantContent');
+const {resolveCatalogOffers}=require('./customerPricingService');
+const campaigns=require('./discountCampaignService');
+const {getStockConfirmationSettings}=require('./stockConfirmationService');
+const {isValidUploadedImagePath}=require('../utils/fileStorage');
+
+async function merchantCatalog() {
+    return db.sequelize.transaction({readOnly:true,isolationLevel:'REPEATABLE READ'}, async transaction=>{
+        const options={transaction,raw:true};
+        const [items,variants,brands,images,reviews,stock,confirmation]=await Promise.all([
+            db.Item.findAll({...options,order:[['id','ASC']]}),db.ItemVariant.findAll({...options,order:[['id','ASC']]}),
+            db.Brand.findAll({...options,where:{is_active:true}}),
+            db.ItemImage.findAll({...options,where:{is_active:true},order:[['is_primary','DESC'],['sort_order','ASC'],['id','ASC']]}),
+            db.sequelize.query('SELECT variant_id,gtin,mpn,evidence,dimensions_json FROM merchant_variant_reviews',{...options,type:QueryTypes.SELECT}),
+            db.sequelize.query(`SELECT s.item_id,s.variant_id,SUM(GREATEST(0,s.quantity_on_hand-s.quantity_reserved)) available
+                FROM inventory_stock s JOIN inventory_locations l ON l.id=s.location_id AND l.is_active=1 AND l.location_type='online'
+                WHERE s.is_active=1 GROUP BY s.item_id,s.variant_id`,{...options,type:QueryTypes.SELECT}),
+            getStockConfirmationSettings({transaction})]);
+        const byItem=new Map(items.map(i=>[String(i.id),i]));
+        const byBrand=new Map(brands.map(b=>[String(b.id),b.name]));
+        const reviewed=new Map(reviews.map(r=>[String(r.variant_id),{...r,dimensions:JSON.parse(r.dimensions_json || '{}')}]));
+        const available=new Map(stock.map(r=>[r.item_id+':'+r.variant_id,Number(r.available)]));
+        const media=new Map(), groups=new Map();
+        for (const image of images) {
+            if (!await isValidUploadedImagePath(image.file_path)) continue;
+            const key=String(image.item_id), paths=media.get(key) || [];
+            const rel=image.file_path.replace(/^\/?(?:uploads\/)?/,'');
+            paths.push('https://api.southwest.lk/uploads/'+rel.split('/').map(encodeURIComponent).join('/'));
+            media.set(key,paths);
+        }
+        for (const v of variants.filter(v=>Number(v.is_active))) {
+            const key=String(v.item_id), group=groups.get(key) || [];
+            group.push(v);groups.set(key,group);
+        }
+        const prices=await resolveCatalogOffers({...db,Op,...campaigns},{items,variants,transaction});
+        const deliveryRates=await db.sequelize.query(
+            `SELECT d.id AS district_id,d.district_name,
+                    a.id AS area_id,a.area_name,
+                    a.first_kg_charge,a.additional_kg_charge
+             FROM delivery_districts d
+             LEFT JOIN delivery_areas a
+               ON a.district_id=d.id AND a.status=1
+             WHERE d.status=1
+             ORDER BY d.id,a.id`,
+            {...options,type:QueryTypes.SELECT}
+        );
+        const shipping=shippingSnapshot(deliveryRates);
+        const approvals=policyApprovals();
+        const policy={confirmation,shipping:false,
+            crawl:process.env.MERCHANT_VARIANT_CRAWL_APPROVED==='true',returns:approvals.returns.approved};
+        return variants.map(variant=>{
+            const key=String(variant.item_id), id=String(variant.id), item=byItem.get(key), group=groups.get(key) || [];
+            if (!item) throw new Error('Incomplete catalog ownership');
+            const dimensions=group.map(v=>Object.entries(reviewed.get(String(v.id))?.dimensions || {}).sort());
+            const verifiedGroup=dimensions.every(d=>d.length && JSON.stringify(d.map(x=>x[0]))===JSON.stringify(dimensions[0].map(x=>x[0]))) &&
+                new Set(dimensions.map(d=>JSON.stringify(d))).size===group.length;
+            const row={
+                item,
+                variant,
+                brand:byBrand.get(String(item.brand_id)),
+                images:media.get(key)||[],
+                review:reviewed.get(id),
+                stock:available.get(key+':'+id)||0,
+                price:prices.get(id),
+                groupSize:group.length,
+                verifiedGroup
+            };
+            const coverage=shippingCoverage(item,shipping);
+            return {
+                ...evaluate(row,{
+                    ...policy,
+                    shipping:coverage.approved && approvals.shipping.approved
+                }),
+                review:{
+                    ...reviewDetails(row),
+                    shipping_coverage:{
+                        ...coverage,
+                        approved:coverage.approved &&
+                            approvals.shipping.approved,
+                        reasons:[
+                            ...new Set([
+                                ...coverage.reasons,
+                                ...approvals.shipping.reasons
+                            ])
+                        ]
+                    },
+                    return_policy:approvals.returns
+                }
+            };
+        });
+    });
+}
+function summarize(rows) {
+    const reasons={};
+    for(const row of rows) for(const {code} of row.reasons) reasons[code]=(reasons[code]||0)+1;
+    return {variants:rows.length,eligible:rows.filter(r=>!r.reasons.length).length,excluded:rows.filter(r=>r.reasons.length).length,
+        manualReview:rows.filter(r=>r.reasons.some(x=>x.classification==='review')).length,reasons};
+}
+module.exports={merchantCatalog,summarize};

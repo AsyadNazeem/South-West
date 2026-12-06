@@ -1,4 +1,5 @@
 <script setup>
+import { priceCents } from '../utils/codOffer.js'
 import { productPathFor } from '@/utils/productSeo.js'
 import {
   getResponsiveImageSrcSet,
@@ -140,27 +141,28 @@ function getQuantity(item) {
   return Number(item.quantity ?? item.cart_quantity ?? 1)
 }
 
+function isPricingUnavailable(item) {
+  return item.pricing_available === false || !priceCents(item.original_price ?? item.unit_price) ||
+    !priceCents(item.discounted_price ?? item.discounted_unit_price)
+}
+
+const hasUnavailablePricing = computed(() =>
+  cart.value?.pricing_available === false ||
+  cartItems.value.some(isPricingUnavailable)
+)
+
 function getOriginalPrice(item) {
-  return Number(
-    item.original_price ??
-    item.unit_price ??
-    item.price ??
-    item.selling_price ??
-    getProduct(item).price ??
-    getProduct(item).selling_price ??
-    0
-  ) || 0
+  if (isPricingUnavailable(item)) return NaN
+  return Number(item.original_price ?? item.unit_price)
 }
 
 function getUnitPrice(item) {
-  return Number(
-    item.discounted_price ??
-    item.discounted_unit_price ??
-    getOriginalPrice(item)
-  ) || 0
+  if (isPricingUnavailable(item)) return NaN
+  return Number(item.discounted_price ?? item.discounted_unit_price)
 }
 
 function getLineTotal(item) {
+  if (isPricingUnavailable(item)) return NaN
   return Number(
     item.discounted_line_total ??
     getUnitPrice(item) * getQuantity(item)
@@ -172,6 +174,7 @@ function getOriginalLineTotal(item) {
 }
 
 function hasDiscount(item) {
+  if (isPricingUnavailable(item)) return false
   return getUnitPrice(item) < getOriginalPrice(item)
 }
 
@@ -192,6 +195,7 @@ function isBusy(item) {
     removingIds.value.includes(key)
 }
 const totalDiscount = computed(() =>
+  hasUnavailablePricing.value ? NaN :
   cartItems.value.reduce(
     (total, item) =>
       total + Number(
@@ -203,6 +207,7 @@ const totalDiscount = computed(() =>
 )
 
 const subtotal = computed(() =>
+  hasUnavailablePricing.value ? NaN :
   cartItems.value.reduce(
     (total, item) => total + getLineTotal(item),
     0
@@ -234,6 +239,14 @@ const totalQuantity = computed(() =>
 )
 
 function formatPrice(value) {
+  if (
+    hasUnavailablePricing.value &&
+    !Number.isFinite(Number(value))
+  ) return 'Unavailable'
+
+  if (value == null || !Number.isFinite(Number(value))) {
+    return 'Unavailable'
+  }
   return `Rs. ${Number(value).toLocaleString('en-LK', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
@@ -394,6 +407,11 @@ function continueShopping() {
 
 function proceedToCheckout() {
   const customerToken = sessionStorage.getItem('customerToken')
+
+  if (hasUnavailablePricing.value) {
+    error.value = 'Some cart items no longer have a valid price. Remove or refresh those items before checkout.'
+    return
+  }
 
   // Registered customers keep the existing checkout flow.
   if (customerToken) {
@@ -588,6 +606,7 @@ onMounted(loadCart)
                       <span class="original-price">
                         {{ formatPrice(getOriginalPrice(item)) }}
                       </span>
+                      <small v-if="item.price_changed">Unit price updated since this item was added.</small>
                       <strong class="discounted-price">
                         {{ formatPrice(getUnitPrice(item)) }} each
                       </strong>

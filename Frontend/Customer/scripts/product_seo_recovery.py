@@ -277,6 +277,7 @@ class PublicationTransaction:
             "state": "preparing",
             "created_at": timestamp(),
             "updated_at": timestamp(),
+            "created_directories": [],
             "entries": []
         }
 
@@ -377,6 +378,11 @@ class PublicationTransaction:
                         f"New target already exists: {target}"
                     )
 
+                if variant_filename(name):
+                    for parent in (live / "product-variants",target.parent):
+                        relative = parent.relative_to(live).as_posix()
+                        if not parent.exists() and relative not in manifest["created_directories"]:
+                            manifest["created_directories"].append(relative)
                 manifest["entries"].append(entry)
 
         sync_directory(backup_dir)
@@ -750,6 +756,16 @@ class PublicationTransaction:
                     f"New snapshot removal failed: {name}"
                 )
 
+        # Old journals predate directory recording and retain their original behaviour.
+        allowed_parents = {p for entry in self.manifest["entries"] if variant_filename(entry["name"])
+                           for p in ("product-variants", str(Path(entry["name"]).parent))}
+        for name in reversed(self.manifest.get("created_directories", [])):
+            require(name in allowed_parents, "Unrecognized recovery directory")
+            directory = self.live / name
+            require(not directory.is_symlink(), "Unsafe recovery directory")
+            if directory.exists():
+                directory.rmdir()
+                sync_directory(directory.parent)
         sync_directory(self.destination)
         sync_directory(self.live)
 

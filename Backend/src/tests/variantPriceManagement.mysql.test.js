@@ -198,9 +198,10 @@ test('authenticated variant price management on disposable MySQL', { skip: !sock
     assert.equal(state.prices.filter(p=>p.variant_id === usb.id).length,1);
     assert.equal(state.payments.length,8);
     const publicRows = await request(publicPath);
-    assert.deepEqual(publicRows.map(v=>[v.variant_sku,v.selling_price,v.available_quantity,v.payment_prices.card]),[
-        [analog.variant_sku,4000,5,4100],[usb.variant_sku,4000,5,4125]
+    assert.deepEqual(publicRows.map(v=>[v.variant_sku,v.selling_price,v.available_quantity,v.payment_prices.cash]),[
+        [analog.variant_sku,4000,5,4000],[usb.variant_sku,4000,5,4000]
     ]);
+    assert.ok(publicRows.every(row => !Object.hasOwn(row.payment_prices, 'card')));
     assert.ok(await db.AuditLog.count({where:{action:'ITEM_PRICE_CREATED'}}));
     await save([schedule(usb.id,'cost',90)]);
     state = await request(endpoint);
@@ -327,11 +328,11 @@ test('authenticated variant price management on disposable MySQL', { skip: !sock
             v.variant_sku,
             v.selling_price,
             v.available_quantity,
-            v.payment_prices.card
+            v.payment_prices.cash
         ]),
         [
-            [analog.variant_sku,4000,5,4100],
-            [usb.variant_sku,4000,5,4125]
+            [analog.variant_sku,4000,5,4000],
+            [usb.variant_sku,4000,5,4000]
         ]
     );
 

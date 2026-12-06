@@ -1,9 +1,10 @@
 'use strict';
 
 const { QueryTypes, Op } = require('sequelize');
-const { Item, sequelize } = require('../models');
+const { Item, ItemVariant, ItemPrice, ItemPaymentPrice, sequelize } = require('../models');
 const { getProductsWithValidImages } = require('../utils/productStockHistory');
-const { getActiveCampaigns, campaignTargetsItem, calculateDiscount } = require('./discountCampaignService');
+const campaignService = require('./discountCampaignService');
+const { resolveCatalogOffers } = require('./customerPricingService');
 
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const tokenPattern = new RegExp('^([a-z0-9]+(?:-[a-z0-9]+)*)-(' + uuid + ')$', 'i');
@@ -41,31 +42,20 @@ async function retirement(publicId, transaction) {
     return row;
 }
 
-// Mirror storefront hydration: first effective price per active variant, then
-// the lowest positive price and the largest applicable campaign discount.
+// Resolve the same exact variant offers as the storefront, within the
+// existing URL lifecycle transaction. Out-of-stock offers remain visible.
 async function visiblePrice(item, transaction) {
     const now = new Date();
     const images = await getProductsWithValidImages([item.id], transaction);
     if (!images.has(String(item.id))) return null;
-    const prices = await sequelize.query(`SELECT p.variant_id, p.price FROM item_prices p
-        JOIN item_variants v ON v.id=p.variant_id AND v.item_id=p.item_id AND v.is_active=1
-        WHERE p.item_id=:id AND p.price_type='selling' AND p.currency='LKR' AND p.is_active=1
-          AND (p.effective_from IS NULL OR p.effective_from <= :now)
-          AND (p.effective_to IS NULL OR p.effective_to >= :now)
-        ORDER BY p.effective_from DESC, p.id DESC`,
-        {replacements:{id:item.id, now}, type:QueryTypes.SELECT, transaction});
-    const latest = new Map();
-    for (const row of prices) {
-        if (!latest.has(row.variant_id)) latest.set(row.variant_id, Number(row.price));
-    }
-    const base = Math.min(...[...latest.values()].filter(value => value > 0));
-    if (!Number.isFinite(base)) return null;
-    const campaigns = await getActiveCampaigns(now, transaction);
-    let price = base;
-    for (const campaign of campaigns) {
-        if (campaignTargetsItem(campaign, item)) price = Math.min(price, calculateDiscount(campaign, base).discounted_price);
-    }
-    return price > 0 ? price : null;
+    const variants = await ItemVariant.findAll({
+        where: { item_id: item.id, is_active: true },
+        attributes: ['id', 'item_id', 'is_active'], transaction,
+    });
+    const offers = await resolveCatalogOffers({ ItemPrice, ItemPaymentPrice, Op, ...campaignService },
+        { items: [item], variants, now, transaction });
+    const minimum = Math.min(...[...offers.values()].map(offer => offer.final_price));
+    return Number.isFinite(minimum) ? minimum : null;
 }
 
 async function lockRetirementGraph(transaction) {
