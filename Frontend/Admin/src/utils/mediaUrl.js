@@ -1,6 +1,9 @@
 const API_ORIGIN = (() => {
   try {
-    return new URL(import.meta.env.VITE_API_URL).origin
+    return new URL(
+      import.meta.env.VITE_MEDIA_URL ||
+      import.meta.env.VITE_API_URL
+    ).origin
   } catch {
     return ''
   }
