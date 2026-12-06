@@ -1,4 +1,5 @@
 <script setup>
+import { addGuestCartItem } from '../utils/guestCartSession.js'
 import { isPaymentMethodEnabled } from '../config/paymentAvailability.js'
 
 import { buildVariantChoices, choiceColors, chooseOption, isColorKey, normalizeAttributes, variantColors } from '@/utils/variantSelection.js'
@@ -1270,27 +1271,7 @@ async function addToCart() {
     if (customerToken) {
       await api.post('/customer-cart/items', payload)
     } else {
-      let guestToken = sessionStorage.getItem('guestCheckoutToken')
-
-      const headers = guestToken
-        ? { 'x-guest-checkout-token': guestToken }
-        : {}
-
-      if (guestToken) {
-        await api.post('/guest-checkout/session/items', payload, {
-          headers
-        })
-      } else {
-        const response = await api.post('/guest-checkout/session', payload)
-
-        guestToken = response?.data?.token
-
-        if (!/^[a-f0-9]{64}$/i.test(guestToken || '')) {
-          throw new Error('Unable to start your guest cart. Please try again.')
-        }
-
-        sessionStorage.setItem('guestCheckoutToken', guestToken)
-      }
+      await addGuestCartItem(api, payload, sessionStorage)
     }
 
     trackAddToCart(product.value, quantity.value, price.value)
