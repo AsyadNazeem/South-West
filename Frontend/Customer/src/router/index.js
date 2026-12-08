@@ -37,6 +37,7 @@ const Checkout = () => import('@/pages/Checkout.vue')
 const GuestCheckoutAddress = () => import('@/pages/GuestCheckoutAddress.vue')
 const GoogleCallback = () => import('@/pages/auth/GoogleCallback.vue')
 const routes = [
+
     ...['/:kind(category|brand)/:slug', '/:kind(category|brand)/:slug/page/:landingPage'].map(path => ({
         path, component: () => import('@/pages/StoreLanding.vue'), meta: { landing:true },
     })),

@@ -355,6 +355,7 @@ test('courier handover updates delivery, history and tracking email', async () =
     state.paymentStatus = 'paid';
     state.statusPayments = [{ payment_method: 'card', payment_status: 'paid' }];
     state.statusItems = [{
+        item_id: 42,
         item: { item_name: 'Device' },
         variant: { variant_name: 'Blue' },
         quantity: 2,
@@ -368,6 +369,7 @@ test('courier handover updates delivery, history and tracking email', async () =
     };
 
     order.customer_id = 7;
+    order.order_date = new Date('2026-12-01T08:00:00Z');
     state.deliveries = [makeDelivery()];
 
     const res = makeResponse();
@@ -396,10 +398,11 @@ test('courier handover updates delivery, history and tracking email', async () =
     assert.equal(state.trackingEmails.length, 1);
     assert.equal(state.trackingEmails[0].trackingUrl, 'http://courier.example/track/123');
     assert.deepEqual(state.trackingEmails[0].orderDetails, {
+        orderDate: order.order_date,
         paymentMethod: 'card',
         paymentStatus: 'paid',
         totalAmount: 'LKR 1250.00',
-        items: [{ name: 'Device', variantName: 'Blue', quantity: 2, lineTotal: 'LKR 1250.00' }]
+        items: [{ itemId: 42, name: 'Device', variantName: 'Blue', quantity: 2, lineTotal: 'LKR 1250.00' }]
     });
     assert.equal(state.statusEmails.length, 0);
     assert.equal(state.commitCalls, 1);

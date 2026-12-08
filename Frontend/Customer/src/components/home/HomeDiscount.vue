@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import ProductCard from '@/components/products/ProductCard.vue'
 import api from '@/services/api'
+import CategoryProductRail from './CategoryProductRail.vue'
 
 const props = defineProps({
   products: {
@@ -37,80 +38,18 @@ async function loadTopRatedProducts() {
   }
 }
 
-onMounted(loadTopRatedProducts)
+onMounted(() => {
+  if (props.mode !== 'discount') {
+    loadTopRatedProducts()
+  }
+})
 
-
-function productPrice(product) {
-  return Number(product.price ?? product.selling_price ?? 0)
-}
-
-function comparePrice(product) {
-  return Number(
-    product.original_price ??
-    product.compare_at_price ??
-    product.mrp ??
-    0
-  )
-}
 
 function productKey(product, index) {
   return product.id ?? product.slug ?? index
 }
 
-function getCampaignName(product) {
-  return (
-    product.discount_campaign?.campaign_name ||
-    product.campaign?.campaign_name ||
-    product.discount_campaign_name ||
-    product.campaign_name ||
-    'Special Offers'
-  )
-}
-
-// Use the discount fields returned by the backend.
-const dealProducts = computed(() =>
-  props.products
-    .filter(product => {
-      const original = comparePrice(product)
-      const price = productPrice(product)
-
-      return (
-        product.discount_campaign != null &&
-        Number(product.discount_amount) > 0 &&
-        original > price
-      )
-    })
-    .sort(
-      (a, b) =>
-        Number(b.discount_percentage || 0) -
-        Number(a.discount_percentage || 0)
-    )
-)
-
-// Display a campaign even if it contains only one discounted product.
-const discountCampaignRails = computed(() => {
-  const groups = new Map()
-
-  for (const product of dealProducts.value) {
-    const campaignName = getCampaignName(product)
-
-    if (!groups.has(campaignName)) {
-      groups.set(campaignName, [])
-    }
-
-    groups.get(campaignName).push(product)
-  }
-
-  return Array.from(groups, ([name, products]) => ({
-    key: `campaign-${name}`,
-    title: name,
-    subtitle: 'Special offers from this campaign',
-    products: products.slice(0, RAIL_SIZE)
-  }))
-})
-
 const rails = computed(() => [
-  ...(props.mode !== 'top-rated' ? discountCampaignRails.value : []),
   ...(props.mode !== 'discount' &&
     (topRatedProducts.value.length || topRatedLoading.value || topRatedError.value)
     ? [{
@@ -144,6 +83,12 @@ function scrollRail(event, direction) {
 </script>
 
 <template>
+  <CategoryProductRail
+    v-if="mode !== 'top-rated'"
+    offers
+    :limit="12"
+  />
+
   <section
     v-if="rails.length"
     class="landing-section"

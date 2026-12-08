@@ -207,17 +207,165 @@ const reviewRatingFilter = ref('all')
 
 const isGuestReviewer = ref(!sessionStorage.getItem('customerToken'))
 
+const reviewInvitationToken = ref('')
+const reviewInvitationError = ref('')
+let reviewInvitationPath = ''
+
+function handleReviewInvitationHashChange() {
+  const fragment = new URLSearchParams(
+    window.location.hash.slice(1)
+  )
+
+  if (!fragment.has('review-token')) return
+
+  captureReviewInvitation()
+  loadReviewEligibility()
+}
+
+function captureReviewInvitation() {
+  const fragment = new URLSearchParams(
+    window.location.hash.slice(1)
+  )
+
+  if (!fragment.has('review-token')) return
+
+  reviewInvitationToken.value =
+    fragment.get('review-token') || 'invalid'
+
+  reviewInvitationPath = route.path
+
+  window.history.replaceState(
+    window.history.state,
+    '',
+    window.location.pathname + window.location.search
+  )
+}
+
+const reviewEligibility = ref('loading')
+let reviewEligibilityRequest = 0
+
+const canSubmitProductReview = computed(
+  () => [
+    'verified_purchase',
+    'verified_invitation'
+  ].includes(reviewEligibility.value)
+)
+
+async function loadReviewEligibility() {
+  const requestId = ++reviewEligibilityRequest
+  const itemId = product.value?.id
+
+  reviewEligibility.value = 'loading'
+
+  if (!itemId) return
+
+  captureReviewInvitation()
+
+  if (reviewInvitationToken.value) {
+    reviewInvitationError.value = ''
+
+    try {
+      const response = await api.post(
+        '/customer-reviews/invitation/validate',
+        { token: reviewInvitationToken.value }
+      )
+
+      if (requestId !== reviewEligibilityRequest) return
+      if (String(product.value?.id) !== String(itemId)) return
+
+      const result = response.data?.data
+
+      if (
+        result?.is_verified_purchase !== true ||
+        String(result?.item_id) !== String(itemId)
+      ) {
+        reviewEligibility.value = 'invalid_invitation'
+        reviewInvitationError.value =
+          'This invitation does not belong to this product.'
+        return
+      }
+
+      isGuestReviewer.value =
+        result.is_guest_purchase === true
+
+      reviewEligibility.value = 'verified_invitation'
+
+    } catch (err) {
+      if (requestId !== reviewEligibilityRequest) return
+
+      reviewEligibility.value = 'invalid_invitation'
+      reviewInvitationError.value =
+        err.response?.data?.message ||
+        'Unable to validate your review invitation.'
+    } finally {
+      if (requestId === reviewEligibilityRequest) {
+        requestAnimationFrame(scrollToReviewForm)
+      }
+    }
+
+    return
+  }
+
+  if (!sessionStorage.getItem('customerToken')) {
+    reviewEligibility.value = 'authentication_required'
+    return
+  }
+
+  try {
+    const response = await api.get(
+      `/customer-reviews/products/${itemId}/eligibility`
+    )
+
+    if (requestId !== reviewEligibilityRequest) return
+    if (String(product.value?.id) !== String(itemId)) return
+
+    const result = response.data?.data
+
+    if (
+      result?.eligible === true &&
+      result?.reason === 'verified_purchase'
+    ) {
+      reviewEligibility.value = 'verified_purchase'
+    } else if (
+      ['authentication_required',
+       'already_reviewed',
+       'purchase_required'].includes(result?.reason)
+    ) {
+      reviewEligibility.value = result.reason
+    } else {
+      reviewEligibility.value = 'error'
+    }
+  } catch {
+    if (requestId === reviewEligibilityRequest) {
+      reviewEligibility.value = 'error'
+    }
+  }
+}
+
 function refreshReviewAuthState() {
   isGuestReviewer.value = !sessionStorage.getItem('customerToken')
+  reviewSubmitted.value = false
+  reviewMessage.value = ''
+  reviewSubmitError.value = ''
+  reviewTitle.value = ''
+  reviewText.value = ''
+  guestReviewName.value = ''
+  clearReviewImages()
+  loadReviewEligibility()
 }
 
 onMounted(() => {
   window.addEventListener('customer-auth-changed', refreshReviewAuthState)
+  window.addEventListener('hashchange', handleReviewInvitationHashChange)
+  handleReviewInvitationHashChange()
   window.addEventListener('keydown', handleReviewLightboxKeydown)
 })
 
 onUnmounted(() => {
   window.removeEventListener('customer-auth-changed', refreshReviewAuthState)
+  window.removeEventListener('hashchange', handleReviewInvitationHashChange)
+  reviewEligibilityRequest++
+  reviewInvitationToken.value = ''
   window.removeEventListener('keydown', handleReviewLightboxKeydown)
   clearReviewImages()
 })
@@ -431,6 +579,14 @@ async function toggleWishlist() {
 }
 
 async function submitProductReview() {
+  if (submittingReview.value) return
+
+  if (!canSubmitProductReview.value) {
+    reviewSubmitError.value =
+      'Only verified purchasers can submit reviews.'
+    return
+  }
+
   reviewMessage.value = ''
   reviewSubmitError.value = ''
 
@@ -465,7 +621,7 @@ async function submitProductReview() {
 
     payload.append('display_name', String(displayReviewName.value))
 
-    if (!customerToken && displayReviewName.value) {
+    if (isGuestReviewer.value && displayReviewName.value) {
       payload.append('guest_name', guestReviewName.value.trim())
     }
 
@@ -473,7 +629,18 @@ async function submitProductReview() {
       payload.append('images', image.file)
     })
 
-    const response = await api.post('/customer-reviews', payload, {
+    const invitationMode =
+      reviewEligibility.value === 'verified_invitation'
+
+    if (invitationMode) {
+      payload.append('token', reviewInvitationToken.value)
+    }
+
+    const endpoint = invitationMode
+      ? '/customer-reviews/invitation/submit'
+      : '/customer-reviews'
+
+    const response = await api.post(endpoint, payload, {
       headers: {
         'Content-Type': 'multipart/form-data'
       }
@@ -484,13 +651,20 @@ async function submitProductReview() {
       'Your review was submitted for approval.'
 
     reviewSubmitted.value = true
+    reviewInvitationToken.value = ''
+    reviewInvitationError.value = ''
+    reviewEligibilityRequest++
+    reviewEligibility.value = 'already_reviewed'
     reviewTitle.value = ''
     reviewText.value = ''
     displayReviewName.value = true
     guestReviewName.value = ''
     clearReviewImages()
   } catch (err) {
-    console.error('[REVIEW] Submission failed:', err)
+    console.error(
+      '[REVIEW] Submission failed:',
+      err.response?.status || 'network error'
+    )
     reviewSubmitError.value =
       err.response?.data?.message ||
       'Unable to submit your review. Please try again.'
@@ -1109,6 +1283,7 @@ closeReviewImage()
 await Promise.all([
   loadWishlistStatus(),
   loadProductReviews(),
+  loadReviewEligibility(),
 ])
   } catch (err) {
     if (requestId !== latestProductLoadId) return
@@ -1381,7 +1556,25 @@ onUnmounted(unlockPageScroll)
 
 watch(selectedVariantId, onVariantChange)
 
-watch(() => route.params.productSlug, loadProduct)
+watch(() => route.params.productSlug, () => {
+  if (reviewInvitationPath !== route.path) {
+    reviewInvitationToken.value = ''
+    reviewInvitationError.value = ''
+    reviewInvitationPath = ''
+  }
+
+  reviewSubmitted.value = false
+  reviewMessage.value = ''
+  reviewSubmitError.value = ''
+  reviewTitle.value = ''
+  reviewText.value = ''
+  guestReviewName.value = ''
+  clearReviewImages()
+
+  reviewEligibilityRequest++
+  reviewEligibility.value = 'loading'
+  loadProduct()
+})
 
 watch(() => route.query.variant, () => {
   if (!product.value || productPathFor(product.value) !== route.path) return
@@ -2067,7 +2260,11 @@ onMounted(loadProduct)
     <p v-if="reviewMessage" class="review-alert success">{{ reviewMessage }}</p>
     <p v-if="reviewSubmitError" class="review-alert error">{{ reviewSubmitError }}</p>
 
-    <form v-if="!reviewSubmitted" @submit.prevent="submitProductReview">
+    <form
+      v-if="!reviewSubmitted && canSubmitProductReview"
+      @submit.prevent="submitProductReview"
+    >
+      <p class="muted"><strong>Verified purchase</strong></p>
       <div class="form-field review-name-preference">
         <label class="checkbox-label">
           <input
@@ -2215,7 +2412,71 @@ onMounted(loadProduct)
       </button>
     </form>
 
-    <p v-else class="muted">Thank you. Your review is awaiting approval.</p>
+    <p v-else-if="reviewSubmitted" class="muted">
+      Thank you. Your review is awaiting approval.
+    </p>
+
+    <div v-else aria-live="polite">
+      <p v-if="reviewEligibility === 'loading'" class="muted">
+        Checking review eligibility...
+      </p>
+
+      <template v-else-if="reviewEligibility === 'invalid_invitation'">
+        <p><strong>Review invitation unavailable</strong></p>
+        <p class="muted">{{ reviewInvitationError }}</p>
+
+        <button
+          type="button"
+          class="link-button"
+          @click="reviewInvitationToken = ''; loadReviewEligibility()"
+        >
+          Continue without invitation
+        </button>
+      </template>
+
+      <template v-else-if="reviewEligibility === 'authentication_required'">
+        <p><strong>Have you purchased this product?</strong></p>
+        <p class="muted">
+          Only verified purchasers can submit reviews.
+          Sign in to verify your purchase, or use your
+          purchase review invitation.
+        </p>
+        <RouterLink
+          :to="{ path: '/login', query: { redirect: route.fullPath } }"
+          class="link-button"
+        >
+          Sign in
+        </RouterLink>
+      </template>
+
+      <template v-else-if="reviewEligibility === 'purchase_required'">
+        <p><strong>Reviews from verified buyers</strong></p>
+        <p class="muted">
+          Only customers who have purchased and received
+          this product can submit a review.
+        </p>
+      </template>
+
+      <template v-else-if="reviewEligibility === 'already_reviewed'">
+        <p><strong>You've already reviewed this product.</strong></p>
+        <p class="muted">
+          Thank you for sharing your experience with South West.
+        </p>
+      </template>
+
+      <template v-else>
+        <p class="muted">
+          Unable to check review eligibility.
+        </p>
+        <button
+          type="button"
+          class="link-button"
+          @click="loadReviewEligibility"
+        >
+          Try again
+        </button>
+      </template>
+    </div>
   </div>
     </div>
 </div>

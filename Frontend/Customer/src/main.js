@@ -6,12 +6,14 @@ import App from './App.vue'
 import router from './router'
 import { nextTick } from 'vue'
 import { useWebsiteTheme } from './composables/useWebsiteTheme'
-import { setAnalyticsConsent } from './services/analytics'
+import {
+    setAnalyticsConsent,
+    isPrivateAnalyticsDocument
+} from './services/analytics'
 
 // Reset links may carry a one-time token. Keep analytics scripts off this
 // document so a tag manager cannot collect the URL before Vue routing starts.
-const isPasswordResetPage = window.location.pathname === '/reset-password'
-if (isPasswordResetPage) {
+if (isPrivateAnalyticsDocument) {
     const referrerPolicy = document.createElement('meta')
     referrerPolicy.name = 'referrer'
     referrerPolicy.content = 'no-referrer'

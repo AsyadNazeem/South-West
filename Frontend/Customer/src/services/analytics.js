@@ -9,6 +9,16 @@ const CAMPAIGN_KEY = 'southwestCampaign'
 const PUBLIC_PATHS = new Set(['/', '/shop', '/offers', '/categories', '/brands', '/about', '/contact', '/faq', '/shipping', '/returns', '/privacy-policy', '/terms'])
 let initialized = false
 
+// Keep analytics disabled for the lifetime of an invitation
+// document, even after its private URL fragment is removed.
+export const isPrivateAnalyticsDocument =
+  typeof window !== 'undefined' && (
+    window.location.pathname === '/reset-password' ||
+    new URLSearchParams(
+      window.location.hash.slice(1)
+    ).has('review-token')
+  )
+
 function getStorage(storageName) {
   try {
     return globalThis[storageName] || null
@@ -50,6 +60,7 @@ export function setAnalyticsConsent(accepted) {
 }
 
 function initializeAnalytics() {
+  if (isPrivateAnalyticsDocument) return
   if (!analyticsConfigured || !hasAnalyticsConsent() || typeof window === 'undefined' || typeof document === 'undefined') return
 
   if (!window.dataLayer) window.dataLayer = []
@@ -88,6 +99,7 @@ function initializeAnalytics() {
 }
 
 export function trackEvent(name, params = {}) {
+  if (isPrivateAnalyticsDocument) return false
   try {
     initializeAnalytics()
     if (!initialized || !hasAnalyticsConsent() || typeof window === 'undefined' || typeof window.gtag !== 'function') return false

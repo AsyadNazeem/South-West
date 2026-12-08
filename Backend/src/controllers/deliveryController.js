@@ -631,6 +631,25 @@ exports.updateDelivery = async (req, res) => {
                         { transaction, fields: ['status'] }
                     );
 
+                    if (process.env.REVIEW_EMAIL_ENABLED === 'true') {
+                        const reviewOrderId = order.id;
+
+                        transaction.afterCommit(async () => {
+                            try {
+                                const { scheduleReviewInvitation } = require(
+                                    '../services/reviewInvitationService'
+                                );
+
+                                await scheduleReviewInvitation(reviewOrderId);
+                            } catch {
+                                console.error(
+                                    '[REVIEW EMAIL] Scheduling failed for order:',
+                                    reviewOrderId
+                                );
+                            }
+                        });
+                    }
+
                     if (order.customer) {
                         await Notification.create({
                             customer_id: order.customer.id,
@@ -756,6 +775,7 @@ exports.updateDelivery = async (req, res) => {
                         paymentStatus: invoiceOrder.payment_status,
                         totalAmount: `LKR ${Number(invoiceOrder.total_amount || 0).toFixed(2)}`,
                         items: (invoiceOrder.items || []).map(item => ({
+                            itemId: item.item_id,
                             name: item.item?.item_name || 'Product',
                             variantName: item.variant?.variant_name || '',
                             quantity: item.quantity,
@@ -795,6 +815,7 @@ exports.updateDelivery = async (req, res) => {
                         paymentStatus: trackingOrder.payment_status,
                         totalAmount: `LKR ${Number(trackingOrder.total_amount || 0).toFixed(2)}`,
                         items: (trackingOrder.items || []).map(item => ({
+                            itemId: item.item_id,
                             name: item.item?.item_name || 'Product',
                             variantName: item.variant?.variant_name || '',
                             quantity: item.quantity,

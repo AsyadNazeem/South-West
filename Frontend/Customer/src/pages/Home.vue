@@ -501,7 +501,95 @@ const maxAvailablePrice = computed(() => {
 })
 
 // Product filtering and sorting are handled by the backend.
-const visibleProducts = computed(() => products.value)
+// Keep fetched products separate from displayed products.
+const landingColumns = ref(6)
+const landingRows = ref(3)
+
+const landingTarget = computed(() =>
+  landingColumns.value * landingRows.value
+)
+
+const visibleProducts = computed(() => {
+  if (isProductListing.value) return products.value
+
+  const available = products.value.length
+  const columns = landingColumns.value
+  const target = landingTarget.value
+
+  // Allow a partial final row only when the API is exhausted.
+  if (!hasMore.value && available <= target) {
+    return products.value
+  }
+
+  const completeCount =
+    Math.floor(Math.min(available, target) / columns) * columns
+
+  return products.value.slice(0, completeCount)
+})
+
+const canLoadMore = computed(() =>
+  isProductListing.value
+    ? hasMore.value
+    : hasMore.value ||
+      products.value.length > visibleProducts.value.length
+)
+
+function updateLandingColumns(columns) {
+  if (!isProductListing.value && columns > 0) {
+    landingColumns.value = columns
+  }
+}
+
+async function handleLoadMore() {
+  if (loading.value || loadingMore.value) return
+
+  if (isProductListing.value) {
+    await loadProducts(false)
+    return
+  }
+
+  if (error.value) return
+
+  landingRows.value += 3
+  await fillLandingRows()
+}
+
+async function fillLandingRows() {
+  const requestId = latestProductRequest
+
+  while (
+    requestId === latestProductRequest &&
+    !isProductListing.value &&
+    !loading.value &&
+    !loadingMore.value &&
+    !error.value &&
+    hasMore.value &&
+    products.value.length < landingTarget.value
+  ) {
+    const previousCursor = nextCursor.value
+
+    await loadProducts(false)
+
+    // Prevent repeated requests if the cursor does not advance.
+    if (
+      requestId !== latestProductRequest ||
+      error.value ||
+      (hasMore.value && nextCursor.value === previousCursor)
+    ) {
+      break
+    }
+  }
+}
+
+async function retryProducts() {
+  if (isProductListing.value || !products.value.length) {
+    await loadProducts(products.value.length === 0)
+    return
+  }
+
+  error.value = ''
+  await fillLandingRows()
+}
 
 const hasMore = ref(false)
 const nextCursor = ref(null)
@@ -569,6 +657,7 @@ function getFilterId(value) {
 async function loadProducts(reset = true) {
   const requestId = reset ? ++latestProductRequest : latestProductRequest
   if (reset) {
+    landingRows.value = 3
     loadingMore.value = false
     products.value = []
     nextCursor.value = null
@@ -579,6 +668,7 @@ async function loadProducts(reset = true) {
   } else {
     if (loading.value || loadingMore.value || !hasMore.value) return
     loadingMore.value = true
+    error.value = ''
   }
 
   try {
@@ -678,6 +768,16 @@ watch(
     if (showProducts.value) loadProducts(true)
   },
   { immediate: true, deep: true }
+)
+
+watch(
+  [landingTarget, loading, isProductListing],
+  () => {
+    if (!isProductListing.value && !loading.value) {
+      void fillLandingRows()
+    }
+  },
+  { flush: 'post' }
 )
 
 let filterOptionsLoaded = false
@@ -1056,7 +1156,7 @@ onBeforeUnmount(() => {
           v-if="catalogReady && homepageSectionKeys.includes('discount_products') && !isInsertedHomepageSection('discount_products') && activeCategory === 'All Products'"
           :style="{ order: homepageSectionOrder('discount_products') }"
         >
-          <HomeDiscount :products="products" mode="discount" />
+          <HomeDiscount mode="discount" />
         </div>
 
         <div
@@ -1242,16 +1342,17 @@ onBeforeUnmount(() => {
           <ProductGrid
             :products="visibleProducts"
             :loading="loading"
-            :error="error"
-            :view="view"
+            :error="!isProductListing && visibleProducts.length ? '' : error"
+            :view="isProductListing ? view : 'grid'"
+            @columns-change="updateLandingColumns"
           />
 
-          <div v-if="hasMore && !loading" class="load-more-container">
+          <div v-if="canLoadMore && !loading && !error" class="load-more-container">
             <button
               class="load-more-button"
               type="button"
               :disabled="loadingMore"
-              @click="loadProducts(false)"
+              @click="handleLoadMore"
             >
               {{ loadingMore ? 'Loading...' : 'Load More' }}
             </button>
@@ -1261,7 +1362,7 @@ onBeforeUnmount(() => {
             v-if="error"
             class="retry-button"
             type="button"
-            @click="loadProducts(products.length === 0)"
+            @click="retryProducts"
           >
             Try again
           </button>

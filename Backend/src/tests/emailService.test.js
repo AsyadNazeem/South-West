@@ -85,6 +85,9 @@ test('Mailpit uses local SMTP without authentication', async (t) => {
         host: '127.0.0.1',
         port: 1025,
         secure: false,
+        connectionTimeout: 30000,
+        greetingTimeout: 30000,
+        socketTimeout: 120000,
     });
 
     assert.equal(context.sentMessages.length, 1);
@@ -136,6 +139,9 @@ test('Brevo uses its SMTP relay and configured credentials', async (t) => {
             user: 'smtp-login@example.com',
             pass: 'test-smtp-key',
         },
+        connectionTimeout: 30000,
+        greetingTimeout: 30000,
+        socketTimeout: 120000,
     });
 
     assert.match(context.sentMessages[0].subject, /password-change code/i);
@@ -185,6 +191,9 @@ test('generic SMTP remains compatible with existing configuration', async (t) =>
             user: 'user@example.com',
             pass: 'test-password',
         },
+        connectionTimeout: 30000,
+        greetingTimeout: 30000,
+        socketTimeout: 120000,
     });
 });
 
@@ -250,7 +259,7 @@ test('delivery tracking email retains courier and tracking details', async (t) =
     assert.match(message.text, /TRACK-123/);
     assert.match(message.text, /Track Your Order: https:\/\/courier\.example\/track\/TRACK-123/);
     assert.match(message.html, /href="https:\/\/courier\.example\/track\/TRACK-123"/);
-    assert.match(message.html, /Track Your Order/);
+    assert.match(message.html, /Track your order/i);
     assert.match(message.html, /handed over to the courier/);
     assert.doesNotMatch(message.html, /handed over tothe courier/);
 });
@@ -264,7 +273,7 @@ test('tracking email omits the link button when no tracking URL is available', a
         trackingNumber: 'TRACK-456',
         courierName: 'Courier'
     });
-    assert.doesNotMatch(context.sentMessages[0].html, /Track Your Order/);
+    assert.doesNotMatch(context.sentMessages[0].html, /Track your order/i);
     assert.doesNotMatch(context.sentMessages[0].text, /Track Your Order:/);
 });
 
@@ -354,9 +363,9 @@ test('order confirmation uses orders sender and includes order details', async (
     assert.equal(message.to, 'customer@example.com');
     assert.match(message.subject, /SWO-TEST-001/);
     assert.match(message.text, /Test Laptop/);
-    assert.match(message.html, /Your order has been received/);
+    assert.match(message.html, /Thank you for your order!/);
     assert.match(message.html, /Payment status/);
-    assert.match(message.text, /95500\.00/);
+    assert.match(message.text, /\b95,?500\.00\b/);
     assert.equal(message.attachments[0].contentType, 'application/pdf');
     assert.equal(message.attachments[0].filename, 'SWO-TEST-001-Draft-Invoice.pdf');
 });

@@ -46,13 +46,13 @@ function createController(item) {
 test('item creation saves an explicit NEW flag and defaults an omitted value to false', async () => {
     const yes = createController();
     const yesResponse = response();
-    await yes.controller.createItem({ body: { item_name: 'New item', is_new: true }, user: {}, get: () => '' }, yesResponse);
+    await yes.controller.createItem({ body: { item_name: 'New item', shipping_weight: 0.5, shipping_weight_unit: 'kg', is_new: true }, user: {}, get: () => '' }, yesResponse);
     assert.equal(yesResponse.statusCode, 201);
     assert.equal(yes.calls.create.is_new, true);
 
     const no = createController();
     const noResponse = response();
-    await no.controller.createItem({ body: { item_name: 'Regular item' }, user: {}, get: () => '' }, noResponse);
+    await no.controller.createItem({ body: { item_name: 'Regular item', shipping_weight: 0.5, shipping_weight_unit: 'kg' }, user: {}, get: () => '' }, noResponse);
     assert.equal(noResponse.statusCode, 201);
     assert.equal(no.calls.create.is_new, false);
 });
@@ -70,8 +70,9 @@ test('item update allows admins to change the NEW flag to false', async () => {
 test('item create and update reject non-boolean NEW values', async () => {
     const create = createController();
     const createRes = response();
-    await create.controller.createItem({ body: { item_name: 'Product', is_new: 'Yes' } }, createRes);
+    await create.controller.createItem({ body: { item_name: 'Product', shipping_weight: 0.5, shipping_weight_unit: 'kg', is_new: 'Yes' } }, createRes);
     assert.equal(createRes.statusCode, 400);
+    assert.equal(create.calls.create, null);
     assert.equal(create.calls.rolledBack, true);
 
     const update = createController({ id: 5, is_new: false });

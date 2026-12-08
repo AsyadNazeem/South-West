@@ -6,7 +6,7 @@ const proxyquire = require('proxyquire').noCallThru();
 // Synthetic V1 contract transcribed from the Phase A baseline. Deliberately
 // independent of the service's headers, template generator and sample data.
 const productHeaders = ['Product Name', 'Category', 'Brand', 'Item Type', 'Unit of Measure',
-    'Warranty', 'Condition', 'Shipping Weight (kg)', 'Description', 'Active Status', 'Mark as New'];
+    'Warranty', 'Condition', 'Shipping Weight', 'Description', 'Active Status', 'Mark as New', 'Shipping Weight Unit'];
 const variantHeaders = ['Product Name', 'Variant Name', 'Cost Price', 'Selling Price', 'Cash Price',
     'Card Price', 'Koko Price', 'Mintpay Price', 'Stock Quantity', 'Reorder Quantity',
     'Stock Location', 'Default Variant', 'QuickBooks Item Code'];
@@ -18,8 +18,8 @@ function workbook() {
     validation.state = 'veryHidden';
     products.addRow(productHeaders);
     variants.addRow(variantHeaders);
-    products.addRow(['Cable', 'Accessories', 'Example', 'Cable type', 'Each', '', 'New', 0.2, '', 'Active', 'Yes']);
-    products.addRow(['Adapter', 'Accessories', 'Example', 'Cable type', '', '', 'New', 1, '', 'Inactive', 'No']);
+    products.addRow(['Cable', 'Accessories', 'Example', 'Cable type', 'Each', '', 'New', 200, '', 'Active', 'Yes', 'g']);
+    products.addRow(['Adapter', 'Accessories', 'Example', 'Cable type', '', '', 'New', 1, '', 'Inactive', 'No', 'kg']);
     variants.addRow(['Cable', 'Short', 1.01, 2.22, 2.23, 2.24, 2.25, 2.26, 3.125, 1.5, 'Online', '', '0001']);
     variants.addRow(['Adapter', 'Single', null, 0, 0, 0, 0, 0, 0, 2, 'Online', '', '']);
     variants.addRow(['  CABLE ', 'Long', null, 4, 4, 4, 4, 4, 0, 0, '', 'Yes', '']);

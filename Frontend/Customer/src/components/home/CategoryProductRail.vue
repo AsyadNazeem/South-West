@@ -4,13 +4,18 @@ import api from '@/services/api'
 import ProductCard from '@/components/products/ProductCard.vue'
 
 const props = defineProps({
-  category: { type: Object, required: true },
+  category: { type: Object, default: null },
+  offers: { type: Boolean, default: false },
   // Flat list of all categories (used to include sub-categories)
   allCategories: { type: Array, default: () => [] },
   limit: { type: Number, default: 12 },
 })
 
 const emit = defineEmits(['select-category'])
+
+const railTitle = computed(() =>
+  props.offers ? 'Our Offers' : props.category?.name
+)
 
 const root = ref(null)
 const track = ref(null)
@@ -51,12 +56,18 @@ async function load() {
         paginate: 1,
         limit: props.limit,
         sort: 'relevance',
-        categoryIds: Array.from(getDescendantIds(props.category.id)).join(','),
+        ...(props.offers
+          ? { offers: 1 }
+          : {
+              categoryIds: Array.from(
+                getDescendantIds(props.category.id)
+              ).join(','),
+            }),
       },
     })
     products.value = Array.isArray(response.data?.data) ? response.data.data : []
   } catch (err) {
-    console.error(`Failed to load rail for category ${props.category.id}:`, err)
+    console.error(`Failed to load ${railTitle.value} rail:`, err)
     failed.value = true
   } finally {
     loading.value = false
@@ -115,12 +126,30 @@ onBeforeUnmount(() => {
     v-if="visible && !failed"
     ref="root"
     class="category-rail"
-    :aria-label="`${category.name} products`"
+    :aria-label="`${railTitle} products`"
   >
     <header class="rail-header">
-      <h2>{{ category.name }}</h2>
+      <h2>{{ railTitle }}</h2>
+
+      <RouterLink
+        v-if="offers"
+        to="/offers"
+        class="rail-view-all"
+      >
+        View all
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path
+            d="M5 12h14m-6-6 6 6-6 6"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+      </RouterLink>
 
       <button
+        v-else
         type="button"
         class="rail-view-all"
         @click="emit('select-category', category)"
@@ -143,7 +172,7 @@ onBeforeUnmount(() => {
         v-show="canScrollLeft"
         type="button"
         class="rail-arrow rail-prev"
-        :aria-label="`Scroll ${category.name} left`"
+        :aria-label="`Scroll ${railTitle} left`"
         @click="scrollByPage(-1)"
       >
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -184,7 +213,7 @@ onBeforeUnmount(() => {
         v-show="canScrollRight"
         type="button"
         class="rail-arrow rail-next"
-        :aria-label="`Scroll ${category.name} right`"
+        :aria-label="`Scroll ${railTitle} right`"
         @click="scrollByPage(1)"
       >
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -222,6 +251,7 @@ onBeforeUnmount(() => {
 }
 
 .rail-view-all {
+  text-decoration: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;

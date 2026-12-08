@@ -219,6 +219,25 @@ const updatePaymentStatus = async (req, res) => {
                     { transaction, fields: ['status'] }
                 );
 
+                if (process.env.REVIEW_EMAIL_ENABLED === 'true') {
+                    const reviewOrderId = order.id;
+
+                    transaction.afterCommit(async () => {
+                        try {
+                            const { scheduleReviewInvitation } = require(
+                                '../services/reviewInvitationService'
+                            );
+
+                            await scheduleReviewInvitation(reviewOrderId);
+                        } catch {
+                            console.error(
+                                '[REVIEW EMAIL] Scheduling failed for order:',
+                                reviewOrderId
+                            );
+                        }
+                    });
+                }
+
                 if (order.customer) {
                     await Notification.create({
                         customer_id: order.customer.id,

@@ -5,10 +5,19 @@ const assert = require('node:assert/strict');
 const proxyquire = require('proxyquire').noCallThru();
 const sequelizeLibrary = require('sequelize');
 
-function createHarness({ count = 0, rows = [] } = {}) {
-    const calls = { paginated: null, legacy: null };
+function createHarness({ count = 0, rows = [], statistics = [] } = {}) {
+    const calls = { paginated: null, legacy: null, statistics: [] };
     const models = {
-        sequelize: {},
+        sequelize: {
+            query: async (sql, options) => {
+                calls.statistics.push({ sql, options });
+                return [statistics.filter(row =>
+                    options.replacements.customerIds.some(
+                        id => String(id) === String(row.customer_id)
+                    )
+                ), {}];
+            },
+        },
         Customer: {
             findAndCountAll: async options => {
                 calls.paginated = options;
@@ -60,7 +69,7 @@ function customer(overrides = {}) {
         addresses: [{ id: 99, address_line_1: 'private address' }],
         ...overrides,
     };
-    return { toJSON: () => values };
+    return { id: values.id, toJSON: () => values };
 }
 
 test('paginated customer listing returns selected first-page rows and metadata', async () => {
@@ -88,6 +97,7 @@ test('paginated customer listing returns selected first-page rows and metadata',
         mobile: '0771234567',
         orders: 0,
         total_spent: 0,
+        unresolved_refund_orders: 0,
         status: 'active',
         created_at: '2025-01-01T00:00:00.000Z',
     });
@@ -152,9 +162,48 @@ test('requests without pagination retain the legacy response and address include
             mobile: '0771234567',
             orders: 0,
             total_spent: 0,
+            unresolved_refund_orders: 0,
             status: 'active',
         }],
     });
+});
+
+test('customer listing returns online order statistics and zero defaults', async () => {
+    const { controller, calls, response } = createHarness({
+        count: 2,
+        rows: [customer(), customer({ id: 2 })],
+        statistics: [{
+            customer_id: '3',
+            orders: '4',
+            total_spent: '12500.50',
+            unresolved_refund_orders: '1',
+        }],
+    });
+
+    await controller.getCustomers({
+        query: { paginate: '1', page: '1', pageSize: '2' },
+    }, response);
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(calls.statistics.length, 1);
+    assert.deepEqual(
+        calls.statistics[0].options.replacements.customerIds,
+        [3, 2]
+    );
+    assert.match(
+        calls.statistics[0].sql,
+        /o.order_type = 'online'/
+    );
+
+    const [first, second] = response.body.data;
+
+    assert.equal(first.orders, 4);
+    assert.equal(first.total_spent, 12500.50);
+    assert.equal(first.unresolved_refund_orders, 1);
+
+    assert.equal(second.orders, 0);
+    assert.equal(second.total_spent, 0);
+    assert.equal(second.unresolved_refund_orders, 0);
 });
 
 test('customer list route retains authentication and view permission', () => {

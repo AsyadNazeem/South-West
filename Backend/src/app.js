@@ -139,7 +139,7 @@ app.use(cors({
 app.use(express.json({ limit: '100kb' }));
 
 app.use((req, res, next) => {
-    console.log(`[REQUEST] ${req.method} ${req.url}`);
+    console.log(`[REQUEST] ${req.method} ${req.path}`);
     next();
 });
 
@@ -253,6 +253,10 @@ app.use('/api/store/website-theme', websiteThemeRoutes);
 app.use('/api/website-themes', websiteThemeAdminRoutes);
 app.use('/api/store/brands', storeBrandRoutes);
 app.use('/api/customer-reviews', customerProductReviewRoutes);
+app.use(
+    '/api/review-email',
+    require('./routes/reviewEmailOptOutRoutes')
+);
 
 app.use('/api/reports', reportRoutes);
 
@@ -278,9 +282,50 @@ async function startServer() {
         console.log("✅ MySQL database connected successfully");
 
         if (process.env.WARRANTY_MAIL_WORKER !== 'cron') require('../scripts/warranty-mail').startWorker();
-        app.listen(PORT, () => {
+        const reviewWorker = require('../scripts/review-email');
+        reviewWorker.startWorker();
+
+        const server = app.listen(PORT, () => {
             console.log(`🚀 South West Backend running on port ${PORT}`);
         });
+
+        let shuttingDown = false;
+
+        async function shutdown() {
+            if (shuttingDown) return;
+            shuttingDown = true;
+
+            const timeout = setTimeout(() => {
+                console.error('[SHUTDOWN] Grace period exceeded');
+                process.exit(1);
+            }, 180000);
+
+            timeout.unref();
+
+            try {
+                const serverClosed = new Promise((resolve, reject) => {
+                    server.close(error => {
+                        if (error) reject(error);
+                        else resolve();
+                    });
+                });
+
+                await Promise.all([
+                    reviewWorker.stopWorker(),
+                    serverClosed
+                ]);
+
+                clearTimeout(timeout);
+                process.exit(0);
+            } catch {
+                clearTimeout(timeout);
+                console.error('[SHUTDOWN] Graceful shutdown failed');
+                process.exit(1);
+            }
+        }
+
+        process.once('SIGTERM', shutdown);
+        process.once('SIGINT', shutdown);
     } catch (error) {
         console.error("❌ Unable to connect to MySQL:");
         console.error(error.message);

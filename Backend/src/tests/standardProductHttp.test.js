@@ -84,7 +84,7 @@ test('registered validation and error download preserve original cells and ident
     const preview = await response.json();
     assert.equal(preview.counts.invalid, 1);
     assert.equal(preview.rows[0].status, 'Invalid');
-    assert.ok(preview.workbookErrors.some(issue => issue.column === 'Shipping Weight (kg)'));
+    assert.ok(preview.workbookErrors.some(issue => issue.column === 'Shipping Weight'));
     assert.equal((await confirm(preview.importId, { confirm: true })).status, 422);
     const url = '/' + preview.importId + '/errors';
     assert.equal((await request(url, 'colleague')).status, 404);
@@ -98,7 +98,7 @@ test('registered validation and error download preserve original cells and ident
     assert.equal(result.getWorksheet('Products').getCell('I2').value, description);
     const report = result.getWorksheet('Import Error Report');
     assert.deepEqual(report.getRow(1).values.slice(1), ['Worksheet', 'Excel Row', 'Column', 'Problem', 'Suggested correction']);
-    assert.deepEqual(report.getRow(2).values.slice(1, 4), ['Products', 2, 'Shipping Weight (kg)']);
+    assert.deepEqual(report.getRow(2).values.slice(1, 4), ['Products', 2, 'Shipping Weight']);
     assert.match(report.getCell('D2').value, /positive number/);
     assert.ok(report.getCell('E2').value);
 });
@@ -377,7 +377,7 @@ test('recovery does not bypass mandatory business validation', async t => {
 
     assert.ok(
         newPreview.workbookErrors.some(
-            issue => issue.column === 'Shipping Weight (kg)'
+            issue => issue.column === 'Shipping Weight'
         )
     );
 

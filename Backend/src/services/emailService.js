@@ -72,6 +72,10 @@ function getTransporter(senderKey = 'noreply') {
         throw new Error(`Unsupported email provider: ${provider}`);
     }
 
+    config.connectionTimeout = 30000;
+    config.greetingTimeout = 30000;
+    config.socketTimeout = 120000;
+
     const transporter = nodemailer.createTransport(config);
     transporters.set(senderKey, transporter);
 
@@ -90,6 +94,8 @@ function getSender(senderKey = 'noreply') {
 }
 
 async function sendEmail(senderKey, message) {
+    message = await embedEmailProductImages(message);
+
     return getTransporter(senderKey).sendMail({
         ...message,
         from: getSender(senderKey)
@@ -102,9 +108,168 @@ function escapeHtml(value) {
     })[character]);
 }
 
+function emailButton(label, url) {
+    return `
+        <table role="presentation" cellspacing="0" cellpadding="0"
+            style="margin:24px 0">
+            <tr>
+                <td bgcolor="#193c32" style="border-radius:8px">
+                    <a href="${escapeHtml(url)}"
+                        style="display:inline-block;padding:14px 26px;
+                        color:#ffffff;font-size:14px;font-weight:bold;
+                        text-decoration:none;border-radius:8px">
+                        ${escapeHtml(label)}
+                    </a>
+                </td>
+            </tr>
+        </table>`;
+}
+
 function brandedEmail({ heading, preheader, body }) {
-    const logo = process.env.SOUTH_WEST_LOGO_URL || 'https://southwest.lk/SWLogo.png';
-    return `<!doctype html><html><body style="margin:0;background:#f5f6f4;font-family:Arial,sans-serif;color:#252a27"><div style="display:none;max-height:0;overflow:hidden">${escapeHtml(preheader || heading)}</div><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f5f6f4;padding:24px 12px"><tr><td align="center"><table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#fff;border-radius:8px;overflow:hidden"><tr><td style="background:#193c32;padding:20px 28px"><img src="${escapeHtml(logo)}" alt="South West" width="150" style="display:block;max-width:150px;height:auto"></td></tr><tr><td style="padding:28px"><h1 style="font-size:22px;line-height:1.3;margin:0 0 20px;color:#193c32">${escapeHtml(heading)}</h1>${body}<p style="border-top:1px solid #e4e8e5;padding-top:18px;margin:28px 0 0;color:#68716c;font-size:13px;line-height:1.6">South West · <a href="https://southwest.lk" style="color:#193c32">southwest.lk</a><br>For help, contact support@southwest.lk</p></td></tr></table></td></tr></table></body></html>`;
+    const logo = process.env.SOUTH_WEST_LOGO_URL ||
+        'https://southwest.lk/SWLogo.png';
+
+    return `<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>${escapeHtml(heading)}</title>
+    <style>
+        body, table, td, a {
+            font-family: Arial, Helvetica, sans-serif;
+        }
+        table {
+            border-spacing: 0;
+        }
+        img {
+            border: 0;
+            max-width: 100%;
+        }
+        a {
+            color: #193c32;
+        }
+        @media only screen and (max-width: 600px) {
+            .sw-outer {
+                padding: 12px 8px !important;
+            }
+            .sw-content {
+                padding: 22px 18px !important;
+            }
+            .sw-heading {
+                font-size: 23px !important;
+            }
+        }
+    </style>
+</head>
+<body style="margin:0;padding:0;background:#f5f6f4;
+    color:#252a27;font-family:Arial,Helvetica,sans-serif">
+
+    <div style="display:none;max-height:0;overflow:hidden;
+        opacity:0;mso-hide:all">
+        ${escapeHtml(preheader || heading)}
+    </div>
+
+    <table role="presentation" width="100%" cellpadding="0"
+        cellspacing="0" bgcolor="#f5f6f4">
+        <tr>
+            <td align="center" class="sw-outer"
+                style="padding:32px 12px">
+
+                <table role="presentation" width="640"
+                    cellpadding="0" cellspacing="0"
+                    style="width:100%;max-width:640px;
+                    background:#ffffff;border:1px solid #e4e8e5;
+                    border-radius:12px;overflow:hidden">
+
+                    <tr>
+                        <td bgcolor="#193c32" height="5"
+                            style="font-size:0;line-height:0">
+                            &nbsp;
+                        </td>
+                    </tr>
+
+                    <tr>
+                        <td align="center" bgcolor="#193c32"
+                            style="background:#193c32;padding:26px 24px;
+                            border-bottom:1px solid #e4e8e5">
+
+                            <a href="https://southwest.lk"
+                                style="text-decoration:none">
+                                <img src="${escapeHtml(logo)}"
+                                    alt="South West" width="165"
+                                    style="display:block;width:165px;
+                                    max-width:100%;height:auto;
+                                    color:#ffffff;font-size:22px;
+                                    font-weight:bold">
+                            </a>
+
+                        </td>
+                    </tr>
+
+                    <tr>
+                        <td class="sw-content"
+                            style="padding:30px 32px;
+                            font-size:15px;line-height:1.7;
+                            overflow-wrap:break-word">
+
+                            <h1 class="sw-heading"
+                                style="font-size:26px;
+                                line-height:1.3;font-weight:700;
+                                color:#193c32;margin:0 0 22px">
+                                ${escapeHtml(heading)}
+                            </h1>
+
+                            ${body}
+
+                        </td>
+                    </tr>
+
+                    <tr>
+                        <td bgcolor="#f1f5f2" align="center"
+                            style="padding:24px 20px;
+                            border-top:1px solid #e4e8e5">
+
+                            <p style="margin:0 0 8px;
+                                font-size:14px;font-weight:bold;
+                                color:#193c32">
+                                Need assistance?
+                            </p>
+
+                            <p style="margin:0 0 12px;
+                                font-size:13px;line-height:1.7;
+                                color:#68716c">
+                                Our customer support team is here to help.
+                                <br>
+                                <a href="mailto:support@southwest.lk"
+                                    style="color:#193c32">
+                                    support@southwest.lk
+                                </a>
+                            </p>
+
+                            <a href="https://southwest.lk"
+                                style="color:#193c32;font-size:13px;
+                                font-weight:bold;text-decoration:none">
+                                Visit South West
+                            </a>
+
+                        </td>
+                    </tr>
+
+                </table>
+
+                <p style="margin:18px 0 0;font-size:12px;
+                    color:#68716c;text-align:center">
+                    &copy; ${new Date().getFullYear()} South West.
+                    All rights reserved.
+                </p>
+
+            </td>
+        </tr>
+    </table>
+</body>
+</html>`;
 }
 
 async function sendVerificationCode(email, code, purpose) {
@@ -155,6 +320,34 @@ async function sendCustomerPasswordSetupInvitation(
     await sendEmail('noreply', {
         to: email,
         subject: 'Set up your South West customer account',
+        html: brandedEmail({
+            heading: 'Welcome to South West',
+            preheader: 'Set up your South West customer account.',
+            body: `
+                <p>Welcome! Set up your password to access your customer account.</p>
+
+                <div style="background:#f1f5f2;border:1px solid #e4e8e5;
+                    border-radius:8px;padding:18px;margin:20px 0">
+                    <p style="margin:0;color:#68716c;font-size:13px">
+                        Customer code
+                    </p>
+                    <p style="margin:6px 0 0;color:#193c32;
+                        font-size:20px;font-weight:bold">
+                        ${escapeHtml(customerCode)}
+                    </p>
+                </div>
+
+                ${emailButton('Set up your password', setupUrl.toString())}
+
+                <p style="font-size:14px">
+                    This link expires in 10 minutes and can only be used once.
+                </p>
+
+                <p style="font-size:13px;color:#68716c">
+                    If you were not expecting this invitation,
+                    you can ignore this email.
+                </p>`
+        }),
         text: [
             'Welcome to South West!',
             '',
@@ -183,7 +376,7 @@ async function sendCustomerPasswordReset(email, token) {
         html: brandedEmail({
             heading: 'Reset your password',
             preheader: 'A password reset was requested for your South West account.',
-            body: `<p style="font-size:15px;line-height:1.6">Use the button below to choose a new password. This link expires in 20 minutes and can only be used once.</p><p style="margin:24px 0"><a href="${escapeHtml(resetUrl.toString())}" style="display:inline-block;background:#193c32;color:#fff;text-decoration:none;padding:13px 22px;border-radius:5px;font-weight:bold">Reset password</a></p><p style="font-size:14px;line-height:1.6">If you did not request a password reset, you can ignore this email.</p>`
+            body: `<p style="font-size:15px;line-height:1.6">Use the button below to choose a new password. This link expires in 20 minutes and can only be used once.</p>${emailButton('Reset password', resetUrl.toString())}<p style="font-size:14px;line-height:1.6">If you did not request a password reset, you can ignore this email.</p>`
         }),
         text: [
             'A password reset was requested for your South West account.',
@@ -257,6 +450,374 @@ function formatOrderDetails({
     ].join('\n');
 }
 
+
+function emailMoney(value) {
+    const amount = Number(value ?? 0);
+
+    return Number.isFinite(amount)
+        ? 'LKR ' + amount.toLocaleString('en-LK', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        })
+        : 'Not available';
+}
+
+function emailPaymentMethod(value) {
+    const key = String(value || '').trim().toLowerCase();
+
+    if (['cash', 'cod', 'cash_on_delivery'].includes(key)) {
+        return 'Cash on Delivery';
+    }
+
+    return emailStatusLabel(value);
+}
+
+function emailStatusLabel(value) {
+    return String(value || 'Not provided')
+        .replace(/_/g, ' ')
+        .replace(/\b\w/g, char => char.toUpperCase());
+}
+
+function emailSectionHeading(label) {
+    return `<h2 style="font-size:17px;line-height:1.4;
+        color:#193c32;margin:26px 0 12px;font-weight:bold">
+        ${escapeHtml(label)}</h2>`;
+}
+
+function emailDetailRow(label, value, highlight = false) {
+    return `<tr>
+        <td style="padding:7px 0;font-size:13px;color:#68716c;
+            vertical-align:top">${escapeHtml(label)}</td>
+        <td align="right" style="padding:7px 0 7px 12px;
+            font-size:13px;vertical-align:top;
+            color:${highlight ? '#193c32' : '#252a27'};
+            font-weight:${highlight ? 'bold' : 'normal'};
+            overflow-wrap:anywhere">${escapeHtml(value)}</td>
+    </tr>`;
+}
+
+function emailInformationCard(rows) {
+    return `<table role="presentation" width="100%"
+        cellpadding="0" cellspacing="0"
+        style="background:#f1f5f2;border:1px solid #e4e8e5;
+        border-radius:8px;margin:12px 0">
+        <tr><td style="padding:12px 16px">
+            <table role="presentation" width="100%"
+                cellpadding="0" cellspacing="0">${rows}</table>
+        </td></tr>
+    </table>`;
+}
+
+
+function emailQuantity(value) {
+    const number = Number(value);
+    return value != null && Number.isFinite(number)
+        ? String(number)
+        : String(value ?? '');
+}
+
+function emailFormattedMoney(value) {
+    if (value == null || value === '') return 'Not available';
+
+    const normalized = String(value)
+        .replace(/^LKR\s*/i, '')
+        .replace(/,/g, '')
+        .trim();
+
+    return normalized !== '' && Number.isFinite(Number(normalized))
+        ? emailMoney(Number(normalized))
+        : String(value);
+}
+
+async function embedEmailProductImages(message) {
+    if (typeof message.html !== 'string') return message;
+
+    const fs = require('fs/promises');
+    const path = require('path');
+    const { randomUUID } = require('crypto');
+    const { UPLOAD_ROOT } = require('../utils/fileStorage');
+
+    let html = message.html;
+    const attachments = [...(message.attachments || [])];
+
+    const matches = [...html.matchAll(
+        /<img\b[^>]*data-sw-product-image="true"[^>]*>/gi
+    )];
+
+    if (!matches.length) return message;
+
+    const cache = new Map();
+    let embeddedCount = 0;
+
+    for (const match of matches) {
+        const tag = match[0];
+        const src = tag.match(/\bsrc="([^"]+)"/i);
+        let replacement = '';
+
+        try {
+            if (!src) throw new Error('Missing image source');
+
+            const url = new URL(src[1].replace(/&amp;/g, '&'));
+
+            if (url.protocol !== 'https:' ||
+                !url.pathname.startsWith('/uploads/items/images/')) {
+                throw new Error('Invalid product image URL');
+            }
+
+            const relative = decodeURIComponent(
+                url.pathname.slice('/uploads/'.length)
+            );
+
+            if (!cache.has(relative)) {
+                if (embeddedCount >= 20) {
+                    throw new Error('Email image limit reached');
+                }
+
+                const root = await fs.realpath(UPLOAD_ROOT);
+                const candidate = path.resolve(root, relative);
+                const actual = await fs.realpath(candidate);
+
+                if (!actual.startsWith(root + path.sep)) {
+                    throw new Error('Invalid upload path');
+                }
+
+                const stat = await fs.stat(actual);
+
+                if (!stat.isFile() || stat.size > 20 * 1024 * 1024) {
+                    throw new Error('Invalid image file size');
+                }
+
+                const sharp = require('sharp');
+
+                const buffer = await sharp(actual, {
+                    limitInputPixels: 40000000
+                })
+                    .rotate()
+                    .resize(160, 160, {
+                        fit: 'contain',
+                        background: '#ffffff'
+                    })
+                    .flatten({ background: '#ffffff' })
+                    .jpeg({ quality: 80 })
+                    .toBuffer();
+
+                const cid = randomUUID() + '@southwest.lk';
+
+                attachments.push({
+                    filename: 'product-' + randomUUID() + '.jpg',
+                    content: buffer,
+                    contentType: 'image/jpeg',
+                    contentDisposition: 'inline',
+                    cid
+                });
+
+                cache.set(relative, cid);
+                embeddedCount++;
+            }
+
+            replacement = tag.replace(
+                src[0],
+                'src="cid:' + cache.get(relative) + '"'
+            );
+
+        } catch {
+            replacement = '<span style="display:block;width:64px;' +
+                'height:64px;background:#f1f5f2;border-radius:6px">' +
+                '</span>';
+        }
+
+        html = html.replace(tag, replacement);
+    }
+
+    return {
+        ...message,
+        html,
+        attachments
+    };
+}
+
+function emailProductImage(value) {
+    if (!value) return '';
+
+    try {
+        const url = new URL(String(value));
+
+        if (url.protocol !== 'https:') return '';
+        if (url.username || url.password) return '';
+
+        return url.href;
+    } catch {
+        return '';
+    }
+}
+
+function renderEmailItems(items, formatted = false) {
+    if (!Array.isArray(items) || !items.length) {
+        return '<p>No item details available.</p>';
+    }
+
+    const rows = items.map(item => {
+        const image = emailProductImage(item.imageUrl);
+
+        const imageCell = image
+            ? `<td width="64" valign="top"
+                style="padding:14px 12px 14px 0;
+                border-bottom:1px solid #e4e8e5">
+                <img data-sw-product-image="true" src="${escapeHtml(image)}"
+                    alt="Product"
+                    width="64" style="display:block;width:64px;
+                    height:auto;border-radius:6px">
+               </td>`
+            : '';
+
+        return `<tr>
+            ${imageCell}
+            <td valign="top"
+                ${image ? '' : 'colspan="2"'}
+                style="padding:14px 8px 14px 0;
+                border-bottom:1px solid #e4e8e5">
+                <div style="font-size:14px;font-weight:bold;
+                    line-height:1.5;color:#252a27">
+                    ${escapeHtml(item.name || 'Product')}
+                </div>
+                ${item.variantName ? `<div style="font-size:12px;
+                    color:#68716c;margin-top:3px">
+                    ${escapeHtml(item.variantName)}</div>` : ''}
+                <div style="font-size:12px;color:#68716c;margin-top:5px">
+                    Qty: ${escapeHtml(emailQuantity(item.quantity))}
+                    ${item.unitPrice != null
+                        ? ` &times; ${escapeHtml(emailMoney(item.unitPrice))}`
+                        : ''}
+                </div>
+            </td>
+            <td align="right" valign="top"
+                style="padding:14px 0 14px 8px;
+                border-bottom:1px solid #e4e8e5;
+                font-size:13px;font-weight:bold;color:#193c32">
+                ${escapeHtml(formatted
+                    ? emailFormattedMoney(item.lineTotal)
+                    : emailMoney(item.lineTotal))}
+            </td>
+        </tr>`;
+    }).join('');
+
+    return `<table role="presentation" width="100%"
+        cellpadding="0" cellspacing="0">
+        <tr bgcolor="#f1f5f2">
+            <td colspan="2" style="padding:10px;
+                font-size:12px;color:#193c32;font-weight:bold">
+                PRODUCT
+            </td>
+            <td align="right" style="padding:10px;
+                font-size:12px;color:#193c32;font-weight:bold">
+                AMOUNT
+            </td>
+        </tr>
+        ${rows}
+    </table>`;
+}
+
+function renderOrderEmailDetails(details) {
+    const address = details.address || {};
+
+    const addressLines = [
+        address.recipient_name,
+        address.phone,
+        address.address_line_1,
+        address.address_line_2,
+        address.city,
+        address.state,
+        address.postal_code,
+        address.country
+    ].filter(Boolean);
+
+    const date = details.orderDate
+        ? new Date(details.orderDate)
+        : null;
+
+    const dateText = date && Number.isFinite(date.getTime())
+        ? date.toLocaleString('en-GB', {
+            timeZone: 'Asia/Colombo',
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true
+        })
+        : '';
+
+    return `
+        ${emailInformationCard(
+            emailDetailRow('Order number', details.orderNumber, true) +
+            (dateText ? emailDetailRow('Order date', dateText) : '') +
+            emailDetailRow('Order status', 'Received')
+        )}
+
+        ${emailSectionHeading('Order items')}
+        ${renderEmailItems(details.items)}
+
+        ${emailSectionHeading('Payment summary')}
+
+        <table role="presentation" width="100%"
+            cellpadding="0" cellspacing="0">
+            ${emailDetailRow('Subtotal', emailMoney(details.subtotal))}
+            ${emailDetailRow('Discount',
+                Number(details.discountAmount || 0) > 0
+                    ? '- ' + emailMoney(details.discountAmount)
+                    : emailMoney(0))}
+            ${emailDetailRow('Delivery',
+                emailMoney(details.normalDeliveryAmount
+                    ?? details.shippingAmount))}
+            ${Number(details.additionalShippingAmount || 0) > 0
+                ? emailDetailRow('Additional shipping',
+                    emailMoney(details.additionalShippingAmount))
+                : ''}
+        </table>
+
+        <table role="presentation" width="100%"
+            cellpadding="0" cellspacing="0"
+            bgcolor="#193c32" style="border-radius:8px;margin:14px 0">
+            <tr>
+                <td style="padding:16px;color:#ffffff;
+                    font-size:14px;font-weight:bold">Order total</td>
+                <td align="right" style="padding:16px;color:#ffffff;
+                    font-size:20px;font-weight:bold">
+                    ${escapeHtml(emailMoney(details.totalAmount))}
+                </td>
+            </tr>
+        </table>
+
+        ${emailInformationCard(
+            emailDetailRow('Payment method',
+                emailPaymentMethod(details.paymentMethod), true) +
+            emailDetailRow('Payment status',
+                emailStatusLabel(details.paymentStatus))
+        )}
+
+        ${emailSectionHeading('Customer details')}
+
+        ${emailInformationCard(
+            emailDetailRow('Name', details.customerName || 'Customer') +
+            emailDetailRow('Email', details.customerEmail || 'Not provided') +
+            emailDetailRow('Phone',
+                details.phone || address.phone || 'Not provided')
+        )}
+
+        ${emailSectionHeading('Delivery address')}
+
+        <table role="presentation" width="100%"
+            cellpadding="0" cellspacing="0"
+            style="border:1px solid #e4e8e5;border-radius:8px">
+            <tr><td style="padding:16px;font-size:14px;
+                line-height:1.7;color:#252a27">
+                ${addressLines.length
+                    ? addressLines.map(escapeHtml).join('<br>')
+                    : 'Delivery address not available'}
+            </td></tr>
+        </table>`;
+}
+
 async function sendOrderConfirmationEmail(details) {
     if (!details.customerEmail) {
         throw new Error('Customer email is missing');
@@ -266,9 +827,27 @@ async function sendOrderConfirmationEmail(details) {
         to: details.customerEmail,
         subject: `South West order confirmation: ${details.orderNumber}`,
         html: brandedEmail({
-            heading: 'Your order has been received',
+            heading: 'Thank you for your order!',
             preheader: `Order ${details.orderNumber} confirmation`,
-            body: `<p style="font-size:15px;line-height:1.6">Hi ${escapeHtml(details.customerName || 'Customer')}, thank you for shopping with South West. Your order <strong>${escapeHtml(details.orderNumber)}</strong> has been received.</p><div style="background:#f1f5f2;border-left:4px solid #193c32;padding:14px 16px;margin:20px 0"><strong>Payment method:</strong> ${escapeHtml(details.paymentMethod || 'Not provided')}<br><strong>Payment status:</strong> ${escapeHtml(details.paymentStatus || 'Unpaid')}</div><pre style="white-space:pre-wrap;font:14px/1.6 Arial,sans-serif;background:#fafbf9;padding:16px;border:1px solid #e6eae7;border-radius:5px">${escapeHtml(formatOrderDetails(details))}</pre><p style="font-size:14px;line-height:1.6">We will keep you updated on your order.</p>`
+            body: `
+                <p style="font-size:15px;line-height:1.7">
+                    Hi ${escapeHtml(details.customerName || 'Customer')},
+                    thank you for shopping with South West!
+                    We have received your order successfully.
+                </p>
+
+                ${renderOrderEmailDetails(details)}
+
+                ${details.invoiceAttachment
+                    ? '<p style="font-size:13px;color:#68716c">Your invoice is attached to this email.</p>'
+                    : ''}
+
+                <p style="font-size:14px;margin-top:24px">
+                    We will keep you updated on the progress of your order.
+                </p>
+
+                ${emailButton('Visit South West', 'https://southwest.lk')}
+    `
         }),
         attachments: details.invoiceAttachment ? [details.invoiceAttachment] : undefined,
         text: [
@@ -302,7 +881,18 @@ async function sendAdminNewOrderEmail(details) {
         html: brandedEmail({
             heading: 'New order received',
             preheader: `New South West order ${details.orderNumber}`,
-            body: `<pre style="white-space:pre-wrap;font:14px/1.6 Arial,sans-serif">${escapeHtml(formatOrderDetails(details))}</pre>`
+            body: `
+                <p style="font-size:15px;line-height:1.7">
+                    A new online order has been received
+                    and is ready for review.
+                </p>
+
+                ${renderOrderEmailDetails(details)}
+
+                <p style="font-size:13px;color:#68716c;margin-top:24px">
+                    Automated South West order notification.
+                </p>
+    `
         }),
         text: [
             'A new order has been placed.',
@@ -310,6 +900,94 @@ async function sendAdminNewOrderEmail(details) {
             formatOrderDetails(details)
         ].join('\n')
     });
+}
+
+
+async function enrichStatusEmailDetails(details) {
+    if (!details || !Array.isArray(details.items)) return details;
+    const { getOrderEmailImages } = require('./orderEmailImageService');
+    const images = await getOrderEmailImages(details.items.map(item => item.itemId));
+    return { ...details, items: details.items.map(item => ({
+        ...item, imageUrl: item.imageUrl || images.get(String(item.itemId)) || null
+    })) };
+}
+
+function renderEmailStatusDetails(details) {
+    if (!details) return '';
+
+    return `
+        ${emailSectionHeading('Order items')}
+        ${renderEmailItems(details.items, true)}
+
+        ${emailSectionHeading('Payment summary')}
+        ${emailInformationCard(
+            emailDetailRow(
+                'Payment method',
+                emailPaymentMethod(details.paymentMethod)
+            ) +
+            emailDetailRow(
+                'Payment status',
+                emailStatusLabel(details.paymentStatus)
+            ) +
+            emailDetailRow(
+                'Order total',
+                emailFormattedMoney(details.totalAmount),
+                true
+            )
+        )}
+    `;
+}
+
+function renderEmailTrackingDetails(
+    courierName,
+    trackingNumber,
+    expectedDeliveryText
+) {
+    return `
+        ${emailSectionHeading('Delivery information')}
+        ${emailInformationCard(
+            emailDetailRow(
+                'Courier',
+                courierName || 'Not available'
+            ) +
+            emailDetailRow(
+                'Tracking number',
+                trackingNumber || 'Not available',
+                true
+            ) +
+            emailDetailRow(
+                'Expected delivery',
+                expectedDeliveryText || 'Not available'
+            )
+        )}
+    `;
+}
+
+function emailStatusBanner(status) {
+    const label = String(status || 'Order update');
+    const negative = /cancel|return|reject|fail/i.test(label);
+    const completed = /complete|delivered/i.test(label);
+
+    const background = negative
+        ? '#fdf2f2'
+        : completed ? '#e8f4ec' : '#f1f5f2';
+
+    const color = negative ? '#9b3434' : '#193c32';
+
+    return `
+        <table role="presentation" width="100%"
+            cellpadding="0" cellspacing="0"
+            style="background:${background};
+                border-radius:8px;margin:18px 0">
+            <tr>
+                <td align="center"
+                    style="padding:18px;color:${color};
+                    font-size:17px;font-weight:bold">
+                    ${escapeHtml(label)}
+                </td>
+            </tr>
+        </table>
+    `;
 }
 
 async function sendDeliveryTrackingEmail({
@@ -334,15 +1012,14 @@ async function sendDeliveryTrackingEmail({
         ? new Date(expectedDeliveryDate).toLocaleDateString('en-GB', {
             day: '2-digit',
             month: 'short',
-            year: 'numeric'
+            year: 'numeric',
+            timeZone: 'Asia/Colombo'
         })
         : 'Not yet available';
     const itemSummaryText = (orderDetails?.items || []).map(item =>
         `- ${item.name}${item.variantName ? ` (${item.variantName})` : ''} | Qty: ${item.quantity} | ${item.lineTotal}`
     );
-    const itemSummaryHtml = (orderDetails?.items || []).map(item =>
-        `<p style="margin:8px 0;font-size:14px">${escapeHtml(item.name)}${item.variantName ? ` - ${escapeHtml(item.variantName)}` : ''} × ${escapeHtml(item.quantity)} <span style="float:right">${escapeHtml(item.lineTotal)}</span></p>`
-    ).join('');
+
 
     await sendEmail('orders', {
         to: email,
@@ -350,7 +1027,38 @@ async function sendDeliveryTrackingEmail({
         html: brandedEmail({
             heading: 'Your order has been dispatched',
             preheader: `Tracking details for order ${orderNumber}`,
-            body: `<p style="font-size:15px;line-height:1.6">Hi ${escapeHtml(customerName || 'Customer')}, your South West order <strong>${escapeHtml(orderNumber)}</strong> has been handed over to the courier.</p><div style="background:#f1f5f2;padding:16px;border-radius:5px;font-size:14px;line-height:1.8"><strong>Courier:</strong> ${escapeHtml(courierName)}<br><strong>Tracking number:</strong> ${escapeHtml(trackingNumber)}<br><strong>Expected delivery:</strong> ${escapeHtml(expectedDeliveryText)}${orderDetails ? `<br><strong>Payment:</strong> ${escapeHtml(orderDetails.paymentMethod)} (${escapeHtml(orderDetails.paymentStatus)})<br><strong>Order total:</strong> ${escapeHtml(orderDetails.totalAmount)}` : ''}</div>${trackingUrl ? `<p style="margin:24px 0"><a href="${escapeHtml(trackingUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#193c32;color:#fff;text-decoration:none;padding:13px 22px;border-radius:5px;font-weight:bold">Track Your Order</a></p>` : ''}${itemSummaryHtml}<p style="font-size:14px;line-height:1.6">You can view your order and tracking details in your South West customer account.</p>`
+            body: `
+                <p>
+                    Hi ${escapeHtml(customerName || 'Customer')},
+                    your order is on its way!
+                    It has been handed over to the courier.
+                </p>
+
+                ${emailStatusBanner('Order dispatched')}
+
+                ${emailInformationCard(
+                    emailDetailRow('Order number', orderNumber, true)
+                )}
+
+                ${renderEmailTrackingDetails(
+                    courierName,
+                    trackingNumber,
+                    expectedDeliveryText
+                )}
+
+                ${trackingUrl
+                    ? emailButton('Track your order', trackingUrl)
+                    : ''}
+
+                ${renderEmailStatusDetails(await enrichStatusEmailDetails(orderDetails))}
+
+                <p style="font-size:14px;color:#68716c">
+                    Please keep your contact number available
+                    for the delivery courier.
+                </p>
+
+                <p>Thank you for shopping with South West.</p>
+    `
         }),
         attachments: orderDetails?.invoiceAttachment ? [orderDetails.invoiceAttachment] : undefined,
         text: [
@@ -426,7 +1134,57 @@ async function sendOrderStatusEmail({
         html: brandedEmail({
             heading: statusLabel,
             preheader: `Update on order ${orderNumber}`,
-            body: `<p style="font-size:15px;line-height:1.6">Hi ${escapeHtml(customerName || 'Customer')}, ${escapeHtml(getStatusMessage(statusLabel))} Your South West order <strong>${escapeHtml(orderNumber)}</strong> has been updated.</p>${reason ? `<p style="background:#fff6e8;padding:12px;border-left:3px solid #bd7c21">${escapeHtml(reason)}</p>` : ''}${trackingNumber || courierName ? `<div style="background:#f1f5f2;padding:14px;line-height:1.8"><strong>Courier:</strong> ${escapeHtml(courierName || 'Not available')}<br><strong>Tracking:</strong> ${escapeHtml(trackingNumber || 'Not available')}<br><strong>Expected delivery:</strong> ${escapeHtml(expectedDeliveryDate ? formatDate(expectedDeliveryDate) : 'Not available')}</div>` : ''}${orderDetails ? `<div style="background:#f1f5f2;padding:14px;margin-top:16px;line-height:1.8"><strong>Payment method:</strong> ${escapeHtml(orderDetails.paymentMethod || 'Not provided')}<br><strong>Payment status:</strong> ${escapeHtml(orderDetails.paymentStatus || 'Unpaid')}<br><strong>Order total:</strong> ${escapeHtml(orderDetails.totalAmount || 'Not available')}</div>${(orderDetails.items || []).map(item => `<p style="margin:8px 0;font-size:14px">${escapeHtml(item.name)}${item.variantName ? ` - ${escapeHtml(item.variantName)}` : ''} × ${escapeHtml(item.quantity)} <span style="float:right">${escapeHtml(item.lineTotal)}</span></p>`).join('')}` : ''}<p style="font-size:14px;line-height:1.6">You can view your order in your South West customer account.</p>`
+            body: `
+                <p>
+                    Hi ${escapeHtml(customerName || 'Customer')},
+                    ${escapeHtml(getStatusMessage(statusLabel))}
+                </p>
+
+                ${emailStatusBanner(statusLabel)}
+
+                ${emailInformationCard(
+                    emailDetailRow('Order number', orderNumber, true)
+                )}
+
+                ${reason ? `
+                    <table role="presentation" width="100%"
+                        cellpadding="0" cellspacing="0"
+                        style="background:#fff6e8;border-radius:8px;
+                            margin:16px 0">
+                        <tr>
+                            <td style="padding:16px;color:#805b25">
+                                <strong>Additional information</strong>
+                                <p style="margin:8px 0 0">
+                                    ${escapeHtml(reason)}
+                                </p>
+                            </td>
+                        </tr>
+                    </table>
+                ` : ''}
+
+                ${trackingNumber || courierName
+                    ? renderEmailTrackingDetails(
+                        courierName,
+                        trackingNumber,
+                        expectedDeliveryDate
+                            ? formatDate(expectedDeliveryDate)
+                            : 'Not available'
+                    )
+                    : ''}
+
+                ${renderEmailStatusDetails(await enrichStatusEmailDetails(orderDetails))}
+
+                ${statusLabel === 'Order Completed'
+                    ? `<p style="font-size:14px">
+                        Thank you for choosing South West.
+                        We hope you enjoy your purchase.
+                       </p>`
+                    : `<p style="font-size:14px">
+                        Thank you for shopping with South West.
+                       </p>`}
+
+                ${emailButton('Visit South West', 'https://southwest.lk')}
+    `
         }),
         attachments: orderDetails?.invoiceAttachment ? [orderDetails.invoiceAttachment] : undefined,
         text: lines.join('\n')
@@ -434,7 +1192,12 @@ async function sendOrderStatusEmail({
 }
 
 function formatDate(value) {
-    return new Date(value).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    return new Date(value).toLocaleDateString('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        timeZone: 'Asia/Colombo'
+    });
 }
 
 function getStatusMessage(statusLabel) {
@@ -456,8 +1219,14 @@ async function sendWarrantyUpdate(to, claim, history) {
         'Current status: ' + history.new_status, warrantyTime(history.created_at), history.message].filter(Boolean);
     return sendEmail('support', { to, subject, messageId: '<warranty-' + history.id + '@southwest.lk>',
         text: [subject, ...lines, url.href].join('\n'),
-        html: brandedEmail({ heading: subject, body: lines.map(line => '<p>' + escapeHtml(line) + '</p>').join('') +
-            '<p><a href="' + escapeHtml(url.href) + '">View warranty claim</a></p>' }) });
+        html: brandedEmail({ heading: 'Warranty claim update', body:
+            emailInformationCard(emailDetailRow('Claim reference', claim.reference, true) +
+                emailDetailRow('Product', claim.product) +
+                (history.previous_status ? emailDetailRow('Previous status', history.previous_status) : '') +
+                emailDetailRow('Current status', history.new_status, true) +
+                emailDetailRow('Updated', warrantyTime(history.created_at))) +
+            (history.message ? '<p>' + escapeHtml(history.message) + '</p>' : '') +
+            emailButton('View warranty claim', url.href) }) });
 }
 
 function warrantyTime(value) {
@@ -471,11 +1240,220 @@ async function sendAdminWarrantyClaim(user, claim, history, photos, videos) {
         claim.product, warrantyTime(history.created_at), claim.reason, photos + ' photos · ' + videos + ' videos'].filter(Boolean);
     return sendEmail('admin', { to: user.email, subject, messageId: '<warranty-' + history.id + '-staff-' + user.id + '@southwest.lk>',
         text: [subject,...lines,url.href].join('\n'),
-        html: brandedEmail({ heading: subject, body: lines.map(line => '<p>' + escapeHtml(line) + '</p>').join('') +
-            '<p><a href="' + escapeHtml(url.href) + '">Review warranty claim</a></p>' }) });
+        html: brandedEmail({ heading: 'New warranty claim received', body:
+            emailInformationCard(emailDetailRow('Claim reference', claim.reference, true) +
+                emailDetailRow('Customer', claim.customer_name) +
+                emailDetailRow('Order', claim.order_number) +
+                (claim.invoice_number ? emailDetailRow('Invoice', claim.invoice_number) : '') +
+                emailDetailRow('Product', claim.product) +
+                emailDetailRow('Submitted', warrantyTime(history.created_at)) +
+                emailDetailRow('Attachments', photos + ' photos / ' + videos + ' videos')) +
+            '<p>' + escapeHtml(claim.reason) + '</p>' +
+            emailButton('Review warranty claim', url.href) }) });
+}
+
+
+async function sendProductReviewInvitation({
+    to,
+    customerName,
+    orderNumber,
+    invitationId,
+    products,
+    unsubscribeUrl,
+    isReminder = false
+}) {
+    if (!to || !invitationId || !products?.length) {
+        throw new Error('Missing review invitation details');
+    }
+
+    function secureUrl(value) {
+        const url = new URL(value);
+
+        if (
+            url.protocol !== 'https:' ||
+            url.username ||
+            url.password
+        ) {
+            throw new Error('Invalid review email URL');
+        }
+
+        return url.href;
+    }
+
+    const googleUrl = secureUrl(
+        process.env.REVIEW_EMAIL_GOOGLE_URL ||
+        'https://g.page/r/CaKCKbGqXYRYEBM/review'
+    );
+
+    const optOutUrl = secureUrl(unsubscribeUrl);
+
+    const heading = isReminder
+        ? 'Have you had a chance to try your purchase?'
+        : 'How was your purchase?';
+
+    const subject = isReminder
+        ? 'A friendly reminder to review your purchase | South West'
+        : 'Share your experience with South West';
+
+    const greeting = customerName
+        ? `Hi ${customerName},`
+        : 'Hi there,';
+
+    const introduction = isReminder
+        ? 'We would still love to hear about your recent purchase. Your feedback helps other customers make informed decisions.'
+        : 'We hope you are enjoying your recent purchase. Share your experience and help other customers shop with confidence.';
+
+    const productRows = products.map(product => {
+        const name = String(product.name || 'Product');
+        const reviewUrl = secureUrl(product.reviewUrl);
+        const image = emailProductImage(product.imageUrl);
+
+        return `
+            <tr>
+                <td style="padding:18px 0;
+                    border-bottom:1px solid #e5e7eb;">
+                    <table role="presentation"
+                        width="100%" cellspacing="0"
+                        cellpadding="0">
+                        <tr>
+                            ${image ? `
+                            <td width="88"
+                                valign="top"
+                                style="padding-right:16px;">
+                                <img
+                                    data-sw-product-image="true"
+                                    src="${escapeHtml(image)}"
+                                    width="72" height="72"
+                                    alt="Product"
+                                    style="display:block;
+                                        border-radius:8px;
+                                        border:1px solid #e5e7eb;"
+                                />
+                            </td>` : ''}
+                            <td valign="middle">
+                                <p style="margin:0 0 12px;
+                                    font-size:15px;
+                                    font-weight:600;
+                                    color:#17251e;">
+                                    ${escapeHtml(name)}
+                                </p>
+                                ${emailButton(
+                                    'Write a review',
+                                    reviewUrl
+                                )}
+                            </td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+        `;
+    }).join('');
+
+    const body = `
+        <p>${escapeHtml(greeting)}</p>
+        <p>${escapeHtml(introduction)}</p>
+
+        ${emailInformationCard(
+            emailDetailRow(
+                'Order number',
+                orderNumber || '',
+                true
+            )
+        )}
+
+        ${emailSectionHeading('Your purchased products')}
+
+        <table role="presentation" width="100%"
+            cellspacing="0" cellpadding="0">
+            ${productRows}
+        </table>
+
+        <p style="font-size:13px;color:#64748b;
+            margin:20px 0;">
+            Your review link is unique to your purchase.
+            Please do not share it with others.
+        </p>
+
+        <table role="presentation" width="100%"
+            cellspacing="0" cellpadding="0"
+            style="background:#f5f8f6;
+                border:1px solid #dce6df;
+                border-radius:10px;">
+            <tr>
+                <td style="padding:22px;">
+                    <h3 style="margin:0 0 10px;
+                        font-size:17px;color:#174b36;">
+                        How was your shopping experience?
+                    </h3>
+                    <p style="margin:0 0 16px;">
+                        We'd also love to hear about your
+                        overall experience with South West.
+                        All honest feedback is welcome.
+                    </p>
+                    ${emailButton(
+                        'Leave a Google review',
+                        googleUrl
+                    )}
+                </td>
+            </tr>
+        </table>
+
+        <p style="margin-top:24px;">
+            Thank you for shopping with South West.
+        </p>
+
+        <p style="font-size:12px;color:#64748b;
+            text-align:center;margin-top:24px;">
+            You received this email because you
+            completed a purchase with South West.
+            <br />
+            <a href="${escapeHtml(optOutUrl)}"
+                style="color:#64748b;text-decoration:underline;">
+                Unsubscribe from review invitations
+            </a>
+        </p>
+    `;
+
+    const text = [
+        heading,
+        '',
+        greeting,
+        introduction,
+        '',
+        `Order: ${orderNumber || ''}`,
+        '',
+        ...products.flatMap(product => [
+            String(product.name || 'Product'),
+            `Write a review: ${secureUrl(product.reviewUrl)}`,
+            ''
+        ]),
+        'Share your shopping experience on Google:',
+        googleUrl,
+        '',
+        'Thank you for shopping with South West.',
+        '',
+        'Unsubscribe from review invitations:',
+        optOutUrl
+    ].join('\n');
+
+    const stage = isReminder ? 'reminder' : 'initial';
+
+    return sendEmail('orders', {
+        to,
+        subject,
+        messageId:
+            `<review-${invitationId}-${stage}@southwest.lk>`,
+        text,
+        html: brandedEmail({
+            heading,
+            preheader: introduction,
+            body
+        })
+    });
 }
 
 module.exports = {
+    sendProductReviewInvitation,
     sendAdminWarrantyClaim,
     sendWarrantyUpdate,
     sendVerificationCode,

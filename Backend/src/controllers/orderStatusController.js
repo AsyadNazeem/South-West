@@ -71,10 +71,12 @@ async function getStatusEmailDetails(snapshot) {
         finalOnly: true
     });
     return {
+        orderDate: order.order_date,
         paymentMethod: payment?.payment_method || 'Not provided',
         paymentStatus: order.payment_status,
         totalAmount: `LKR ${Number(order.total_amount || 0).toFixed(2)}`,
         items: (order.items || []).map(item => ({
+            itemId: item.item_id,
             name: item.item?.item_name || 'Product',
             variantName: item.variant?.variant_name || '',
             quantity: item.quantity,
@@ -551,6 +553,28 @@ exports.updateOrderStatus = async (req, res) => {
             { transaction, fields: ['status'] }
         );
 
+        if (
+            nextStatus === 'delivered' &&
+            process.env.REVIEW_EMAIL_ENABLED === 'true'
+        ) {
+            const reviewOrderId = order.id;
+
+            transaction.afterCommit(async () => {
+                try {
+                    const { scheduleReviewInvitation } = require(
+                        '../services/reviewInvitationService'
+                    );
+
+                    await scheduleReviewInvitation(reviewOrderId);
+                } catch {
+                    console.error(
+                        '[REVIEW EMAIL] Scheduling failed for order:',
+                        reviewOrderId
+                    );
+                }
+            });
+        }
+
         await notifyAdmins({ type: 'customer_request', title: 'Customer order updated', message: `Order ${order.order_number} changed to ${STATUS_LABELS[nextStatus]}.`, referenceType: 'order', referenceId: order.id, transaction });
 
         // Walk-in orders may not have a linked customer account.
@@ -620,11 +644,13 @@ exports.updateOrderStatus = async (req, res) => {
         ]);
         const selectedPayment = statusPayments.find(payment => payment.payment_status === 'paid') || statusPayments[0];
         orderSnapshot.orderDetails = {
+            orderDate: order.order_date,
             paymentMethod: selectedPayment?.payment_method || 'Not provided',
             paymentStatus: order.payment_status,
             totalAmount: `LKR ${Number(order.total_amount || 0).toFixed(2)}`,
             items: statusItems.map(item => ({
-                name: item.item?.item_name || 'Product',
+                itemId: item.item_id,
+            name: item.item?.item_name || 'Product',
                 variantName: item.variant?.variant_name || '',
                 quantity: item.quantity,
                 lineTotal: `LKR ${Number(item.line_total || 0).toFixed(2)}`

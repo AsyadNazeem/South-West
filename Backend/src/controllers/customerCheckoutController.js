@@ -229,6 +229,33 @@ async function getValidCheckoutSession({
 }
 
 
+async function updateCheckoutSessionQuantity(req, res) {
+    const customerId = req.customer?.id;
+    const { checkout_token, quantity } = req.body || {};
+    if (!customerId) return res.status(401).json({ message: 'Customer authentication required.' });
+    if (!positiveId(quantity) || Number(quantity) > 1000) {
+        return res.status(400).json({ message: 'Quantity must be between 1 and 1000.' });
+    }
+    try {
+        await sequelize.transaction(async transaction => {
+            const session = await getValidCheckoutSession({ token: checkout_token, customerId, transaction, lock: true });
+            const variant = await ItemVariant.findOne({ where: { id: session.variant_id, item_id: session.item_id, is_active: true }, transaction });
+            const item = await Item.findByPk(session.item_id, { transaction });
+            if (!variant || !item?.is_active) throw createCheckoutError('This product is unavailable.', 409);
+            const locations = await InventoryLocation.findAll({ where: { location_type: 'online', is_active: true }, attributes: ['id'], transaction });
+            if (!locations.length) throw createCheckoutError('Online inventory is not configured.', 503);
+            const stocks = await InventoryStock.findAll({ where: { variant_id: variant.id, location_id: locations.map(location => location.id), is_active: true }, transaction });
+            const available = stocks.reduce((sum, stock) => sum + Math.max(0, Number(stock.quantity_on_hand) - Number(stock.quantity_reserved)), 0);
+            if (Number(quantity) > available) throw createCheckoutError(`Only ${available} unit(s) are available.`, 409);
+            await session.update({ quantity: Number(quantity) }, { transaction });
+        });
+        return res.status(200).json({ message: 'Checkout quantity updated.', quantity: Number(quantity) });
+    } catch (error) {
+        if (!error.statusCode) console.error('Checkout quantity update failed:', error);
+        return res.status(error.statusCode || 500).json({ message: error.statusCode ? error.message : 'Unable to update checkout quantity.' });
+    }
+}
+
 async function createCheckoutSession(req, res) {
     const customerId = req.customer?.id;
     const { item_id, variant_id, quantity } = req.body || {};
@@ -426,6 +453,7 @@ async function getExistingCheckout(customerId, idempotencyKey, requestHash) {
             order: {
                 id: existingOrder.id,
                 order_number: existingOrder.order_number,
+                order_date: existingOrder.order_date,
                 status: existingOrder.status,
                 payment_status: existingOrder.payment_status,
 subtotal: Number(existingOrder.subtotal),
@@ -1606,8 +1634,16 @@ await OrderPromotion.create({
                 ? await db.Customer.findByPk(customerId)
                 : null;
 
+            const { getOrderEmailImages } =
+                require('../services/orderEmailImageService');
+
+            const emailImages = await getOrderEmailImages(
+                preparedItems.map(entry => entry.item.id)
+            );
+
             const emailDetails = {
                 orderNumber,
+                orderDate: order.order_date,
                 customerName: customer
                     ? `${customer.first_name} ${customer.last_name}`.trim()
                     : address.recipient_name,
@@ -1616,6 +1652,7 @@ await OrderPromotion.create({
                 address,
                 items: preparedItems.map(entry => ({
                     name: entry.item.item_name || entry.item.name || 'Product',
+                    imageUrl: emailImages.get(String(entry.item.id)) || null,
                     variantName: entry.variant?.variant_name,
                     quantity: entry.quantity,
                     unitPrice: entry.unitPrice,
@@ -1660,6 +1697,7 @@ await OrderPromotion.create({
             order: {
                 id: order.id,
                 order_number: orderNumber,
+                order_date: order.order_date,
                 status: order.status,
                 payment_status: order.payment_status,
                 discount_amount: discountAmount,
@@ -1773,4 +1811,5 @@ module.exports = {
     checkout,
     quote,
     createCheckoutSession,
+    updateCheckoutSessionQuantity,
 };

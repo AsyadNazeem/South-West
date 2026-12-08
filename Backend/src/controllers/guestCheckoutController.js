@@ -1858,14 +1858,23 @@ async function checkoutGuest(req, res) {
         transaction = null;
 
         try {
+            const { getOrderEmailImages } =
+                require('../services/orderEmailImageService');
+
+            const emailImages = await getOrderEmailImages(
+                preparedItems.map(entry => entry.item.id)
+            );
+
             const emailDetails = {
                 orderNumber,
+                orderDate: order.order_date,
                 customerName: address.recipient_name,
                 customerEmail: email,
                 phone: address.phone,
                 address,
                 items: preparedItems.map(entry => ({
                     name: entry.item.item_name || entry.item.name || 'Product',
+                    imageUrl: emailImages.get(String(entry.item.id)) || null,
                     variantName: entry.variantName,
                     quantity: entry.quantity,
                     unitPrice: entry.unitPrice,

@@ -87,6 +87,9 @@ const order = ref(null)
 const idempotencyKey = ref('')
 
 // Server-calculated price and delivery estimate
+const quantityBusy = ref(false)
+const quantityError = ref('')
+const directSummary = ref([])
 const quote = ref(null)
 const quoteLoading = ref(false)
 const quoteError = ref('')
@@ -219,7 +222,51 @@ const cartItems = computed(() => {
   return Array.isArray(items) ? items : []
 })
 
-const summaryItems = computed(() => quote.value?.items?.length ? quote.value.items : cartItems.value)
+const summaryItems = computed(() => quote.value?.items?.length ? quote.value.items :
+  (!isGuest.value && directPurchase.value ? directSummary.value : cartItems.value))
+
+const quantityLocked = computed(() => quantityBusy.value || quoteLoading.value ||
+  promoBusy.value || submitting.value || showStockConfirmation.value || Boolean(idempotencyKey.value))
+
+function variantKey(line) {
+  return String(line.variant_id ?? line.variant?.id ?? '')
+}
+
+async function changeCheckoutQuantity(line, delta) {
+  const quantity = lineQuantity(line) + delta
+  if (quantityLocked.value || quantity < 1 || quantity > 1000) return
+  quantityBusy.value = true
+  quantityError.value = ''
+  cancelStockConfirmation()
+  try {
+    if (isGuest.value) {
+      const response = await api.patch('/guest-checkout/session/items', {
+        item_id: line.item_id ?? line.item?.id,
+        variant_id: line.variant_id ?? line.variant?.id,
+        quantity
+      }, guestHeaders())
+      const data = getData(response)
+      guestCart.value = { ...guestCart.value, items: data.items }
+      cart.value = guestCart.value
+    } else if (directPurchase.value) {
+      await api.patch('/customer-checkout/session', {
+        checkout_token: checkoutToken.value, quantity
+      })
+      directSummary.value = [{ ...line, quantity, line_total: null }]
+    } else {
+      const source = cartItems.value.find(item => variantKey(item) === variantKey(line))
+      const id = source?.id ?? source?.cart_item_id ?? source?.cartItemId
+      if (id == null) throw new Error('Cart item not found. Return to your cart and try again.')
+      const response = await api.patch(`/customer-cart/items/${encodeURIComponent(id)}`, { quantity })
+      const data = getData(response)
+      cart.value = data?.cart ?? data
+    }
+  } catch (err) {
+    quantityError.value = err.response?.data?.message || err.message || 'Unable to update quantity.'
+  } finally {
+    try { await refreshQuote() } finally { quantityBusy.value = false }
+  }
+}
 
 const stockConfirmationPolicy = computed(() =>
   quote.value?.stock_confirmation || null
@@ -328,6 +375,8 @@ const canPlaceOrder = computed(() => {
   return (
     selectedPaymentId.value === 'cod' &&
     !submitting.value &&
+    !quantityBusy.value &&
+    !promoBusy.value &&
     !quoteLoading.value &&
     Boolean(quote.value) &&
     !quoteError.value &&
@@ -368,7 +417,7 @@ function paymentMethodLabel(method) {
 function formatOrderDate(value) {
   if (!value) return '—'
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString('en-LK', { day: 'numeric', month: 'short', year: 'numeric' })
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('en-GB', { timeZone: 'Asia/Colombo', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true })
 }
 
 function addressBody(address) {
@@ -545,6 +594,7 @@ if (!cartReady.value) return
     }
 
     quote.value = result
+    if (!isGuest.value && directPurchase.value) directSummary.value = result.items || []
     try { trackCheckoutStartAndShipping() } catch { /* Analytics must not affect checkout quotes. */ }
   } catch (err) {
     if (requestNumber !== quoteRequestNumber) return
@@ -571,7 +621,7 @@ async function applyPromoCode() {
     return
   }
 
-  if (promoBusy.value || quoteLoading.value) return
+  if (promoBusy.value || quoteLoading.value || quantityBusy.value) return
 
   promoBusy.value = true
 
@@ -634,6 +684,7 @@ async function applyPromoCode() {
 }
 
 async function removePromoCode() {
+    if (quantityBusy.value || submitting.value) return
     appliedPromoCode.value = ''
     promoCodeInput.value = ''
     promoMessage.value = ''
@@ -809,7 +860,7 @@ async function placeOrder(confirmedStockKey = '') {
   error.value = ''
   notice.value = ''
 
-  if (submitting.value) return
+  if (submitting.value || quantityBusy.value || promoBusy.value) return
 
   // Payment validation
   if (selectedPaymentId.value !== 'cod') {
@@ -1214,7 +1265,7 @@ onMounted(loadCheckout)
 </script>
 
 <template>
-  <main class="checkout-page">
+  <main class="checkout-page" :class="{ 'checkout-confirmed': Boolean(order) }">
     <header class="checkout-hero">
       <div class="checkout-container">
         <p class="eyebrow">SOUTH WEST STORE</p>
@@ -1286,7 +1337,9 @@ onMounted(loadCheckout)
     <span>{{ order.payment_status === 'paid' ? 'Payment confirmed.' : (order.payment_method === 'cash' ? 'Payment has not yet been collected.' : 'Payment status: ' + (order.payment_status || 'Pending')) }}</span>
   </div>
 
-  <section class="confirmation-section">
+  <div class="confirmation-columns">
+  <div class="confirmation-left">
+<section class="confirmation-section">
     <h3>Order details</h3>
 
     <dl class="confirmation-details">
@@ -1308,12 +1361,25 @@ onMounted(loadCheckout)
       </div>
       <div>
         <dt>Payment status</dt>
-        <dd>Unpaid</dd>
+        <dd>{{ String(order.payment_status || 'Unknown')
+          .replaceAll('_', ' ')
+          .replace(/\b\w/g, char => char.toUpperCase()) }}</dd>
       </div>
     </dl>
   </section>
-
-  <section class="confirmation-section">
+<section class="confirmation-section" v-if="confirmationAddress">
+    <h3>Delivery address</h3>
+    <div class="delivery-address">
+      <strong>{{ confirmationAddress.recipient_name || 'Recipient' }}</strong>
+      <p v-if="confirmationAddress.phone">
+        {{ confirmationAddress.phone }}
+      </p>
+      <p>{{ addressBody(confirmationAddress) }}</p>
+    </div>
+  </section>
+  </div>
+  <div class="confirmation-right">
+<section class="confirmation-section">
     <h3>Items ordered</h3>
 
     <div
@@ -1370,20 +1436,10 @@ onMounted(loadCheckout)
       </div>
     </dl>
   </section>
+  </div>
+</div>
 
-  <section class="confirmation-section" v-if="confirmationAddress">
-    <h3>Delivery address</h3>
-    <div class="delivery-address">
-      <strong>{{ confirmationAddress.recipient_name || 'Recipient' }}</strong>
-      <p v-if="confirmationAddress.phone">
-        {{ confirmationAddress.phone }}
-      </p>
-      <p>{{ addressBody(confirmationAddress) }}</p>
-    </div>
-  </section>
-
-
-  <p v-if="isGuest" class="muted">
+<p v-if="isGuest" class="muted">
     Your order confirmation has been saved. We will send order updates to
     {{ confirmationAddress?.customer_email }}.
     Keep your order number for reference.
@@ -1621,6 +1677,9 @@ onMounted(loadCheckout)
         <!-- Order summary -->
         <aside class="panel summary">
           <h2>Order summary</h2>
+          <p v-if="quantityError" class="alert" role="alert">{{ quantityError }}</p>
+          <p v-if="quantityBusy" class="muted" role="status">Updating quantity and totals…</p>
+          <p v-if="idempotencyKey && !submitting" class="muted">Quantity changes are locked after an order attempt. Retry the order or check its status before starting a new checkout.</p>
 
           <ul v-if="summaryItems.length" class="summary-items">
             <li
@@ -1630,7 +1689,12 @@ onMounted(loadCheckout)
             >
               <div class="summary-item-info">
                 <strong>{{ lineName(line) }}</strong>
-                <span class="muted">{{ lineMeta(line) }}</span>
+                <span class="muted">{{ line.variant?.variant_name || line.variant_name || '' }}</span>
+                <div class="checkout-quantity" role="group" :aria-label="'Quantity for ' + lineName(line)">
+                  <button type="button" aria-label="Decrease quantity" :disabled="quantityLocked || lineQuantity(line) <= 1" @click="changeCheckoutQuantity(line, -1)">−</button>
+                  <span aria-live="polite">{{ lineQuantity(line) }}</span>
+                  <button type="button" aria-label="Increase quantity" :disabled="quantityLocked || lineQuantity(line) >= 1000" @click="changeCheckoutQuantity(line, 1)">+</button>
+                </div>
               </div>
 
               <span v-if="lineTotal(line) !== null" class="summary-item-total">
@@ -1650,14 +1714,14 @@ onMounted(loadCheckout)
       type="text"
       maxlength="100"
       placeholder="Enter promo code"
-      :disabled="promoBusy || quoteLoading || Boolean(appliedPromoCode)"
+      :disabled="quantityBusy || promoBusy || quoteLoading || Boolean(appliedPromoCode)"
       @keyup.enter="applyPromoCode"
     />
 
     <button
       v-if="!appliedPromoCode"
       type="button"
-      :disabled="promoBusy || quoteLoading"
+      :disabled="quantityBusy || promoBusy || quoteLoading"
       @click="applyPromoCode"
     >
       {{ promoBusy ? 'Checking…' : 'Apply' }}
@@ -1666,7 +1730,7 @@ onMounted(loadCheckout)
     <button
       v-else
       type="button"
-      :disabled="promoBusy"
+      :disabled="quantityBusy || promoBusy"
       @click="removePromoCode"
     >
       Remove
@@ -2949,4 +3013,135 @@ button:disabled {
   }
 }
 
+
+/* Compact responsive order confirmation */
+.confirmation {
+  width: 100%;
+  max-width: 1120px;
+  box-sizing: border-box;
+  margin-inline: auto;
+  padding: 24px;
+}
+
+.confirmation .confirmation-icon {
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 10px;
+}
+
+.confirmation > h2 {
+  margin: 0 0 6px;
+}
+
+.confirmation > .muted {
+  margin: 8px 0;
+}
+
+.confirmation .cod-banner {
+  margin: 16px 0;
+  padding: 10px 16px;
+}
+
+.confirmation-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+  text-align: left;
+}
+
+.confirmation-left,
+.confirmation-right {
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+}
+
+.confirmation-columns .confirmation-section {
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.confirmation-columns .confirmation-section h3 {
+  margin: 0 0 12px;
+  text-align: left;
+}
+
+.confirmation-columns .confirmation-details {
+  margin: 0;
+}
+
+.confirmation-columns .confirmation-details > div {
+  padding: 10px 12px;
+  gap: 12px;
+}
+
+.confirmation-columns dd {
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.confirmation-columns .delivery-address {
+  text-align: left;
+}
+
+.confirmation-columns .delivery-address p {
+  margin: 5px 0 0;
+}
+
+.confirmation-columns .confirmation-item {
+  padding: 10px 0;
+  text-align: left;
+}
+
+.confirmation-columns .confirmation-item-info {
+  min-width: 0;
+  text-align: left;
+  justify-items: start;
+}
+
+.confirmation-columns .confirmation-totals {
+  margin-bottom: 0;
+}
+
+.confirmation-columns .confirmation-totals > div {
+  padding-block: 7px;
+}
+
+.confirmation .actions {
+  margin-top: 16px;
+}
+
+@media (max-width: 767px) {
+  .confirmation {
+    padding: 16px;
+  }
+
+  .confirmation-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .confirmation-columns .confirmation-section {
+    padding: 12px;
+  }
+}
+
+/* Checkout quantity and compact progress */
+.checkout-quantity { display: inline-flex; align-items: center; justify-self: start; border: 1px solid var(--color-border); border-radius: 6px; overflow: hidden; margin-top: 5px; }
+.checkout-quantity button { width: 36px; height: 36px; border: 0; background: var(--color-surface-muted); color: var(--color-text); font-size: 18px; cursor: pointer; }
+.checkout-quantity button:disabled { opacity: .45; cursor: not-allowed; }
+.checkout-quantity span { min-width: 34px; text-align: center; font-variant-numeric: tabular-nums; }
+.checkout-hero { padding: 14px 0; position: relative; }
+.checkout-hero h1 { font-size: clamp(22px, 3vw, 28px); }
+.checkout-hero .stepper { margin-top: 10px; flex-wrap: wrap; }
+.checkout-confirmed .checkout-body { padding-top: 12px; }
+.checkout-confirmed { padding-bottom: 24px; }
+@media (min-width: 768px) {
+  .checkout-confirmed .checkout-hero .checkout-container { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+  .checkout-confirmed .checkout-hero h1, .checkout-confirmed .checkout-hero .stepper { margin: 0; }
+  .checkout-confirmed .checkout-hero .stepper { margin-left: auto; }
+}
 </style>
