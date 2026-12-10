@@ -1,3 +1,4 @@
+const { checkoutPaymentStatus } = require('../utils/checkoutPaymentStatus');
 const {
     parseWeight,
     addLineWeight
@@ -1747,7 +1748,7 @@ async function checkoutGuest(req, res) {
             payment_reference: paymentReference,
             order_id: order.id,
             payment_method: paymentMethod,
-            payment_status: 'unpaid',
+            payment_status: checkoutPaymentStatus(paymentMethod),
             amount: totalAmount,
             transaction_reference: null,
             payment_date: null,

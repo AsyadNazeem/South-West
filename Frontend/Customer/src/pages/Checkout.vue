@@ -1117,11 +1117,14 @@ const payload = {
         return analyticsItem(product, item.quantity || item.qty || 1)
       }).filter(item => item.item_id && item.quantity > 0)
       const total = Number(order.value.total_amount)
-      trackPurchaseOnce(createdOrder.id || createdOrder.order_number, {
-        currency: 'LKR',
-        value: Number.isFinite(total) ? total : undefined,
-        items: purchaseItems,
-      })
+      // Card purchase analytics must wait for verified settlement.
+      if (order.value.payment_method !== 'card') {
+        trackPurchaseOnce(createdOrder.id || createdOrder.order_number, {
+          currency: 'LKR',
+          value: Number.isFinite(total) ? total : undefined,
+          items: purchaseItems,
+        })
+      }
     } catch { /* Analytics must not affect successful order confirmation. */ }
 
     notice.value =

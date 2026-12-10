@@ -1,3 +1,4 @@
+const { checkoutPaymentStatus } = require('../utils/checkoutPaymentStatus');
 const {
     parseWeight,
     addLineWeight
@@ -1499,7 +1500,7 @@ line_total: entry.lineTotal
             payment_reference: paymentReference,
             order_id: order.id,
             payment_method,
-            payment_status: 'unpaid',
+            payment_status: checkoutPaymentStatus(payment_method),
             amount: totalAmount,
             transaction_reference: null,
             payment_date: null,
