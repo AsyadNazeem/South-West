@@ -189,6 +189,12 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/notification-preferences', notificationPreferenceRoutes);
 app.use('/api/oauth-accounts', oauthAccountRoutes);
 app.use('/api/payments', paymentRoutes);
+
+// Read-only gateway administration remains gated.
+app.use('/api/gateway-admin',
+    require('./routes/gatewayAdminRoutes')
+        .createGatewayAdminRouter({ enabled: false })
+);
 app.use('/api/order-addresses', orderAddressRoutes);
 app.use('/api/order-items', orderItemRoutes);
 app.use('/api/order-promotions', orderPromotionRoutes);

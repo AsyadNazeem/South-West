@@ -1,0 +1,592 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const express = require('express');
+
+const {
+    calculateRefundBalance,
+    summarizePayment,
+    createGatewayAdmin
+} = require('../services/gatewayAdminService');
+
+const {
+    createGatewayAdminRouter
+} = require('../routes/gatewayAdminRoutes');
+
+function refund(status, amount = '20.00') {
+    return {
+        attempt_id: '30',
+        provider: 'payable',
+        environment: 'sandbox',
+        status,
+        amount,
+        provider_refund_transaction_id:
+            status === 'completed' ? 'refund-tx' : null
+    };
+}
+
+function fixture() {
+    return {
+        order: {
+            id: '10',
+            order_type: 'online',
+            payment_status: 'paid',
+            total_amount: '100.00'
+        },
+        payment: {
+            id: '20',
+            order_id: '10',
+            payment_method: 'card',
+            payment_status: 'paid',
+            amount: '100.00',
+            transaction_reference: 'provider-tx'
+        },
+        attempts: [{
+            id: '30',
+            payment_id: '20',
+            order_id: '10',
+            provider: 'payable',
+            environment: 'sandbox',
+            currency: 'LKR',
+            expected_amount: '100.00',
+            status: 'confirmed',
+            merchant_invoice_ref: 'invoice-1',
+            provider_order_id: 'provider-order',
+            provider_transaction_id: 'provider-tx'
+        }],
+        refunds: []
+    };
+}
+
+test('exact refund balance without refunds', () => {
+    assert.deepEqual(
+        calculateRefundBalance('100.00', []),
+        {
+            originalAmount: '100.00',
+            completedAmount: '0.00',
+            reservedAmount: '0.00',
+            availableAmount: '100.00',
+            expectedPaymentStatus: 'paid'
+        }
+    );
+});
+
+test('completed and reserved balances are separate', () => {
+    const result = calculateRefundBalance('100.00', [
+        refund('completed', '20.00'),
+        refund('pending', '10.00'),
+        refund('unknown', '5.00')
+    ]);
+
+    assert.equal(result.completedAmount, '20.00');
+    assert.equal(result.reservedAmount, '15.00');
+    assert.equal(result.availableAmount, '65.00');
+});
+
+test('failed and cancelled refunds release balance', () => {
+    const result = calculateRefundBalance('100.00', [
+        refund('failed'),
+        refund('cancelled')
+    ]);
+
+    assert.equal(result.availableAmount, '100.00');
+});
+
+test('minor unit arithmetic is exact', () => {
+    const result = calculateRefundBalance('0.30', [
+        refund('completed', '0.10'),
+        refund('pending', '0.20')
+    ]);
+
+    assert.equal(result.availableAmount, '0.00');
+});
+
+test('full refund produces refunded status', () => {
+    const result = calculateRefundBalance('100.00', [
+        refund('completed', '100.00')
+    ]);
+
+    assert.equal(
+        result.expectedPaymentStatus,
+        'refunded'
+    );
+});
+
+test('excessive refund totals fail closed', () => {
+    assert.throws(
+        () => calculateRefundBalance('100.00', [
+            refund('completed', '90.00'),
+            refund('pending', '20.00')
+        ]),
+        { code: 'FINANCIAL_REVIEW_REQUIRED' }
+    );
+});
+
+test('invalid refund statuses fail closed', () => {
+    assert.throws(
+        () => calculateRefundBalance('100.00', [
+            refund('unexpected')
+        ]),
+        { code: 'FINANCIAL_REVIEW_REQUIRED' }
+    );
+});
+
+test('invalid monetary representations fail closed', () => {
+    for (const amount of [
+        '0.00', '-1.00', '1.001',
+        'NaN', 100, null
+    ]) {
+        assert.throws(
+            () => calculateRefundBalance(amount, []),
+            { code: 'FINANCIAL_REVIEW_REQUIRED' }
+        );
+    }
+});
+
+test('consistent confirmed payment is summarized', () => {
+    const result = summarizePayment(fixture());
+
+    assert.equal(result.gatewayStatus, 'confirmed');
+    assert.equal(result.reconciliationRequired, false);
+    assert.equal(
+        result.refundBalance.availableAmount,
+        '100.00'
+    );
+    assert.equal(result.refundDispatchEnabled, false);
+    assert.equal(result.refundReservationEnabled, false);
+});
+
+test('COD has no gateway refund balance', () => {
+    const f = fixture();
+    f.payment.payment_method = 'cash';
+    f.attempts = [];
+
+    const result = summarizePayment(f);
+
+    assert.equal(
+        result.gatewayStatus,
+        'not_applicable'
+    );
+
+    assert.equal(result.refundBalance, null);
+});
+
+test('unknown attempt requires reconciliation', () => {
+    const f = fixture();
+    f.attempts[0].status = 'unknown';
+
+    const result = summarizePayment(f);
+
+    assert.equal(result.reconciliationRequired, true);
+    assert.equal(result.refundBalance, null);
+});
+
+test('multiple attempts cannot produce available balance', () => {
+    const f = fixture();
+    f.attempts.push({ ...f.attempts[0], id: '31' });
+
+    const result = summarizePayment(f);
+
+    assert.equal(result.reconciliationRequired, true);
+    assert.equal(result.refundBalance, null);
+});
+
+test('mismatched payment amount requires review', () => {
+    const f = fixture();
+    f.payment.amount = '99.00';
+
+    assert.equal(
+        summarizePayment(f).reconciliationRequired,
+        true
+    );
+});
+
+test('conflicting provider reference requires review', () => {
+    const f = fixture();
+    f.payment.transaction_reference = 'wrong';
+
+    assert.equal(
+        summarizePayment(f).refundBalance,
+        null
+    );
+});
+
+test('unsynchronized refund status requires review', () => {
+    const f = fixture();
+    f.refunds.push(refund('completed'));
+
+    assert.equal(
+        summarizePayment(f).reconciliationRequired,
+        true
+    );
+});
+
+test('synchronized partial refund preserves balance', () => {
+    const f = fixture();
+
+    f.payment.payment_status = 'partially_refunded';
+    f.order.payment_status = 'partially_refunded';
+    f.refunds.push(refund('completed'));
+
+    const result = summarizePayment(f);
+
+    assert.equal(
+        result.refundBalance.availableAmount,
+        '80.00'
+    );
+});
+
+test('unknown refund remains reserved', () => {
+    const f = fixture();
+    f.refunds.push(refund('unknown'));
+
+    const result = summarizePayment(f);
+
+    assert.equal(result.reconciliationRequired, true);
+    assert.equal(
+        result.refundBalance.availableAmount,
+        '80.00'
+    );
+});
+
+test('cross-environment refund requires review', () => {
+    const f = fixture();
+
+    f.refunds.push({
+        ...refund('pending'),
+        environment: 'live'
+    });
+
+    assert.equal(
+        summarizePayment(f).refundBalance,
+        null
+    );
+});
+
+test('completed refund without reference requires review', () => {
+    const f = fixture();
+
+    f.refunds.push({
+        ...refund('completed'),
+        provider_refund_transaction_id: null
+    });
+
+    assert.equal(
+        summarizePayment(f).refundBalance,
+        null
+    );
+});
+
+test('missing attempt cannot imply verified payment', () => {
+    const f = fixture();
+    f.attempts = [];
+
+    const result = summarizePayment(f);
+
+    assert.equal(result.reconciliationRequired, true);
+    assert.equal(result.refundBalance, null);
+});
+
+test('overview reads share a transaction', async () => {
+    const f = fixture();
+    const transaction = {};
+    const calls = [];
+
+    function check(options) {
+        assert.equal(options.transaction, transaction);
+        calls.push(true);
+    }
+
+    const service = createGatewayAdmin({
+        models: {
+            sequelize: {
+                async transaction(options, callback) {
+                    assert.equal(
+                        options.isolationLevel,
+                        'REPEATABLE READ'
+                    );
+
+                    return callback(transaction);
+                }
+            },
+            Payment: {
+                async findByPk(id, options) {
+                    check(options);
+                    return f.payment;
+                }
+            },
+            Order: {
+                async findByPk(id, options) {
+                    check(options);
+                    return f.order;
+                }
+            },
+            GatewayPaymentAttempt: {
+                async findAll(options) {
+                    check(options);
+                    return f.attempts;
+                }
+            },
+            GatewayRefund: {
+                async findAll(options) {
+                    check(options);
+                    return f.refunds;
+                }
+            }
+        }
+    });
+
+    const result =
+        await service.getPaymentOverview('20');
+
+    assert.equal(result.gatewayStatus, 'confirmed');
+    assert.equal(calls.length, 4);
+});
+
+test('queue queries are scoped and omit signed secrets', async () => {
+    const calls = [];
+    const transaction = {};
+
+    const service = createGatewayAdmin({
+        models: {
+            sequelize: {
+                async transaction(options, callback) {
+                    return callback(transaction);
+                },
+                async query(sql, options) {
+                    calls.push(sql);
+
+                    assert.equal(
+                        options.transaction,
+                        transaction
+                    );
+
+                    assert.deepEqual(
+                        options.replacements,
+                        {
+                            environment: 'sandbox',
+                            limit: 25
+                        }
+                    );
+
+                    assert.doesNotMatch(
+                        sql,
+                        /signed_merchant_key|signed_check_value|SELECT\s+\*/i
+                    );
+
+                    return [[], {}];
+                }
+            }
+        }
+    });
+
+    const result =
+        await service.getReconciliationQueue({
+            limit: 25
+        });
+
+    assert.equal(result.readOnly, true);
+    assert.equal(calls.length, 2);
+});
+
+test('invalid queue filters never query database', async () => {
+    const service = createGatewayAdmin({
+        models: {
+            sequelize: {
+                transaction() {
+                    assert.fail('Unexpected database access');
+                }
+            }
+        }
+    });
+
+    for (const filter of [
+        { limit: 0 },
+        { limit: 101 },
+        { limit: '50' },
+        { environment: 'invalid' }
+    ]) {
+        await assert.rejects(
+            service.getReconciliationQueue(filter),
+            { code: 'INVALID_FILTER' }
+        );
+    }
+});
+
+async function httpFixture(t, enabled = true) {
+    const calls = [];
+
+    const service = {
+        async getPaymentOverview(id) {
+            calls.push(['payment', id]);
+
+            if (id === '999') {
+                throw new Error('Sensitive SQL error');
+            }
+
+            return { paymentId: id };
+        },
+        async getReconciliationQueue(filters) {
+            calls.push(['queue', filters]);
+            return { readOnly: true };
+        }
+    };
+
+    const app = express();
+
+    app.use(createGatewayAdminRouter({
+        enabled,
+        service,
+        authenticate(req, res, next) {
+            if (!req.get('Authorization')) {
+                return res.sendStatus(401);
+            }
+
+            next();
+        },
+        requirePermission(permission) {
+            assert.equal(permission, 'payments.view');
+
+            return (req, res, next) => {
+                if (req.get('Authorization') !== 'viewer') {
+                    return res.sendStatus(403);
+                }
+
+                next();
+            };
+        }
+    }));
+
+    const server = await new Promise(resolve => {
+        const s = app.listen(
+            0, '127.0.0.1', () => resolve(s)
+        );
+    });
+
+    t.after(() => new Promise(resolve => {
+        server.close(resolve);
+    }));
+
+    const base =
+        `http://127.0.0.1:${server.address().port}`;
+
+    return {
+        calls,
+        request(path, options = {}) {
+            return fetch(base + path, options);
+        }
+    };
+}
+
+test('disabled admin router blocks reads', async t => {
+    const f = await httpFixture(t, false);
+
+    const response =
+        await f.request('/payments/20');
+
+    assert.equal(response.status, 503);
+    assert.equal(f.calls.length, 0);
+});
+
+test('admin endpoint requires authentication', async t => {
+    const f = await httpFixture(t);
+
+    const response =
+        await f.request('/payments/20');
+
+    assert.equal(response.status, 401);
+    assert.equal(f.calls.length, 0);
+});
+
+test('admin endpoint requires payments.view', async t => {
+    const f = await httpFixture(t);
+
+    const response = await f.request('/payments/20', {
+        headers: { Authorization: 'other' }
+    });
+
+    assert.equal(response.status, 403);
+    assert.equal(f.calls.length, 0);
+});
+
+test('authorized payment overview is non-cacheable', async t => {
+    const f = await httpFixture(t);
+
+    const response = await f.request('/payments/20', {
+        headers: { Authorization: 'viewer' }
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal(
+        response.headers.get('cache-control'),
+        'no-store'
+    );
+
+    assert.deepEqual(
+        await response.json(),
+        { paymentId: '20' }
+    );
+});
+
+test('reconciliation queue is protected', async t => {
+    const f = await httpFixture(t);
+
+    const response =
+        await f.request('/reconciliation?limit=25', {
+            headers: { Authorization: 'viewer' }
+        });
+
+    assert.equal(response.status, 200);
+
+    assert.deepEqual(f.calls[0], [
+        'queue',
+        { environment: 'sandbox', limit: 25 }
+    ]);
+});
+
+test('invalid limit cannot invoke service', async t => {
+    const f = await httpFixture(t);
+
+    const response =
+        await f.request('/reconciliation?limit=abc', {
+            headers: { Authorization: 'viewer' }
+        });
+
+    assert.equal(response.status, 400);
+    assert.equal(f.calls.length, 0);
+});
+
+test('financial write operations are unavailable', async t => {
+    const f = await httpFixture(t);
+
+    for (const method of [
+        'POST', 'PATCH', 'PUT', 'DELETE'
+    ]) {
+        const response = await f.request(
+            '/payments/20',
+            {
+                method,
+                headers: { Authorization: 'viewer' }
+            }
+        );
+
+        assert.equal(response.status, 404);
+    }
+
+    assert.equal(f.calls.length, 0);
+});
+
+test('internal errors do not expose database details', async t => {
+    const f = await httpFixture(t);
+
+    const response = await f.request('/payments/999', {
+        headers: { Authorization: 'viewer' }
+    });
+
+    assert.equal(response.status, 503);
+
+    assert.deepEqual(await response.json(), {
+        code: 'GATEWAY_ADMIN_REQUEST_UNAVAILABLE'
+    });
+});

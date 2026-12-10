@@ -1,0 +1,395 @@
+'use strict';
+
+const {
+    amountMinorUnits
+} = require('../utils/paymentAmount');
+
+function adminError(code) {
+    return Object.assign(new Error(code), { code });
+}
+
+function validId(value) {
+    if (
+        typeof value === 'number' &&
+        !Number.isSafeInteger(value)
+    ) {
+        throw adminError('INVALID_IDENTIFIER');
+    }
+
+    const id = String(value ?? '');
+
+    if (!/^[1-9][0-9]{0,19}$/.test(id)) {
+        throw adminError('INVALID_IDENTIFIER');
+    }
+
+    return id;
+}
+
+function money(value) {
+    if (typeof value !== 'string') {
+        throw adminError('FINANCIAL_REVIEW_REQUIRED');
+    }
+
+    try {
+        const amount = amountMinorUnits(value);
+
+        if (amount <= 0n) {
+            throw new Error('Invalid amount');
+        }
+
+        return amount;
+    } catch {
+        throw adminError('FINANCIAL_REVIEW_REQUIRED');
+    }
+}
+
+function decimal(value) {
+    return (
+        String(value / 100n) + '.' +
+        String(value % 100n).padStart(2, '0')
+    );
+}
+
+function calculateRefundBalance(originalAmount, refunds) {
+    const original = money(originalAmount);
+
+    let completed = 0n;
+    let reserved = 0n;
+
+    for (const refund of refunds) {
+        const amount = money(refund.amount);
+
+        switch (refund.status) {
+            case 'completed':
+                completed += amount;
+                break;
+
+            case 'pending':
+            case 'unknown':
+                reserved += amount;
+                break;
+
+            case 'failed':
+            case 'cancelled':
+                break;
+
+            default:
+                throw adminError(
+                    'FINANCIAL_REVIEW_REQUIRED'
+                );
+        }
+    }
+
+    if (completed + reserved > original) {
+        throw adminError('FINANCIAL_REVIEW_REQUIRED');
+    }
+
+    return {
+        originalAmount: decimal(original),
+        completedAmount: decimal(completed),
+        reservedAmount: decimal(reserved),
+        availableAmount: decimal(
+            original - completed - reserved
+        ),
+        expectedPaymentStatus:
+            completed === 0n
+                ? 'paid'
+                : completed === original
+                    ? 'refunded'
+                    : 'partially_refunded'
+    };
+}
+
+function summarizePayment({
+    order,
+    payment,
+    attempts,
+    refunds
+}) {
+    const base = {
+        orderId: String(order.id),
+        paymentId: String(payment.id),
+        paymentMethod: payment.payment_method,
+        paymentStatus: payment.payment_status,
+        orderPaymentStatus: order.payment_status,
+        currency: 'LKR',
+        refundDispatchEnabled: false,
+        refundReservationEnabled: false
+    };
+
+    if (
+        order.order_type !== 'online' ||
+        String(payment.order_id) !== String(order.id)
+    ) {
+        throw adminError('PAYMENT_UNAVAILABLE');
+    }
+
+    if (payment.payment_method !== 'card') {
+        return {
+            ...base,
+            gatewayStatus: 'not_applicable',
+            reconciliationRequired: attempts.length > 0,
+            refundBalance: null
+        };
+    }
+
+    if (attempts.length === 0) {
+        return {
+            ...base,
+            gatewayStatus: 'not_started',
+            reconciliationRequired:
+                payment.payment_status !== 'pending' ||
+                order.payment_status !== 'unpaid',
+            refundBalance: null
+        };
+    }
+
+    if (attempts.length !== 1) {
+        return {
+            ...base,
+            gatewayStatus: 'needs_reconciliation',
+            reconciliationRequired: true,
+            refundBalance: null
+        };
+    }
+
+    const attempt = attempts[0];
+
+    const details = {
+        attemptId: String(attempt.id),
+        provider: attempt.provider,
+        environment: attempt.environment,
+        merchantInvoiceRef: attempt.merchant_invoice_ref,
+        providerOrderId: attempt.provider_order_id,
+        providerTransactionId:
+            attempt.provider_transaction_id
+    };
+
+    const review = {
+        ...base,
+        ...details,
+        gatewayStatus: 'needs_reconciliation',
+        reconciliationRequired: true,
+        refundBalance: null
+    };
+
+    try {
+        if (
+            attempt.provider !== 'payable' ||
+            !['sandbox', 'live'].includes(
+                attempt.environment
+            ) ||
+            attempt.currency !== 'LKR' ||
+            String(attempt.payment_id) !==
+                String(payment.id) ||
+            String(attempt.order_id) !==
+                String(order.id) ||
+            money(attempt.expected_amount) !==
+                money(payment.amount) ||
+            money(payment.amount) !==
+                money(order.total_amount)
+        ) {
+            return review;
+        }
+
+        if (attempt.status !== 'confirmed') {
+            return {
+                ...review,
+                gatewayStatus: attempt.status
+            };
+        }
+
+        if (
+            !attempt.provider_order_id ||
+            !attempt.provider_transaction_id ||
+            payment.transaction_reference !==
+                attempt.provider_transaction_id
+        ) {
+            return review;
+        }
+
+        for (const refund of refunds) {
+            if (
+                String(refund.attempt_id) !==
+                    String(attempt.id) ||
+                refund.provider !== attempt.provider ||
+                refund.environment !== attempt.environment ||
+                (
+                    refund.status === 'completed' &&
+                    !refund.provider_refund_transaction_id
+                )
+            ) {
+                return review;
+            }
+        }
+
+        const balance = calculateRefundBalance(
+            attempt.expected_amount,
+            refunds
+        );
+
+        if (
+            payment.payment_status !==
+                balance.expectedPaymentStatus ||
+            order.payment_status !==
+                balance.expectedPaymentStatus
+        ) {
+            return review;
+        }
+
+        return {
+            ...base,
+            ...details,
+            gatewayStatus: 'confirmed',
+            reconciliationRequired: refunds.some(
+                refund => refund.status === 'unknown'
+            ),
+            refundBalance: balance
+        };
+    } catch {
+        return review;
+    }
+}
+
+function createGatewayAdmin({ models }) {
+    const {
+        sequelize,
+        Order,
+        Payment,
+        GatewayPaymentAttempt: Attempt,
+        GatewayRefund: Refund
+    } = models;
+
+    async function getPaymentOverview(paymentId) {
+        const id = validId(paymentId);
+
+        // Use a consistent MySQL snapshot across reads.
+        return sequelize.transaction({
+            isolationLevel: 'REPEATABLE READ'
+        }, async transaction => {
+            const payment = await Payment.findByPk(
+                id,
+                { transaction }
+            );
+
+            if (!payment) {
+                throw adminError('PAYMENT_UNAVAILABLE');
+            }
+
+            const order = await Order.findByPk(
+                payment.order_id,
+                { transaction }
+            );
+
+            if (!order) {
+                throw adminError('PAYMENT_UNAVAILABLE');
+            }
+
+            const attempts = await Attempt.findAll({
+                where: { payment_id: payment.id },
+                transaction,
+                order: [['id', 'ASC']],
+                limit: 2
+            });
+
+            const refunds = attempts.length === 1
+                ? await Refund.findAll({
+                    where: {
+                        attempt_id: attempts[0].id
+                    },
+                    transaction
+                })
+                : [];
+
+            return summarizePayment({
+                order,
+                payment,
+                attempts,
+                refunds
+            });
+        });
+    }
+
+    async function getReconciliationQueue({
+        environment = 'sandbox',
+        limit = 50
+    } = {}) {
+        if (
+            !['sandbox', 'live'].includes(environment) ||
+            !Number.isInteger(limit) ||
+            limit < 1 ||
+            limit > 100
+        ) {
+            throw adminError('INVALID_FILTER');
+        }
+
+        return sequelize.transaction({
+            isolationLevel: 'REPEATABLE READ'
+        }, async transaction => {
+            // Explicit column selection prevents exposing
+            // merchant keys or signed authentication values.
+            const [payments] = await sequelize.query(
+                `SELECT
+                    CAST(id AS CHAR) AS id,
+                    event_digest,
+                    merchant_invoice_ref,
+                    provider_order_id,
+                    provider_transaction_id,
+                    signed_amount,
+                    currency,
+                    signed_status_code,
+                    status,
+                    created_at
+                 FROM gateway_payment_evidence
+                 WHERE provider = 'payable'
+                   AND environment = :environment
+                   AND status = 'needs_reconciliation'
+                 ORDER BY id ASC
+                 LIMIT :limit`,
+                {
+                    replacements: { environment, limit },
+                    transaction
+                }
+            );
+
+            const [refunds] = await sequelize.query(
+                `SELECT
+                    CAST(id AS CHAR) AS id,
+                    event_digest,
+                    provider_order_id,
+                    provider_refund_transaction_id,
+                    status,
+                    created_at
+                 FROM gateway_refund_evidence
+                 WHERE provider = 'payable'
+                   AND environment = :environment
+                   AND status = 'needs_reconciliation'
+                 ORDER BY id ASC
+                 LIMIT :limit`,
+                {
+                    replacements: { environment, limit },
+                    transaction
+                }
+            );
+
+            return {
+                environment,
+                payments,
+                refunds,
+                limitPerCategory: limit,
+                readOnly: true
+            };
+        });
+    }
+
+    return Object.freeze({
+        getPaymentOverview,
+        getReconciliationQueue
+    });
+}
+
+module.exports = {
+    calculateRefundBalance,
+    summarizePayment,
+    createGatewayAdmin
+};

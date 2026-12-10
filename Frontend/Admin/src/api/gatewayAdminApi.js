@@ -1,0 +1,72 @@
+export function createGatewayAdminApi(api) {
+    function identifier(value) {
+        if (
+            typeof value === 'number' &&
+            !Number.isSafeInteger(value)
+        ) {
+            throw new Error('INVALID_IDENTIFIER')
+        }
+
+        const id = String(value ?? '')
+
+        if (!/^[1-9][0-9]{0,19}$/.test(id)) {
+            throw new Error('INVALID_IDENTIFIER')
+        }
+
+        return id
+    }
+
+    async function getPaymentOverview(paymentId) {
+        const id = identifier(paymentId)
+
+        const { data } = await api.get(
+            `/gateway-admin/payments/${id}`
+        )
+
+        if (
+            !data ||
+            String(data.paymentId) !== id ||
+            data.refundDispatchEnabled !== false ||
+            data.refundReservationEnabled !== false
+        ) {
+            throw new Error('INVALID_GATEWAY_RESPONSE')
+        }
+
+        return data
+    }
+
+    async function getReconciliationQueue(
+        environment = 'sandbox',
+        limit = 50
+    ) {
+        if (
+            !['sandbox', 'live'].includes(environment) ||
+            !Number.isInteger(limit) ||
+            limit < 1 ||
+            limit > 100
+        ) {
+            throw new Error('INVALID_FILTER')
+        }
+
+        const { data } = await api.get(
+            '/gateway-admin/reconciliation',
+            { params: { environment, limit } }
+        )
+
+        if (
+            data?.readOnly !== true ||
+            data.environment !== environment ||
+            !Array.isArray(data.payments) ||
+            !Array.isArray(data.refunds)
+        ) {
+            throw new Error('INVALID_GATEWAY_RESPONSE')
+        }
+
+        return data
+    }
+
+    return Object.freeze({
+        getPaymentOverview,
+        getReconciliationQueue
+    })
+}
