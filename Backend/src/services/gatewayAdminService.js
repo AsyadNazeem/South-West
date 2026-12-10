@@ -372,10 +372,64 @@ function createGatewayAdmin({ models }) {
                 }
             );
 
+            async function attachReasons(kind, evidence) {
+                if (evidence.length === 0) {
+                    return [];
+                }
+
+                const digests = evidence.map(
+                    item => item.event_digest
+                );
+
+                const [rows] = await sequelize.query(
+                    `SELECT DISTINCT
+                        event_digest,
+                        reason_code
+                     FROM gateway_reconciliation
+                     WHERE provider = 'payable'
+                       AND environment = :environment
+                       AND evidence_kind = :kind
+                       AND event_digest IN (:digests)
+                     ORDER BY event_digest, reason_code`,
+                    {
+                        replacements: {
+                            environment,
+                            kind,
+                            digests
+                        },
+                        transaction,
+                        logging: false
+                    }
+                );
+
+                const reasons = new Map();
+
+                for (const row of rows) {
+                    if (!reasons.has(row.event_digest)) {
+                        reasons.set(row.event_digest, []);
+                    }
+
+                    reasons.get(row.event_digest)
+                        .push(row.reason_code);
+                }
+
+                return evidence.map(item => ({
+                    ...item,
+                    reconciliationReasons:
+                        reasons.get(item.event_digest) || []
+                }));
+            }
+
             return {
                 environment,
-                payments,
-                refunds,
+                payments: await attachReasons(
+                    'payment',
+                    payments
+                ),
+                refunds: await attachReasons(
+                    'refund',
+                    refunds
+                ),
                 limitPerCategory: limit,
                 readOnly: true
             };

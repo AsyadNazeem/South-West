@@ -590,3 +590,185 @@ test('internal errors do not expose database details', async t => {
         code: 'GATEWAY_ADMIN_REQUEST_UNAVAILABLE'
     });
 });
+
+test('queue attaches scoped reconciliation reasons', async () => {
+    const paymentDigest = 'a'.repeat(64);
+    const refundDigest = 'b'.repeat(64);
+    const transaction = {};
+    const calls = [];
+
+    const service = createGatewayAdmin({
+        models: {
+            sequelize: {
+                async transaction(options, callback) {
+                    assert.equal(
+                        options.isolationLevel,
+                        'REPEATABLE READ'
+                    );
+
+                    return callback(transaction);
+                },
+
+                async query(sql, options) {
+                    calls.push(sql);
+
+                    assert.equal(
+                        options.transaction,
+                        transaction
+                    );
+
+                    assert.equal(
+                        options.replacements.environment,
+                        'sandbox'
+                    );
+
+                    if (sql.includes('FROM gateway_payment_evidence')) {
+                        return [[{
+                            id: '1',
+                            event_digest: paymentDigest,
+                            status: 'needs_reconciliation'
+                        }], {}];
+                    }
+
+                    if (sql.includes('FROM gateway_refund_evidence')) {
+                        return [[{
+                            id: '2',
+                            event_digest: refundDigest,
+                            status: 'needs_reconciliation'
+                        }], {}];
+                    }
+
+                    assert.match(
+                        sql,
+                        /FROM gateway_reconciliation/
+                    );
+
+                    assert.doesNotMatch(
+                        sql,
+                        /signed_merchant_key|signed_check_value|SELECT\s+\*/i
+                    );
+
+                    const { kind, digests } =
+                        options.replacements;
+
+                    if (kind === 'payment') {
+                        assert.deepEqual(
+                            digests,
+                            [paymentDigest]
+                        );
+
+                        return [[
+                            {
+                                event_digest: paymentDigest,
+                                reason_code: 'AMOUNT_MISMATCH'
+                            },
+                            {
+                                event_digest: paymentDigest,
+                                reason_code: 'LATE_PAYMENT_SUCCESS'
+                            }
+                        ], {}];
+                    }
+
+                    assert.equal(kind, 'refund');
+
+                    assert.deepEqual(
+                        digests,
+                        [refundDigest]
+                    );
+
+                    return [[{
+                        event_digest: refundDigest,
+                        reason_code: 'UNVERIFIED_REFUND_OUTCOME'
+                    }], {}];
+                }
+            }
+        }
+    });
+
+    const result =
+        await service.getReconciliationQueue();
+
+    assert.equal(calls.length, 4);
+    assert.equal(result.readOnly, true);
+
+    assert.deepEqual(
+        result.payments[0].reconciliationReasons,
+        [
+            'AMOUNT_MISMATCH',
+            'LATE_PAYMENT_SUCCESS'
+        ]
+    );
+
+    assert.deepEqual(
+        result.refunds[0].reconciliationReasons,
+        ['UNVERIFIED_REFUND_OUTCOME']
+    );
+});
+
+test('evidence without journal entries remains visible', async () => {
+    const digest = 'c'.repeat(64);
+
+    const service = createGatewayAdmin({
+        models: {
+            sequelize: {
+                async transaction(options, callback) {
+                    return callback({});
+                },
+
+                async query(sql) {
+                    if (sql.includes('FROM gateway_payment_evidence')) {
+                        return [[{
+                            id: '1',
+                            event_digest: digest,
+                            status: 'needs_reconciliation'
+                        }], {}];
+                    }
+
+                    return [[], {}];
+                }
+            }
+        }
+    });
+
+    const result =
+        await service.getReconciliationQueue();
+
+    assert.equal(result.payments.length, 1);
+
+    assert.deepEqual(
+        result.payments[0].reconciliationReasons,
+        []
+    );
+});
+
+test('journal query failure cannot appear as an empty queue', async () => {
+    const service = createGatewayAdmin({
+        models: {
+            sequelize: {
+                async transaction(options, callback) {
+                    return callback({});
+                },
+
+                async query(sql) {
+                    if (sql.includes('FROM gateway_payment_evidence')) {
+                        return [[{
+                            id: '1',
+                            event_digest: 'd'.repeat(64)
+                        }], {}];
+                    }
+
+                    if (sql.includes('FROM gateway_refund_evidence')) {
+                        return [[], {}];
+                    }
+
+                    throw new Error('Synthetic journal failure');
+                }
+            }
+        }
+    });
+
+    await assert.rejects(
+        service.getReconciliationQueue(),
+        /Synthetic journal failure/
+    );
+});

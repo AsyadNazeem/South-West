@@ -248,6 +248,7 @@ test('admin overview on disposable MySQL', {
     );
 
     await refundMigration.up(q);
+    await require('../migrations/20261210220000-create-gateway-reconciliation').up(q);
 
     const Refund = require(
         '../models/GatewayRefund'

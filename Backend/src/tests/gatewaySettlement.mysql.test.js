@@ -155,6 +155,13 @@ test('settlement on disposable MySQL', {
     await lifecycleMigration.up(q);
     await evidenceMigration.up(q);
 
+    const reconciliationMigration = require(
+        '../migrations/20261210220000-create-gateway-reconciliation'
+    );
+
+    await reconciliationMigration.up(q);
+
+
     const Attempt = require(
         '../models/GatewayPaymentAttempt'
     )(db, D);
@@ -514,4 +521,170 @@ test('settlement on disposable MySQL', {
 
         assert.equal(recovered.status, 'settled');
     });
+
+    await t.test(
+        'payment discrepancy is durable and deduplicated',
+        async () => {
+            const f = await fixture({
+                webhook: { payableAmount: '9.00' }
+            });
+
+            for (let i = 0; i < 3; i++) {
+                const result = await settlement.settle(f.digest);
+
+                assert.equal(
+                    result.reason,
+                    'AMOUNT_MISMATCH'
+                );
+            }
+
+            const [rows] = await db.query(`
+                SELECT *
+                FROM gateway_reconciliation
+                WHERE evidence_kind = 'payment'
+                  AND event_digest = :digest
+            `, {
+                replacements: { digest: f.digest }
+            });
+
+            assert.equal(rows.length, 1);
+            assert.equal(
+                rows[0].reason_code,
+                'AMOUNT_MISMATCH'
+            );
+
+            await unchanged(f);
+        }
+    );
+
+    await t.test(
+        'concurrent discrepancies create one journal entry',
+        async () => {
+            const f = await fixture({
+                webhook: { payableAmount: '8.00' }
+            });
+
+            const results = await Promise.all(
+                Array.from({ length: 8 }, () =>
+                    settlement.settle(f.digest)
+                )
+            );
+
+            assert.ok(results.every(result =>
+                result.reason === 'AMOUNT_MISMATCH'
+            ));
+
+            const [rows] = await db.query(`
+                SELECT COUNT(*) AS total
+                FROM gateway_reconciliation
+                WHERE evidence_kind = 'payment'
+                  AND event_digest = :digest
+            `, {
+                replacements: { digest: f.digest }
+            });
+
+            assert.equal(Number(rows[0].total), 1);
+
+            await unchanged(f);
+        }
+    );
+
+    await t.test(
+        'journal failure cannot report durable reconciliation',
+        async () => {
+            const f = await fixture({
+                webhook: { payableAmount: '7.00' }
+            });
+
+            await db.query(`
+                CREATE TRIGGER reject_reconciliation
+                BEFORE INSERT ON gateway_reconciliation
+                FOR EACH ROW
+                SIGNAL SQLSTATE '45000'
+                SET MESSAGE_TEXT = 'Synthetic journal failure'
+            `);
+
+            try {
+                await assert.rejects(
+                    settlement.settle(f.digest),
+                    { code: 'RECONCILIATION_UNAVAILABLE' }
+                );
+
+                await unchanged(f);
+            } finally {
+                await db.query(
+                    'DROP TRIGGER reject_reconciliation'
+                );
+            }
+
+            const result = await settlement.settle(f.digest);
+
+            assert.equal(
+                result.reason,
+                'AMOUNT_MISMATCH'
+            );
+        }
+    );
+
+    await t.test(
+        'successful settlement creates no discrepancy',
+        async () => {
+            const f = await fixture();
+
+            const result = await settlement.settle(f.digest);
+
+            assert.equal(result.status, 'settled');
+
+            const [rows] = await db.query(`
+                SELECT COUNT(*) AS total
+                FROM gateway_reconciliation
+                WHERE evidence_kind = 'payment'
+                  AND event_digest = :digest
+            `, {
+                replacements: { digest: f.digest }
+            });
+
+            assert.equal(Number(rows[0].total), 0);
+        }
+    );
+
+    await t.test(
+        'missing evidence creates no orphan journal entry',
+        async () => {
+            const digest = 'f'.repeat(64);
+
+            const result = await settlement.settle(digest);
+
+            assert.equal(
+                result.reason,
+                'EVIDENCE_NOT_FOUND'
+            );
+
+            const [rows] = await db.query(`
+                SELECT COUNT(*) AS total
+                FROM gateway_reconciliation
+                WHERE event_digest = :digest
+            `, {
+                replacements: { digest }
+            });
+
+            assert.equal(Number(rows[0].total), 0);
+        }
+    );
+
+    await t.test(
+        'reconciliation migration supports rollback',
+        async () => {
+            await reconciliationMigration.down(q);
+            await reconciliationMigration.up(q);
+
+            const [rows] = await db.query(`
+                SELECT COUNT(*) AS total
+                FROM gateway_reconciliation
+            `);
+
+            assert.equal(Number(rows[0].total), 0);
+        }
+    );
+
 });

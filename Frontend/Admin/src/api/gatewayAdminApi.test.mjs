@@ -157,3 +157,105 @@ test('unavailable endpoint is not an empty queue', async () => {
         api.getReconciliationQueue()
     )
 })
+
+test('queue preserves validated discrepancy reasons', async () => {
+    const gateway = createGatewayAdminApi({
+        async get() {
+            return {
+                data: {
+                    environment: 'sandbox',
+                    readOnly: true,
+                    payments: [{
+                        id: '1',
+                        reconciliationReasons: [
+                            'AMOUNT_MISMATCH',
+                            'LATE_PAYMENT_SUCCESS'
+                        ]
+                    }],
+                    refunds: [{
+                        id: '2',
+                        reconciliationReasons: [
+                            'UNVERIFIED_REFUND_OUTCOME'
+                        ]
+                    }]
+                }
+            }
+        }
+    })
+
+    const result =
+        await gateway.getReconciliationQueue()
+
+    assert.deepEqual(
+        result.payments[0].reconciliationReasons,
+        [
+            'AMOUNT_MISMATCH',
+            'LATE_PAYMENT_SUCCESS'
+        ]
+    )
+
+    assert.deepEqual(
+        result.refunds[0].reconciliationReasons,
+        ['UNVERIFIED_REFUND_OUTCOME']
+    )
+})
+
+test('queue rejects malformed discrepancy reasons', async () => {
+    for (const reasons of [
+        undefined,
+        null,
+        'AMOUNT_MISMATCH',
+        [123],
+        ['<script>'],
+        ['a'.repeat(100)]
+    ]) {
+        const gateway = createGatewayAdminApi({
+            async get() {
+                return {
+                    data: {
+                        environment: 'sandbox',
+                        readOnly: true,
+                        payments: [{
+                            id: '1',
+                            reconciliationReasons: reasons
+                        }],
+                        refunds: []
+                    }
+                }
+            }
+        })
+
+        await assert.rejects(
+            gateway.getReconciliationQueue(),
+            /INVALID_GATEWAY_RESPONSE/
+        )
+    }
+})
+
+test('queue accepts evidence awaiting initial review', async () => {
+    const gateway = createGatewayAdminApi({
+        async get() {
+            return {
+                data: {
+                    environment: 'sandbox',
+                    readOnly: true,
+                    payments: [{
+                        id: '1',
+                        reconciliationReasons: []
+                    }],
+                    refunds: []
+                }
+            }
+        }
+    })
+
+    const result =
+        await gateway.getReconciliationQueue()
+
+    assert.equal(result.payments.length, 1)
+
+    assert.deepEqual(
+        result.payments[0].reconciliationReasons,
+        []
+    )
+})

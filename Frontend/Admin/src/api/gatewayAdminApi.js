@@ -35,6 +35,23 @@ export function createGatewayAdminApi(api) {
         return data
     }
 
+    function validateEvidence(items) {
+        return items.map(item => {
+            if (
+                !item ||
+                !Array.isArray(item.reconciliationReasons) ||
+                !item.reconciliationReasons.every(reason =>
+                    typeof reason === 'string' &&
+                    /^[A-Z][A-Z0-9_]{0,63}$/.test(reason)
+                )
+            ) {
+                throw new Error('INVALID_GATEWAY_RESPONSE')
+            }
+
+            return item
+        })
+    }
+
     async function getReconciliationQueue(
         environment = 'sandbox',
         limit = 50
@@ -62,7 +79,11 @@ export function createGatewayAdminApi(api) {
             throw new Error('INVALID_GATEWAY_RESPONSE')
         }
 
-        return data
+        return {
+            ...data,
+            payments: validateEvidence(data.payments),
+            refunds: validateEvidence(data.refunds)
+        }
     }
 
     return Object.freeze({

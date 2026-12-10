@@ -177,6 +177,25 @@ onBeforeUnmount(() => {
                         </p>
 
                         <p>{{ label(item.status) }}</p>
+
+                        <div>
+                            <strong>Recorded discrepancies</strong>
+
+                            <ul v-if="item.reconciliationReasons.length">
+                                <li
+                                    v-for="reason in item.reconciliationReasons"
+                                    :key="reason"
+                                >
+                                    {{ label(reason) }}
+                                </li>
+                            </ul>
+
+                            <p v-else>
+                                No discrepancy reason recorded yet.
+                                Evidence still requires review.
+                            </p>
+                        </div>
+
                         <small>{{ item.created_at }}</small>
                     </article>
 
@@ -201,6 +220,25 @@ onBeforeUnmount(() => {
                         </p>
 
                         <p>{{ label(item.status) }}</p>
+
+                        <div>
+                            <strong>Recorded discrepancies</strong>
+
+                            <ul v-if="item.reconciliationReasons.length">
+                                <li
+                                    v-for="reason in item.reconciliationReasons"
+                                    :key="reason"
+                                >
+                                    {{ label(reason) }}
+                                </li>
+                            </ul>
+
+                            <p v-else>
+                                No discrepancy reason recorded yet.
+                                Evidence still requires review.
+                            </p>
+                        </div>
+
                         <small>{{ item.created_at }}</small>
                     </article>
 

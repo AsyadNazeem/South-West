@@ -155,6 +155,13 @@ test('settlement on disposable MySQL', {
     await lifecycleMigration.up(q);
     await evidenceMigration.up(q);
 
+    const reconciliationMigration = require(
+        '../migrations/20261210220000-create-gateway-reconciliation'
+    );
+
+    await reconciliationMigration.up(q);
+
+
     const Attempt = require(
         '../models/GatewayPaymentAttempt'
     )(db, D);
@@ -688,6 +695,170 @@ test('settlement on disposable MySQL', {
             /Disposable database required/
         );
     });
+
+
+    await t.test(
+        'unverified refund outcome is durably recorded',
+        async () => {
+            const f = await refundFixture();
+
+            for (let i = 0; i < 3; i++) {
+                const result = await settleRefund(f, {
+                    ...f.outcome,
+                    source: 'unverified'
+                });
+
+                assert.equal(
+                    result.reason,
+                    'UNVERIFIED_REFUND_OUTCOME'
+                );
+            }
+
+            const [rows] = await db.query(`
+                SELECT *
+                FROM gateway_reconciliation
+                WHERE evidence_kind = 'refund'
+                  AND event_digest = :digest
+            `, {
+                replacements: {
+                    digest: f.refundDigest
+                }
+            });
+
+            assert.equal(rows.length, 1);
+
+            assert.equal(
+                rows[0].reason_code,
+                'UNVERIFIED_REFUND_OUTCOME'
+            );
+
+            await unchangedRefund(f);
+        }
+    );
+
+    await t.test(
+        'distinct refund discrepancies are preserved',
+        async () => {
+            const f = await refundFixture();
+
+            await settleRefund(f, {
+                ...f.outcome,
+                source: 'unverified'
+            });
+
+            await settleRefund(f, {
+                ...f.outcome,
+                amount: '0.00'
+            });
+
+            const [rows] = await db.query(`
+                SELECT reason_code
+                FROM gateway_reconciliation
+                WHERE evidence_kind = 'refund'
+                  AND event_digest = :digest
+                ORDER BY reason_code
+            `, {
+                replacements: {
+                    digest: f.refundDigest
+                }
+            });
+
+            assert.deepEqual(
+                rows.map(row => row.reason_code),
+                [
+                    'INVALID_REFUND_AMOUNT',
+                    'UNVERIFIED_REFUND_OUTCOME'
+                ]
+            );
+
+            await unchangedRefund(f);
+        }
+    );
+
+    await t.test(
+        'late refund success remains under reconciliation',
+        async () => {
+            const f = await refundFixture();
+
+            const row = await refundRow(f);
+
+            await row.update({
+                status: 'cancelled'
+            });
+
+            const result = await settleRefund(f);
+
+            assert.equal(
+                result.reason,
+                'LATE_REFUND_SUCCESS'
+            );
+
+            const [rows] = await db.query(`
+                SELECT reason_code
+                FROM gateway_reconciliation
+                WHERE evidence_kind = 'refund'
+                  AND event_digest = :digest
+            `, {
+                replacements: {
+                    digest: f.refundDigest
+                }
+            });
+
+            assert.equal(rows.length, 1);
+
+            assert.equal(
+                rows[0].reason_code,
+                'LATE_REFUND_SUCCESS'
+            );
+
+            await f.payment.reload();
+            await f.order.reload();
+
+            assert.equal(
+                f.payment.payment_status,
+                'paid'
+            );
+
+            assert.equal(
+                f.order.payment_status,
+                'paid'
+            );
+        }
+    );
+
+    await t.test(
+        'successful refund retains historical discrepancies',
+        async () => {
+            const f = await refundFixture();
+
+            await settleRefund(f, {
+                ...f.outcome,
+                source: 'unverified'
+            });
+
+            const result = await settleRefund(f);
+
+            assert.equal(result.status, 'completed');
+
+            const [rows] = await db.query(`
+                SELECT reason_code
+                FROM gateway_reconciliation
+                WHERE evidence_kind = 'refund'
+                  AND event_digest = :digest
+            `, {
+                replacements: {
+                    digest: f.refundDigest
+                }
+            });
+
+            assert.equal(rows.length, 1);
+
+            assert.equal(
+                rows[0].reason_code,
+                'UNVERIFIED_REFUND_OUTCOME'
+            );
+        }
+    );
 
     await t.test('refund migration supports rollback', async () => {
         await refundMigration.down(q);
