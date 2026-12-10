@@ -1,0 +1,133 @@
+'use strict';
+
+const { createHash } = require('node:crypto');
+const { readPayableConfig } =
+    require('../config/payableConfig');
+const { verifyPaymentWebhook } =
+    require('./payableSignatureService');
+
+const fields = Object.freeze([
+    'merchantKey',
+    'payableOrderId',
+    'payableTransactionId',
+    'payableAmount',
+    'payableCurrency',
+    'invoiceNo',
+    'statusCode',
+    'checkValue'
+]);
+
+function createGatewayPaymentEvidence({
+    sequelize,
+    env = {}
+}) {
+    const config = readPayableConfig(env);
+
+    if (!config.enabled) {
+        throw new Error('Gateway disabled');
+    }
+
+    if (config.environment !== 'sandbox') {
+        throw new Error('Only sandbox ingestion is supported');
+    }
+
+    async function ingest(data) {
+        if (!data || typeof data !== 'object' ||
+            Array.isArray(data)) {
+            throw new Error('Invalid webhook');
+        }
+
+        const snapshot = {};
+
+        for (const field of fields) {
+            if (!Object.hasOwn(data, field) ||
+                typeof data[field] !== 'string' ||
+                data[field].length > 512) {
+                throw new Error('Invalid webhook field');
+            }
+
+            snapshot[field] = data[field];
+        }
+
+        if (!verifyPaymentWebhook(snapshot, config)) {
+            throw new Error('Invalid webhook signature');
+        }
+
+        const reference = (value, max) =>
+            value.length <= max &&
+            /^[A-Za-z0-9_.:-]+$/.test(value);
+
+        if (
+            !reference(snapshot.invoiceNo, 100) ||
+            !reference(snapshot.payableOrderId, 150) ||
+            !reference(snapshot.payableTransactionId, 150) ||
+            snapshot.payableAmount.length > 64 ||
+            snapshot.statusCode.length > 32
+        ) {
+            throw new Error('Unsupported webhook representation');
+        }
+
+        const digest = createHash('sha256')
+            .update(JSON.stringify(
+                fields.slice(0, -1).map(
+                    field => snapshot[field]
+                )
+            ))
+            .digest('hex');
+
+        await sequelize.query(`
+            INSERT INTO gateway_payment_evidence (
+                provider,
+                environment,
+                event_digest,
+                merchant_invoice_ref,
+                provider_order_id,
+                provider_transaction_id,
+                signed_amount,
+                currency,
+                signed_status_code,
+                signed_merchant_key,
+                signed_check_value
+            ) VALUES (
+                :provider,
+                :environment,
+                :digest,
+                :invoice,
+                :orderId,
+                :transactionId,
+                :amount,
+                :currency,
+                :statusCode,
+                :merchantKey,
+                :checkValue
+            )
+            ON DUPLICATE KEY UPDATE id = id
+        `, {
+            replacements: {
+                provider: 'payable',
+                environment: config.environment,
+                digest,
+                invoice: snapshot.invoiceNo,
+                orderId: snapshot.payableOrderId,
+                transactionId: snapshot.payableTransactionId,
+                amount: snapshot.payableAmount,
+                currency: snapshot.payableCurrency,
+                statusCode: snapshot.statusCode,
+                merchantKey: snapshot.merchantKey,
+                checkValue: snapshot.checkValue
+            },
+            logging: false
+        });
+
+        // No provider status is interpreted here.
+        // No payment or order is marked paid.
+        return {
+            accepted: true,
+            digest
+        };
+    }
+
+    return Object.freeze({ ingest });
+}
+
+module.exports = { createGatewayPaymentEvidence };
