@@ -7,22 +7,53 @@ import {
 export function createPaymentFlow({
   api,
   storage,
+  recoveryStorage = null,
   navigate,
   enabled = GATEWAY_CUSTOMER_ENABLED
 }) {
   const gateway = createGatewayPaymentApi(api, { enabled })
   const key = 'southWestPendingGatewayPayment'
+  const recoveryKey = 'southWestGuestPaymentRecovery'
   let starting = false
+
+  function activeStorage() {
+    if (
+      recoveryStorage &&
+      recoveryStorage.getItem(recoveryKey) !== null
+    ) {
+      return {
+        target: recoveryStorage,
+        contextKey: recoveryKey
+      }
+    }
+
+    return {
+      target: storage,
+      contextKey: key
+    }
+  }
+
+  function readSnapshot() {
+    const { target, contextKey } = activeStorage()
+
+    return target.getItem(contextKey)
+  }
 
   function readContext() {
     try {
-      const data = JSON.parse(storage.getItem(key) || 'null')
+      const data = JSON.parse(readSnapshot() || 'null')
 
       if (
         !data ||
         typeof data.orderId !== 'string' ||
         !/^[1-9][0-9]{0,19}$/.test(data.orderId)
       ) return null
+
+      if (
+        data.principal?.type === 'recovery' &&
+        typeof data.principal.token === 'string' &&
+        /^[a-f0-9]{64}$/.test(data.principal.token)
+      ) return data
 
       if (data.principal?.type === 'customer') {
         return data
@@ -42,7 +73,13 @@ export function createPaymentFlow({
 
   function hasPendingPayment() {
     // Corrupt context also requires reconciliation.
-    return storage.getItem(key) !== null
+    return (
+      storage.getItem(key) !== null ||
+      (
+        recoveryStorage !== null &&
+        recoveryStorage.getItem(recoveryKey) !== null
+      )
+    )
   }
 
   async function start(orderId, principal) {
@@ -92,6 +129,38 @@ export function createPaymentFlow({
         principal: identity
       }))
 
+      if (
+        identity.type === 'guest' &&
+        recoveryStorage
+      ) {
+        // Obtain a read-only credential before financial dispatch.
+        const recoveryIdentity = await gateway.issueRecovery(
+          id,
+          identity
+        )
+
+        const recoveryContext = JSON.stringify({
+          orderId: id,
+          principal: recoveryIdentity
+        })
+
+        recoveryStorage.setItem(
+          recoveryKey,
+          recoveryContext
+        )
+
+        // Fail closed if persistent storage did not retain it.
+        if (
+          recoveryStorage.getItem(recoveryKey) !==
+          recoveryContext
+        ) {
+          throw new Error('PAYMENT_REVIEW_REQUIRED')
+        }
+
+        // The persistent context contains no checkout credential.
+        storage.removeItem(key)
+      }
+
       const result = await gateway.createSession(id, identity)
 
       navigate(result.paymentPage)
@@ -130,7 +199,7 @@ export function createPaymentFlow({
         orderId: context.orderId
       }
     } catch (error) {
-      if ([401, 403].includes(error?.response?.status)) {
+      if ([401, 403, 404].includes(error?.response?.status)) {
         return { state: 'authorization_required' }
       }
 
@@ -144,7 +213,8 @@ export function createPaymentFlow({
     }
 
     try {
-      const snapshot = storage.getItem(key)
+      const { target, contextKey } = activeStorage()
+      const snapshot = target.getItem(contextKey)
       const context = readContext()
 
       if (!snapshot || !context) {
@@ -171,17 +241,23 @@ export function createPaymentFlow({
 
       // Do not remove a context that changed during verification.
 
-      if (storage.getItem(key) !== snapshot) {
+      const current = activeStorage()
+
+      if (
+        current.target !== target ||
+        current.contextKey !== contextKey ||
+        target.getItem(contextKey) !== snapshot
+      ) {
         return { cleared: false, state: 'under_review' }
       }
 
-      storage.removeItem(key)
+      target.removeItem(contextKey)
 
       return { cleared: true, state }
     } catch (error) {
       return {
         cleared: false,
-        state: [401, 403].includes(error?.response?.status)
+        state: [401, 403, 404].includes(error?.response?.status)
           ? 'authorization_required'
           : 'under_review'
       }

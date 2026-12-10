@@ -131,6 +131,7 @@ app.use(cors({
     'Authorization',
     'Idempotency-Key',
     'X-Guest-Checkout-Token',
+    'X-Gateway-Recovery-Token',
     'X-User-Activity-At'
   ]
 }));

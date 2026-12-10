@@ -16,6 +16,7 @@ const router = useRouter()
 const gatewayFlow = createPaymentFlow({
   api,
   storage: window.sessionStorage,
+  recoveryStorage: window.localStorage,
   navigate: url => window.location.assign(url)
 })
 

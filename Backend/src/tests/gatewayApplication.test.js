@@ -617,3 +617,185 @@ test('consistent refunded payment remains recoverable', async () => {
     assert.equal(result.gatewayStatus, 'confirmed');
     assert.equal(result.paymentStatus, 'refunded');
 });
+
+// RECOVERY APPLICATION INTEGRATION TESTS
+
+const recoveryPrincipal = {
+    type: 'recovery',
+    token: 'b'.repeat(64)
+};
+
+test('recovery authorizes guest status within the read transaction', async () => {
+    const f = fixture();
+
+    f.order.customer_id = null;
+
+    const observedQueries = [];
+
+    f.models.sequelize.query = async (sql, options) => {
+        f.calls.query++;
+        observedQueries.push({ sql, options });
+
+        return [[{ id: '1' }], {}];
+    };
+
+    const result = await f.app.getStatus({
+        orderId: '10',
+        principal: recoveryPrincipal
+    });
+
+    assert.equal(result.orderId, '10');
+    assert.equal(result.gatewayStatus, 'not_started');
+    assert.equal(result.paymentStatus, 'pending');
+    assert.equal(f.calls.query, 1);
+    assert.equal(f.calls.fetch, 0);
+
+    assert.equal(observedQueries.length, 1);
+
+    const { sql, options } = observedQueries[0];
+
+    assert.match(sql, /gateway_recovery_tokens/i);
+    assert.match(sql, /SELECT/i);
+    assert.equal(options.transaction.testTransaction, true);
+});
+
+test('recovery rejects unknown or expired credentials', async () => {
+    const f = fixture();
+
+    f.order.customer_id = null;
+
+    f.models.sequelize.query = async () => {
+        f.calls.query++;
+        return [];
+    };
+
+    await assert.rejects(
+        f.app.getStatus({
+            orderId: '10',
+            principal: recoveryPrincipal
+        }),
+        { code: 'ORDER_UNAVAILABLE' }
+    );
+
+    assert.equal(f.calls.query, 1);
+    assert.equal(f.calls.payment, 0);
+    assert.equal(f.calls.fetch, 0);
+});
+
+test('recovery cannot access a registered customer order', async () => {
+    const f = fixture();
+
+    await assert.rejects(
+        f.app.getStatus({
+            orderId: '10',
+            principal: recoveryPrincipal
+        }),
+        { code: 'ORDER_UNAVAILABLE' }
+    );
+
+    assert.equal(f.calls.query, 0);
+    assert.equal(f.calls.payment, 0);
+    assert.equal(f.calls.fetch, 0);
+});
+
+test('recovery cannot initiate a payment session', async () => {
+    const f = fixture();
+
+    f.order.customer_id = null;
+
+    await assert.rejects(
+        f.app.createSession({
+            orderId: '10',
+            principal: recoveryPrincipal
+        }),
+        { code: 'ORDER_UNAVAILABLE' }
+    );
+
+    assert.equal(f.calls.query, 0);
+    assert.equal(f.calls.payment, 0);
+    assert.equal(f.calls.fetch, 0);
+});
+
+test('recovery cannot issue another recovery credential', async () => {
+    const f = fixture();
+
+    f.order.customer_id = null;
+
+    await assert.rejects(
+        f.app.issueRecovery({
+            orderId: '10',
+            principal: recoveryPrincipal
+        }),
+        { code: 'ORDER_UNAVAILABLE' }
+    );
+
+    assert.equal(f.calls.query, 0);
+    assert.equal(f.calls.fetch, 0);
+});
+
+test('malformed recovery token is rejected before database lookup', async () => {
+    const f = fixture();
+
+    f.order.customer_id = null;
+
+    await assert.rejects(
+        f.app.getStatus({
+            orderId: '10',
+            principal: {
+                type: 'recovery',
+                token: 'invalid'
+            }
+        }),
+        { code: 'ORDER_UNAVAILABLE' }
+    );
+
+    assert.equal(f.calls.query, 0);
+    assert.equal(f.calls.payment, 0);
+    assert.equal(f.calls.fetch, 0);
+});
+
+test('recovery database failure is sanitized', async () => {
+    const f = fixture();
+
+    f.order.customer_id = null;
+
+    f.models.sequelize.query = async () => {
+        throw new Error('PRIVATE_DATABASE_DETAILS');
+    };
+
+    await assert.rejects(
+        f.app.getStatus({
+            orderId: '10',
+            principal: recoveryPrincipal
+        }),
+        error => {
+            assert.equal(error.code, 'ORDER_UNAVAILABLE');
+            assert.doesNotMatch(
+                error.message,
+                /PRIVATE_DATABASE_DETAILS/
+            );
+            return true;
+        }
+    );
+
+    assert.equal(f.calls.payment, 0);
+    assert.equal(f.calls.fetch, 0);
+});
+
+test('recovery cannot authorize an unrelated order identifier', async () => {
+    const f = fixture();
+
+    f.order.customer_id = null;
+
+    await assert.rejects(
+        f.app.getStatus({
+            orderId: '11',
+            principal: recoveryPrincipal
+        }),
+        { code: 'ORDER_UNAVAILABLE' }
+    );
+
+    assert.equal(f.calls.query, 0);
+    assert.equal(f.calls.payment, 0);
+    assert.equal(f.calls.fetch, 0);
+});

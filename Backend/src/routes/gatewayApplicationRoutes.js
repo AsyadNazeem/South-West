@@ -1,11 +1,14 @@
 'use strict';
 
 const express = require('express');
+const { rateLimit } = require('express-rate-limit');
 
 function createGatewayApplicationRouter({
     application,
     customerAuth,
-    enabled = false
+    enabled = false,
+    requestLimit = 60,
+    recoveryIssueLimit = 10
 } = {}) {
     const router = express.Router();
 
@@ -27,6 +30,40 @@ function createGatewayApplicationRouter({
 
     if (!application || typeof customerAuth !== 'function') {
         throw new Error('Gateway dependencies required');
+    }
+
+    function limiter(limit) {
+        if (!Number.isInteger(limit) || limit < 1) {
+            throw new Error('Invalid gateway rate limit');
+        }
+
+        return rateLimit({
+            windowMs: 60 * 1000,
+            limit,
+            standardHeaders: 'draft-8',
+            legacyHeaders: false,
+            handler: (req, res) => {
+                return res.status(429).json({
+                    code: 'GATEWAY_RATE_LIMITED'
+                });
+            }
+        });
+    }
+
+    const customerLimiter = limiter(requestLimit);
+    const guestLimiter = limiter(requestLimit);
+    const recoveryLimiter = limiter(requestLimit);
+    const issueLimiter = limiter(recoveryIssueLimit);
+
+    router.use('/customer', customerLimiter);
+    router.use('/guest', guestLimiter);
+    router.use('/recovery', recoveryLimiter);
+
+    function recoveryPrincipal(req) {
+        return {
+            type: 'recovery',
+            token: req.get('X-Gateway-Recovery-Token')
+        };
     }
 
     function customerPrincipal(req) {
@@ -102,6 +139,17 @@ function createGatewayApplicationRouter({
     router.get(
         '/guest/orders/:orderId/status',
         orderHandler('getStatus', guestPrincipal)
+    );
+
+    router.post(
+        '/guest/orders/:orderId/recovery',
+        issueLimiter,
+        orderHandler('issueRecovery', guestPrincipal)
+    );
+
+    router.get(
+        '/recovery/orders/:orderId/status',
+        orderHandler('getStatus', recoveryPrincipal)
     );
 
     router.post('/webhooks/payment', async (req, res) => {

@@ -1,6 +1,9 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const {
+    createGatewayRecovery
+} = require('./gatewayRecoveryService');
 const { readPayableConfig } = require('../config/payableConfig');
 const { createGatewayOrchestration } = require('./gatewayOrchestrationService');
 const { createGatewayPaymentEvidence } = require('./gatewayPaymentEvidenceService');
@@ -43,6 +46,12 @@ function createGatewayApplication({
         throw applicationError('GATEWAY_UNAVAILABLE');
     }
 
+    const recovery = createGatewayRecovery({
+        models,
+        enabled: true,
+        now
+    });
+
     const orchestration = createGatewayOrchestration({
         models, env, fetchImpl
     });
@@ -61,7 +70,12 @@ function createGatewayApplication({
         GatewayPaymentAttempt
     } = models;
 
-    async function authorizeOrder(orderId, principal, transaction) {
+    async function authorizeOrder(
+        orderId,
+        principal,
+        transaction,
+        allowRecovery = false
+    ) {
         if (!validId(orderId)) {
             throw applicationError('ORDER_UNAVAILABLE');
         }
@@ -72,6 +86,28 @@ function createGatewayApplication({
 
         if (!order || order.order_type !== 'online') {
             throw applicationError('ORDER_UNAVAILABLE');
+        }
+
+        if (principal?.type === 'recovery') {
+            if (
+                allowRecovery !== true ||
+                !transaction ||
+                order.customer_id != null
+            ) {
+                throw applicationError('ORDER_UNAVAILABLE');
+            }
+
+            try {
+                await recovery.authorize({
+                    orderId: order.id,
+                    recoveryToken: principal.token,
+                    transaction
+                });
+            } catch {
+                throw applicationError('ORDER_UNAVAILABLE');
+            }
+
+            return order;
         }
 
         if (principal?.type === 'customer') {
@@ -231,7 +267,7 @@ function createGatewayApplication({
             isolationLevel: 'REPEATABLE READ'
         }, async transaction => {
             const order = await authorizeOrder(
-                orderId, principal, transaction
+                orderId, principal, transaction, true
             );
 
             const payment = await getCardPayment(
@@ -331,6 +367,21 @@ function createGatewayApplication({
         });
     }
 
+    async function issueRecovery({ orderId, principal }) {
+        if (principal?.type !== 'guest') {
+            throw applicationError('ORDER_UNAVAILABLE');
+        }
+
+        try {
+            return await recovery.issue({
+                orderId,
+                checkoutToken: principal.token
+            });
+        } catch {
+            throw applicationError('ORDER_UNAVAILABLE');
+        }
+    }
+
     async function ingestWebhook(data) {
         // Never settle from a browser redirect or unsigned data.
         // Numeric field coercion is deliberately unsupported.
@@ -345,6 +396,7 @@ function createGatewayApplication({
     return Object.freeze({
         createSession,
         getStatus,
+        issueRecovery,
         ingestWebhook
     });
 }

@@ -37,7 +37,8 @@ async function refresh() {
   try {
     const flow = createPaymentFlow({
       api,
-      storage: window.sessionStorage
+      storage: window.sessionStorage,
+      recoveryStorage: window.localStorage
     })
 
     const result = await flow.refresh()
@@ -57,7 +58,8 @@ async function finishPayment() {
   try {
     const flow = createPaymentFlow({
       api,
-      storage: window.sessionStorage
+      storage: window.sessionStorage,
+      recoveryStorage: window.localStorage
     })
 
     const result = await flow.acknowledgeCompleted()

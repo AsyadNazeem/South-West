@@ -67,6 +67,24 @@ export function createGatewayPaymentApi(
 
     const id = validateOrderId(orderId)
 
+    if (principal?.type === 'recovery') {
+      if (
+        typeof principal.token !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(principal.token)
+      ) {
+        throw gatewayError('RECOVERY_AUTH_REQUIRED')
+      }
+
+      return {
+        path: `/gateway/recovery/orders/${id}`,
+        config: {
+          headers: {
+            'X-Gateway-Recovery-Token': principal.token
+          }
+        }
+      }
+    }
+
     if (principal?.type === 'customer') {
       return {
         path: `/gateway/customer/orders/${id}`,
@@ -92,7 +110,45 @@ export function createGatewayPaymentApi(
     }
   }
 
+  async function issueRecovery(orderId, principal) {
+    if (principal?.type !== 'guest') {
+      throw gatewayError('GUEST_AUTH_REQUIRED')
+    }
+
+    const { path, config } =
+      requestDetails(orderId, principal)
+
+    const response = await api.post(
+      `${path}/recovery`,
+      {},
+      config
+    )
+
+    const data = response?.data
+
+    if (
+      !data ||
+      String(data.orderId) !== validateOrderId(orderId) ||
+      typeof data.recoveryToken !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(data.recoveryToken) ||
+      typeof data.expiresAt !== 'string' ||
+      !Number.isFinite(Date.parse(data.expiresAt)) ||
+      Date.parse(data.expiresAt) <= Date.now()
+    ) {
+      throw gatewayError('INVALID_RECOVERY_RESPONSE')
+    }
+
+    return Object.freeze({
+      type: 'recovery',
+      token: data.recoveryToken
+    })
+  }
+
   async function createSession(orderId, principal) {
+    if (principal?.type === 'recovery') {
+      throw gatewayError('RECOVERY_READ_ONLY')
+    }
+
     const { path, config } =
       requestDetails(orderId, principal)
 
@@ -146,7 +202,8 @@ export function createGatewayPaymentApi(
 
   return Object.freeze({
     createSession,
-    getStatus
+    getStatus,
+    issueRecovery
   })
 }
 
