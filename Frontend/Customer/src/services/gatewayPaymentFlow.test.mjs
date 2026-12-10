@@ -206,3 +206,54 @@ test('storage failure prevents dispatch', async () => {
   await assert.rejects(f.flow.start('10', customer))
   assert.equal(f.calls.length, 0)
 })
+
+test('unresolved context is detected before another checkout', () => {
+  const flow = createPaymentFlow({
+    api: {},
+    storage: {
+      getItem() {
+        return '{"orderId":"42","principal":{"type":"customer"}}'
+      }
+    },
+    enabled: true
+  })
+
+  assert.equal(flow.hasPendingPayment(), true)
+})
+
+test('missing context permits normal checkout', () => {
+  const flow = createPaymentFlow({
+    api: {},
+    storage: {
+      getItem() {
+        return null
+      }
+    },
+    enabled: true
+  })
+
+  assert.equal(flow.hasPendingPayment(), false)
+})
+
+test('corrupt context blocks another payment dispatch', async () => {
+  const flow = createPaymentFlow({
+    api: {
+      post() {
+        assert.fail('Unexpected payment dispatch')
+      }
+    },
+    storage: {
+      getItem() {
+        return 'invalid-json'
+      }
+    },
+    enabled: true
+  })
+
+  assert.equal(flow.hasPendingPayment(), true)
+
+  await assert.rejects(
+    flow.start('42', { type: 'customer' }),
+    /PAYMENT_REVIEW_REQUIRED/
+  )
+})

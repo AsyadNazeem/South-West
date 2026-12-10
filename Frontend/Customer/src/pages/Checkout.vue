@@ -4,12 +4,20 @@ import { isPaymentMethodEnabled } from '../config/paymentAvailability.js'
 import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/services/api'
+import { createPaymentFlow } from '@/services/gatewayPaymentFlow.js'
+import { GATEWAY_CUSTOMER_ENABLED } from '@/services/gatewayPayment.js'
 import { analyticsItem, trackEventOncePerSession, trackPurchaseOnce } from '@/services/analytics'
 import CheckoutAddressForm from '@/components/CheckoutAddressForm.vue'
 import StockConfirmationDialog from '@/components/StockConfirmationDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
+
+const gatewayFlow = createPaymentFlow({
+  api,
+  storage: window.sessionStorage,
+  navigate: url => window.location.assign(url)
+})
 
 const loading = ref(true)
 const submitting = ref(false)
@@ -862,6 +870,19 @@ async function placeOrder(confirmedStockKey = '') {
 
   if (submitting.value || quantityBusy.value || promoBusy.value) return
 
+  if (GATEWAY_CUSTOMER_ENABLED) {
+    try {
+      if (gatewayFlow.hasPendingPayment()) {
+        await router.push({ name: 'payment-result' })
+        return
+      }
+    } catch {
+      error.value = 'Payment recovery is unavailable. Please contact support.'
+      return
+    }
+  }
+
+
   // Payment validation
   if (selectedPaymentId.value !== 'cod') {
     error.value =
@@ -1140,6 +1161,33 @@ const payload = {
       guestCart.value = { ...guestCart.value, items: [] }
     } else if (!directPurchase.value) {
       cart.value = { ...cart.value, items: [] }
+    }
+
+    // The order has already been created.
+    // Hosted payment must not repeat checkout.
+    if (order.value.payment_method === 'card') {
+      notice.value = 'Your order is awaiting payment.'
+
+      if (!GATEWAY_CUSTOMER_ENABLED) {
+        error.value = 'Online card payments are currently unavailable.'
+        return
+      }
+
+      const principal = isGuest.value
+        ? { type: 'guest', token: guestToken.value }
+        : { type: 'customer' }
+
+      try {
+        await gatewayFlow.start(createdOrder.id, principal)
+      } catch {
+        error.value = 'Payment requires review. Do not place another order.'
+
+        try {
+          await router.replace({ name: 'payment-result' })
+        } catch {
+          // Retain the existing order confirmation.
+        }
+      }
     }
   } catch (err) {
     const responseData = err.response?.data

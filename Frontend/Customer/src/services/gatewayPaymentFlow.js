@@ -38,10 +38,15 @@ export function createPaymentFlow({
     }
   }
 
+  function hasPendingPayment() {
+    // Corrupt context also requires reconciliation.
+    return storage.getItem(key) !== null
+  }
+
   async function start(orderId, principal) {
     if (!enabled) throw new Error('GATEWAY_UNAVAILABLE')
 
-    if (starting || readContext()) {
+    if (starting || hasPendingPayment()) {
       throw new Error('PAYMENT_REVIEW_REQUIRED')
     }
 
@@ -119,5 +124,5 @@ export function createPaymentFlow({
     }
   }
 
-  return Object.freeze({ start, refresh })
+  return Object.freeze({ start, refresh, hasPendingPayment })
 }
