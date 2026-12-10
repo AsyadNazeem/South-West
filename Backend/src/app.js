@@ -209,6 +209,14 @@ app.use('/api/admin/warranty-claims', warrantyClaims.admin);
 app.use("/api/customer-auth", customerAuthRoutes);
 app.use('/api/customer-cart', customerCartRoutes);
 app.use('/api/customer-checkout', customerCheckoutRoutes);
+
+// PAYable application boundary. Activation remains blocked
+// until provider verification and reconciliation are ready.
+app.use('/api/gateway',
+    require('./routes/gatewayApplicationRoutes')
+        .createGatewayApplicationRouter({ enabled: false })
+);
+
 app.use('/api/guest-checkout', guestCheckoutRoutes);
 app.use('/api/customer-orders', customerOrderRoutes);
 app.use('/api/audit-logs', auditLogRoutes);
