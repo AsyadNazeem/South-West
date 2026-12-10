@@ -1,0 +1,371 @@
+'use strict';
+
+const { QueryTypes } = require('sequelize');
+const { createHash } = require('node:crypto');
+const { readPayableConfig } = require('../config/payableConfig');
+const { verifyRefundWebhook } = require('./payableSignatureService');
+const { amountMinorUnits } = require('../utils/paymentAmount');
+
+const scope = Object.freeze({
+    provider: 'payable',
+    environment: 'sandbox'
+});
+
+function sameId(a, b) {
+    return String(a) === String(b);
+}
+
+function reconciliation(reason) {
+    return {
+        status: 'needs_reconciliation',
+        reason
+    };
+}
+
+async function assertDisposableDatabase(sequelize) {
+    const socket = sequelize.options?.dialectOptions?.socketPath;
+
+    if (!/^\/tmp\/sw-pg6-db\.[A-Za-z0-9]+\/mysql\.sock$/.test(
+        socket || ''
+    )) {
+        throw new Error('Disposable database required');
+    }
+
+    const [server] = await sequelize.query(`
+        SELECT
+            @@datadir AS dir,
+            @@skip_networking AS isolated,
+            DATABASE() AS database_name
+    `, {
+        type: QueryTypes.SELECT,
+        logging: false
+    });
+
+    const directory = String(server.dir)
+        .replace(/^\/private/, '')
+        .replace(/\/$/, '');
+
+    if (
+        Number(server.isolated) !== 1 ||
+        directory !== socket.replace(/mysql\.sock$/, 'data') ||
+        !/^pg6_test_[a-f0-9]+$/.test(server.database_name)
+    ) {
+        throw new Error('Disposable database required');
+    }
+}
+
+function createGatewayRefundSettlement({
+    models,
+    env = {},
+    verifySyntheticOutcome
+}) {
+    const config = readPayableConfig(env);
+
+    if (
+        !config.enabled ||
+        config.environment !== 'sandbox'
+    ) {
+        throw new Error('Sandbox refund settlement required');
+    }
+
+    if (typeof verifySyntheticOutcome !== 'function') {
+        throw new Error('Independent synthetic verifier required');
+    }
+
+    const {
+        sequelize,
+        Order,
+        Payment,
+        GatewayPaymentAttempt: Attempt,
+        GatewayRefund: Refund
+    } = models;
+
+    async function settle({ attemptId, refundRef, digest }) {
+        if (
+            typeof digest !== 'string' ||
+            !/^[a-f0-9]{64}$/.test(digest) ||
+            typeof refundRef !== 'string' ||
+            !/^[A-Za-z0-9_.:-]{1,100}$/.test(refundRef)
+        ) {
+            throw new Error('Invalid settlement reference');
+        }
+
+        await assertDisposableDatabase(sequelize);
+
+        // This verifier is synthetic and is never a
+        // production provider verification mechanism.
+        const outcome = await verifySyntheticOutcome({
+            attemptId,
+            refundRef,
+            digest
+        });
+
+        if (
+            !outcome ||
+            outcome.source !== 'synthetic_test' ||
+            outcome.status !== 'completed' ||
+            outcome.currency !== 'LKR'
+        ) {
+            return reconciliation('UNVERIFIED_REFUND_OUTCOME');
+        }
+
+        let verifiedAmount;
+
+        try {
+            verifiedAmount = amountMinorUnits(outcome.amount);
+        } catch {
+            return reconciliation('INVALID_REFUND_AMOUNT');
+        }
+
+        if (verifiedAmount <= 0n) {
+            return reconciliation('INVALID_REFUND_AMOUNT');
+        }
+
+        return sequelize.transaction(async transaction => {
+            const candidate = await Attempt.findOne({
+                where: { id: attemptId, ...scope },
+                transaction
+            });
+
+            if (!candidate) {
+                return reconciliation('UNKNOWN_ATTEMPT');
+            }
+
+            const lock = transaction.LOCK.UPDATE;
+
+            const order = await Order.findByPk(
+                candidate.order_id,
+                { transaction, lock }
+            );
+
+            if (!order) {
+                return reconciliation('UNKNOWN_ORDER');
+            }
+
+            const payments = await Payment.findAll({
+                where: { order_id: order.id },
+                transaction,
+                lock
+            });
+
+            if (payments.length !== 1) {
+                return reconciliation('PAYMENT_ASSOCIATION_CONFLICT');
+            }
+
+            const payment = payments[0];
+
+            const attempt = await Attempt.findOne({
+                where: { id: attemptId, ...scope },
+                transaction,
+                lock
+            });
+
+            if (
+                !attempt ||
+                !sameId(attempt.order_id, order.id) ||
+                !sameId(attempt.payment_id, payment.id) ||
+                !sameId(payment.order_id, order.id) ||
+                order.order_type !== 'online' ||
+                payment.payment_method !== 'card' ||
+                attempt.status !== 'confirmed' ||
+                attempt.currency !== 'LKR' ||
+                !attempt.provider_order_id ||
+                !attempt.provider_transaction_id ||
+                payment.transaction_reference !==
+                    attempt.provider_transaction_id
+            ) {
+                return reconciliation('INELIGIBLE_REFUND_PAYMENT');
+            }
+
+            const refunds = await Refund.findAll({
+                where: {
+                    ...scope,
+                    attempt_id: attempt.id
+                },
+                transaction,
+                lock
+            });
+
+            const refund = refunds.find(
+                row => row.refund_ref === refundRef
+            );
+
+            if (!refund) {
+                return reconciliation('UNKNOWN_REFUND');
+            }
+
+            const [evidence] = await sequelize.query(`
+                SELECT *
+                FROM gateway_refund_evidence
+                WHERE provider = 'payable'
+                  AND environment = 'sandbox'
+                  AND event_digest = :digest
+                FOR UPDATE
+            `, {
+                replacements: { digest },
+                type: QueryTypes.SELECT,
+                transaction,
+                logging: false
+            });
+
+            if (!evidence) {
+                return reconciliation('MISSING_REFUND_EVIDENCE');
+            }
+
+            const signed = {
+                orderId: evidence.provider_order_id,
+                refundTransactionId:
+                    evidence.provider_refund_transaction_id,
+                checkValue: evidence.signed_check_value
+            };
+
+            const expectedDigest = createHash('sha256')
+                .update(JSON.stringify([
+                    signed.orderId,
+                    signed.refundTransactionId
+                ]))
+                .digest('hex');
+
+            if (
+                expectedDigest !== digest ||
+                !verifyRefundWebhook(
+                    signed,
+                    config.businessToken
+                )
+            ) {
+                return reconciliation('INVALID_REFUND_EVIDENCE');
+            }
+
+            if (
+                signed.orderId !== attempt.provider_order_id ||
+                outcome.orderId !== signed.orderId ||
+                outcome.refundTransactionId !==
+                    signed.refundTransactionId ||
+                outcome.refundRef !== refundRef ||
+                verifiedAmount !== amountMinorUnits(refund.amount)
+            ) {
+                return reconciliation('REFUND_OUTCOME_MISMATCH');
+            }
+
+            const original = amountMinorUnits(
+                attempt.expected_amount
+            );
+
+            if (
+                original !== amountMinorUnits(payment.amount) ||
+                original !== amountMinorUnits(order.total_amount)
+            ) {
+                return reconciliation('ORIGINAL_AMOUNT_MISMATCH');
+            }
+
+            const completed = refunds
+                .filter(row => row.status === 'completed')
+                .reduce(
+                    (sum, row) =>
+                        sum + amountMinorUnits(row.amount),
+                    0n
+                );
+
+            const reserved = refunds
+                .filter(row =>
+                    ['pending', 'unknown', 'completed']
+                        .includes(row.status)
+                )
+                .reduce(
+                    (sum, row) =>
+                        sum + amountMinorUnits(row.amount),
+                    0n
+                );
+
+            const statusFor = total =>
+                total === 0n
+                    ? 'paid'
+                    : total === original
+                        ? 'refunded'
+                        : 'partially_refunded';
+
+            if (
+                completed > original ||
+                reserved > original ||
+                payment.payment_status !== statusFor(completed) ||
+                order.payment_status !== statusFor(completed)
+            ) {
+                return reconciliation('REFUND_BALANCE_CONFLICT');
+            }
+
+            if (refund.status === 'completed') {
+                if (
+                    refund.provider_refund_transaction_id ===
+                        signed.refundTransactionId &&
+                    evidence.status === 'reviewed'
+                ) {
+                    return {
+                        status: 'completed',
+                        alreadySettled: true
+                    };
+                }
+
+                return reconciliation('COMPLETED_REFUND_CONFLICT');
+            }
+
+            if (!['pending', 'unknown'].includes(refund.status)) {
+                return reconciliation('LATE_REFUND_SUCCESS');
+            }
+
+            if (
+                evidence.status !== 'needs_reconciliation' ||
+                (
+                    refund.provider_refund_transaction_id != null &&
+                    refund.provider_refund_transaction_id !==
+                        signed.refundTransactionId
+                )
+            ) {
+                return reconciliation('REFUND_REFERENCE_CONFLICT');
+            }
+
+            const nextTotal = completed + verifiedAmount;
+
+            if (nextTotal > original) {
+                return reconciliation('REFUND_EXCEEDS_ORIGINAL');
+            }
+
+            await refund.update({
+                status: 'completed',
+                provider_refund_transaction_id:
+                    signed.refundTransactionId
+            }, { transaction });
+
+            const nextStatus = statusFor(nextTotal);
+
+            await payment.update({
+                payment_status: nextStatus
+            }, { transaction });
+
+            await order.update({
+                payment_status: nextStatus
+            }, { transaction });
+
+            await sequelize.query(`
+                UPDATE gateway_refund_evidence
+                SET status = 'reviewed'
+                WHERE provider = 'payable'
+                  AND environment = 'sandbox'
+                  AND event_digest = :digest
+            `, {
+                replacements: { digest },
+                transaction,
+                logging: false
+            });
+
+            return {
+                status: 'completed',
+                paymentStatus: nextStatus,
+                alreadySettled: false
+            };
+        });
+    }
+
+    return Object.freeze({ settle });
+}
+
+module.exports = { createGatewayRefundSettlement };
