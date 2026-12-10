@@ -1,0 +1,181 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { inspect } = require('node:util');
+const { readPayableConfig } = require('../config/payableConfig');
+const { createPayableService } = require('../services/payableService');
+const { paymentSignature, verifyPaymentWebhook, verifyRefundWebhook, amountMinorUnits } =
+    require('../services/payableSignatureService');
+
+const origin = 'https://sandboxipgpayment.payable.lk';
+const env = {
+    PAYABLE_ENABLED: 'true', PAYABLE_ENVIRONMENT: 'sandbox', PAYABLE_BASE_URL: origin,
+    PAYABLE_CURRENCY: 'LKR', PAYABLE_ORIGIN_DOMAIN: 'https://shop.example',
+    PAYABLE_RETURN_URL: 'https://shop.example/return', PAYABLE_CANCEL_URL: 'https://shop.example/cancel',
+    PAYABLE_WEBHOOK_URL: 'https://shop.example/payment', PAYABLE_REFUND_WEBHOOK_URL: 'https://shop.example/refund',
+    PAYABLE_MERCHANT_KEY: 'merchant', PAYABLE_MERCHANT_TOKEN: 'merchant-secret',
+    PAYABLE_BUSINESS_KEY: 'business', PAYABLE_BUSINESS_TOKEN: 'business-secret'
+};
+const input = {
+    invoiceId: 'INV-1', amount: '10', logoUrl: 'https://shop.example/logo.png', orderDescription: 'Order',
+    customerFirstName: 'Test', customerLastName: 'User', customerEmail: 'test@example.org',
+    customerMobilePhone: '123', billingAddressStreet: 'Street', billingAddressCity: 'City',
+    billingAddressCountry: 'LK', billingAddressPostcodeZip: '12345'
+};
+const auth = { accessToken: 'token', tokenType: 'Bearer', expiresIn: '300', environment: 'sandbox' };
+const session = { status: 'PENDING', uid: 'ref', statusIndicator: 'indicator',
+    paymentPage: origin + '/ipg/sandbox/?uid=ref' };
+
+function fixture(handler, options = {}) {
+    const calls = [];
+    const service = createPayableService({ env, ...options, fetchImpl: async (url, init) => {
+        calls.push({ url, ...init, body: JSON.parse(init.body) });
+        return handler(calls.length, init);
+    } });
+    return { service, calls };
+}
+
+test('configuration is environment-specific and credentials are omitted from inspection', () => {
+    const config = readPayableConfig(env);
+    assert.equal(config.endpoints.refund, origin + '/ipg/refund/add');
+    for (const key of ['MERCHANT_KEY', 'MERCHANT_TOKEN', 'BUSINESS_KEY', 'BUSINESS_TOKEN']) {
+        assert.throws(() => readPayableConfig({ ...env, ['PAYABLE_' + key]: '' }), /Invalid/);
+        assert.ok(!Object.values({ ...config }).includes(env['PAYABLE_' + key]));
+    }
+    assert.doesNotMatch(inspect(config) + JSON.stringify(config), /secret/);
+    const live = { ...env, PAYABLE_ENVIRONMENT: 'live', PAYABLE_BASE_URL: 'https://ipgpayment.payable.lk' };
+    assert.throws(() => readPayableConfig(live));
+    assert.equal(readPayableConfig({ ...live, PAYABLE_LIVE_ENABLED: 'true' }).endpoints.session,
+        'https://ipgpayment.payable.lk/ipg/pro/direct-api');
+    for (const base of [live.PAYABLE_BASE_URL, origin + '.example', origin + '/ipg/other', origin.replace('https:', 'http:')]) {
+        assert.throws(() => readPayableConfig({ ...env, PAYABLE_BASE_URL: base }));
+    }
+    assert.throws(() => readPayableConfig({ ...live, PAYABLE_LIVE_ENABLED: 'true', PAYABLE_BASE_URL: origin }));
+});
+
+test('disabled client fails before authentication or session creation', async () => {
+    const { service, calls } = fixture(assert.fail, { env: {} });
+    await assert.rejects(service.authenticateDirect(), /disabled/);
+    await assert.rejects(service.authenticateRefund(), /disabled/);
+    await assert.rejects(service.createHostedPaymentSession(input), /disabled/);
+    assert.throws(() => service.prepareRefundPayload({}), /disabled/);
+    assert.equal(calls.length, 0);
+});
+
+test('direct and refund authentication use scoped tokens and refresh before expiry', async () => {
+    let clock = 0;
+    const { service, calls } = fixture(n => Response.json({ ...auth, accessToken: 'token' + n }), { now: () => clock });
+    assert.deepEqual(await Promise.all([service.authenticateDirect(), service.authenticateDirect()]), ['token1', 'token1']);
+    assert.equal(await service.authenticateRefund(), 'token2');
+    assert.deepEqual(calls.map(c => c.url), [origin + '/ipg/auth/direct-api', origin + '/ipg/refund/auth']);
+    assert.deepEqual(calls.map(c => c.body), [{ grant_type: 'client_credentials', originDomain: env.PAYABLE_ORIGIN_DOMAIN },
+        { grant_type: 'client_credentials' }]);
+    for (const call of calls) {
+        assert.equal(call.method, 'POST');
+        assert.equal(call.redirect, 'error');
+        assert.equal(call.headers.Authorization, Buffer.from('business:business-secret').toString('base64'));
+        assert.equal(call.headers['Content-Type'], 'application/json');
+    }
+    clock = 269999;
+    assert.equal(await service.authenticateDirect(), 'token1');
+    clock++;
+    assert.equal(await service.authenticateDirect(), 'token3');
+    clock = 600000;
+    assert.equal(await service.authenticateRefund(), 'token4');
+});
+
+for (const status of [404, 401]) {
+    test('authentication sanitizes HTTP ' + status, async () => {
+        const { service, calls } = fixture(() => Response.json({ error: 'Invalid authentication business-secret' }, { status }));
+        await assert.rejects(service.authenticateDirect(), error => {
+            assert.equal(error.status, status);
+            assert.equal(error.code, 'HTTP_ERROR');
+            assert.doesNotMatch(inspect(error), /secret|Invalid authentication/);
+            return true;
+        });
+        assert.equal(calls.length, 1);
+    });
+}
+
+test('invalid authentication responses fail closed', async () => {
+    for (const response of [new Response('bad JSON'), Response.json(null), Response.json({ ...auth, accessToken: '' }),
+        Response.json({ ...auth, expiresIn: 0 }), Response.json({ ...auth, environment: 'live' })]) {
+        await assert.rejects(fixture(() => response).service.authenticateRefund(), { code: 'INVALID_RESPONSE' });
+    }
+});
+
+test('one-time session signs the exact outbound amount and uses trusted callback settings', async () => {
+    const { service, calls } = fixture(n => Response.json(n === 1 ? auth : session));
+    assert.deepEqual(await service.createHostedPaymentSession({ ...input, paymentType: 2, webhookUrl: 'override' }), session);
+    const call = calls[1];
+    assert.equal(call.url, origin + '/ipg/sandbox/direct-api');
+    assert.equal(call.headers.Authorization, 'Bearer token');
+    assert.equal(call.body.amount, '10.00');
+    assert.equal(call.body.paymentType, 1);
+    assert.equal(call.body.webhookUrl, env.PAYABLE_WEBHOOK_URL);
+    assert.equal(call.body.checkValue, paymentSignature(call.body, env.PAYABLE_MERCHANT_TOKEN));
+    assert.doesNotMatch(JSON.stringify(call.body), /secret/);
+});
+
+test('uncertain session creation outcomes are never retried', async () => {
+    const outcomes = [
+        () => { throw new Error('business-secret'); },
+        () => Response.json({}, { status: 503 }),
+        () => Response.json({}),
+        (_, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error())))
+    ];
+    for (const [index, outcome] of outcomes.entries()) {
+        const { service, calls } = fixture((n, init) => n === 1 ? Response.json(auth) : outcome(n, init), { timeoutMs: 10 });
+        await assert.rejects(service.createHostedPaymentSession(input),
+            { code: ['NETWORK_ERROR', 'HTTP_ERROR', 'INVALID_RESPONSE', 'TIMEOUT'][index] });
+        assert.equal(calls.length, 2);
+    }
+});
+
+test('rejects unsafe hosted URLs and mismatched session identifiers', async () => {
+    for (const paymentPage of [session.paymentPage.replace('https:', 'http:'), session.paymentPage.replace('sandboxipg', 'ipg'),
+        session.paymentPage.replace('.lk', '.lk.example'), session.paymentPage.replace('//', '//user@'),
+        session.paymentPage.replace('sandbox/', 'pro/'), session.paymentPage + '&uid=ref', session.paymentPage + 'x']) {
+        const { service } = fixture(n => Response.json(n === 1 ? auth : { ...session, paymentPage }));
+        await assert.rejects(service.createHostedPaymentSession(input), { code: 'INVALID_RESPONSE' });
+    }
+});
+
+test('refund preparation compares exact minor units and makes zero requests', () => {
+    const { service, calls } = fixture(assert.fail);
+    const refund = { orderId: 'oid', originalAmount: '9007199254740993.92', refundAmount: '9007199254740993.91' };
+    assert.deepEqual(service.prepareRefundPayload(refund), { orderId: 'oid', refundAmount: refund.refundAmount,
+        notifyUrl: env.PAYABLE_REFUND_WEBHOOK_URL });
+    assert.throws(() => service.prepareRefundPayload({ ...refund, refundAmount: '9007199254740993.93' }));
+    assert.equal(calls.length, 0);
+    for (const bad of [0.1, '0.00', '-1', '1e2', '.10', '1.005', '1 ', '', 'Infinity']) {
+        assert.throws(() => amountMinorUnits(bad));
+    }
+});
+
+// Fixed vectors calculated independently, using UTF-8 input and uppercase inner digests.
+test('payment creation and payment webhook signatures preserve field representations', () => {
+    const config = readPayableConfig(env);
+    assert.equal(paymentSignature({ merchantKey: 'merchant', invoiceId: 'INV-1', amount: '10.00', currencyCode: 'LKR' },
+        config.merchantToken), '09402985DE63799EC0E230CA2910684707785D35D2189237DDA119DC0A2DB1DD61BE4E006363EC79489FE26DFF3768A8B5DC889278751F41D7607F77ECB3AD06');
+    const data = { merchantKey: 'merchant', payableOrderId: 'oid', payableTransactionId: 'tx', payableAmount: '010.0',
+        payableCurrency: 'LKR', invoiceNo: 'INV-1', statusCode: '02', checkValue: 'D894F31DFD85D06514A6B08893A2B2D5385DBD77D58511B108375485D4035C39632E95B95F4CD9AEB7C8853928E1B57A17199E3AD1D30C2B50E894EDF5D2ACFC' };
+    assert.equal(verifyPaymentWebhook(data, config), true);
+    for (const [key, value] of Object.entries({ merchantKey: 'other', payableOrderId: 'other', payableTransactionId: 'other',
+        payableAmount: '10.00', payableCurrency: 'USD', invoiceNo: 'INV-2', statusCode: '2', checkValue: 'bad' })) {
+        assert.equal(verifyPaymentWebhook({ ...data, [key]: value }, config), false);
+    }
+    assert.equal(verifyPaymentWebhook({ ...data, payableAmount: 10 }, config), false);
+    assert.throws(() => paymentSignature({ merchantKey: 'a|b', invoiceId: 'c', amount: '1', currencyCode: 'LKR' }, 'token'));
+});
+
+test('refund webhook validates both signed IDs and rejects conflicting field names', () => {
+    const data = { orderId: 'oid', payableRefundTxId: 'refund', checkValue: '3EC2569427E3487CD48BE21986B20856F3551E5530E81D3CC263984319823A930BD034CA6CA8EC1CC220F5C98D6AD03C8F398A21BB93F1B1B131FA81B2EEC696' };
+    const verify = fields => verifyRefundWebhook(fields, env.PAYABLE_BUSINESS_TOKEN);
+    assert.equal(verify(data), true);
+    assert.equal(verify({ ...data, refundTransactionId: 'different' }), false);
+    assert.equal(verify({ ...data, orderId: 'different' }), false);
+    assert.equal(verify({ ...data, payableRefundTxId: null }), false);
+    assert.equal(verify({ ...data, checkValue: data.checkValue.toLowerCase() }), false);
+});
