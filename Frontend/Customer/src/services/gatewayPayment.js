@@ -161,14 +161,16 @@ export function paymentDisplayState(status) {
 
   if (
     status?.paymentStatus === 'refunded' &&
-    status?.orderPaymentStatus === 'refunded'
+    status?.orderPaymentStatus === 'refunded' &&
+    status?.gatewayStatus === 'confirmed'
   ) {
     return 'refunded'
   }
 
   if (
     status?.paymentStatus === 'partially_refunded' &&
-    status?.orderPaymentStatus === 'partially_refunded'
+    status?.orderPaymentStatus === 'partially_refunded' &&
+    status?.gatewayStatus === 'confirmed'
   ) {
     return 'partially_refunded'
   }

@@ -257,3 +257,275 @@ test('corrupt context blocks another payment dispatch', async () => {
     /PAYMENT_REVIEW_REQUIRED/
   )
 })
+
+function recoveryFixture({
+  enabled = true,
+  outcome = 'confirmed',
+  paymentStatus = 'paid',
+  orderPaymentStatus = 'paid',
+  responseOrderId = '42',
+  authorizationError = false,
+  malformed = false,
+  changeContext = false,
+  removeError = false
+} = {}) {
+  const key = 'southWestPendingGatewayPayment'
+
+  let value = malformed
+    ? 'invalid-json'
+    : JSON.stringify({
+        orderId: '42',
+        principal: { type: 'customer' }
+      })
+
+  let reads = 0
+  let removals = 0
+
+  const storage = {
+    getItem(name) {
+      assert.equal(name, key)
+      return value
+    },
+    removeItem(name) {
+      assert.equal(name, key)
+
+      if (removeError) {
+        throw new Error('Storage unavailable')
+      }
+
+      removals++
+      value = null
+    }
+  }
+
+  const flow = createPaymentFlow({
+    enabled,
+    storage,
+    api: {
+      async get() {
+        reads++
+
+        if (authorizationError) {
+          throw Object.assign(new Error('Unauthorized'), {
+            response: { status: 401 }
+          })
+        }
+
+        if (changeContext) {
+          value = JSON.stringify({
+            orderId: '99',
+            principal: { type: 'customer' }
+          })
+        }
+
+        return {
+          data: {
+            orderId: responseOrderId,
+            orderStatus: 'pending',
+            paymentStatus,
+            orderPaymentStatus,
+            gatewayStatus: outcome
+          }
+        }
+      },
+      post() {
+        assert.fail('Recovery must never dispatch payment')
+      }
+    }
+  })
+
+  return {
+    flow,
+    reads: () => reads,
+    removals: () => removals,
+    value: () => value
+  }
+}
+
+test('verified completed payment can be acknowledged', async () => {
+  const f = recoveryFixture()
+
+  assert.deepEqual(
+    await f.flow.acknowledgeCompleted(),
+    { cleared: true, state: 'confirmed' }
+  )
+
+  assert.equal(f.reads(), 1)
+  assert.equal(f.removals(), 1)
+  assert.equal(f.flow.hasPendingPayment(), false)
+})
+
+test('ordinary refresh does not clear payment context', async () => {
+  const f = recoveryFixture()
+
+  assert.equal((await f.flow.refresh()).state, 'confirmed')
+  assert.equal(f.removals(), 0)
+  assert.equal(f.flow.hasPendingPayment(), true)
+})
+
+test('acknowledgement performs fresh verification', async () => {
+  const f = recoveryFixture()
+
+  await f.flow.refresh()
+  await f.flow.acknowledgeCompleted()
+
+  assert.equal(f.reads(), 2)
+})
+
+test('unknown outcome cannot clear context', async () => {
+  const f = recoveryFixture({ outcome: 'unknown' })
+
+  assert.equal(
+    (await f.flow.acknowledgeCompleted()).cleared,
+    false
+  )
+
+  assert.equal(f.removals(), 0)
+})
+
+test('awaiting payment cannot clear context', async () => {
+  const f = recoveryFixture({
+    outcome: 'awaiting_payment',
+    paymentStatus: 'pending',
+    orderPaymentStatus: 'unpaid'
+  })
+
+  assert.equal(
+    (await f.flow.acknowledgeCompleted()).cleared,
+    false
+  )
+
+  assert.equal(f.removals(), 0)
+})
+
+test('failed attempt cannot clear context', async () => {
+  const f = recoveryFixture({ outcome: 'failed' })
+
+  assert.equal(
+    (await f.flow.acknowledgeCompleted()).cleared,
+    false
+  )
+
+  assert.equal(f.removals(), 0)
+})
+
+test('expired authorization retains context', async () => {
+  const f = recoveryFixture({ authorizationError: true })
+
+  assert.equal(
+    (await f.flow.refresh()).state,
+    'authorization_required'
+  )
+
+  assert.deepEqual(
+    await f.flow.acknowledgeCompleted(),
+    { cleared: false, state: 'authorization_required' }
+  )
+
+  assert.equal(f.removals(), 0)
+})
+
+test('disabled gateway cannot acknowledge payment', async () => {
+  const f = recoveryFixture({ enabled: false })
+
+  assert.equal(
+    (await f.flow.acknowledgeCompleted()).cleared,
+    false
+  )
+
+  assert.equal(f.reads(), 0)
+  assert.equal(f.removals(), 0)
+})
+
+test('corrupted recovery context requires review', async () => {
+  const f = recoveryFixture({ malformed: true })
+
+  assert.equal(
+    (await f.flow.refresh()).state,
+    'under_review'
+  )
+
+  assert.equal(
+    (await f.flow.acknowledgeCompleted()).cleared,
+    false
+  )
+
+  assert.equal(f.reads(), 0)
+  assert.equal(f.removals(), 0)
+})
+
+test('mismatched order cannot clear context', async () => {
+  const f = recoveryFixture({ responseOrderId: '99' })
+
+  assert.equal(
+    (await f.flow.acknowledgeCompleted()).cleared,
+    false
+  )
+
+  assert.equal(f.removals(), 0)
+})
+
+test('changed context cannot be removed by stale response', async () => {
+  const f = recoveryFixture({ changeContext: true })
+
+  assert.equal(
+    (await f.flow.acknowledgeCompleted()).cleared,
+    false
+  )
+
+  assert.equal(f.removals(), 0)
+  assert.equal(JSON.parse(f.value()).orderId, '99')
+})
+
+test('refund requires confirmed gateway attempt', async () => {
+  const f = recoveryFixture({
+    outcome: 'unknown',
+    paymentStatus: 'refunded',
+    orderPaymentStatus: 'refunded'
+  })
+
+  assert.equal(
+    (await f.flow.refresh()).state,
+    'under_review'
+  )
+
+  assert.equal(
+    (await f.flow.acknowledgeCompleted()).cleared,
+    false
+  )
+})
+
+test('verified refund can clear completed context', async () => {
+  const f = recoveryFixture({
+    paymentStatus: 'refunded',
+    orderPaymentStatus: 'refunded'
+  })
+
+  assert.deepEqual(
+    await f.flow.acknowledgeCompleted(),
+    { cleared: true, state: 'refunded' }
+  )
+})
+
+test('verified partial refund can clear completed context', async () => {
+  const f = recoveryFixture({
+    paymentStatus: 'partially_refunded',
+    orderPaymentStatus: 'partially_refunded'
+  })
+
+  assert.deepEqual(
+    await f.flow.acknowledgeCompleted(),
+    { cleared: true, state: 'partially_refunded' }
+  )
+})
+
+test('storage removal failure retains review state', async () => {
+  const f = recoveryFixture({ removeError: true })
+
+  assert.deepEqual(
+    await f.flow.acknowledgeCompleted(),
+    { cleared: false, state: 'under_review' }
+  )
+
+  assert.equal(f.flow.hasPendingPayment(), true)
+})

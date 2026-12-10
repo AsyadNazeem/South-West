@@ -20,6 +20,7 @@ export function createPaymentFlow({
 
       if (
         !data ||
+        typeof data.orderId !== 'string' ||
         !/^[1-9][0-9]{0,19}$/.test(data.orderId)
       ) return null
 
@@ -29,6 +30,7 @@ export function createPaymentFlow({
 
       if (
         data.principal?.type === 'guest' &&
+        typeof data.principal.token === 'string' &&
         /^[a-f0-9]{64}$/i.test(data.principal.token || '')
       ) return data
 
@@ -106,7 +108,15 @@ export function createPaymentFlow({
     const context = readContext()
 
     if (!context) {
-      return { state: 'context_missing' }
+      try {
+        return {
+          state: hasPendingPayment()
+            ? 'under_review'
+            : 'context_missing'
+        }
+      } catch {
+        return { state: 'under_review' }
+      }
     }
 
     try {
@@ -119,10 +129,69 @@ export function createPaymentFlow({
         state: paymentDisplayState(status),
         orderId: context.orderId
       }
-    } catch {
+    } catch (error) {
+      if ([401, 403].includes(error?.response?.status)) {
+        return { state: 'authorization_required' }
+      }
+
       return { state: 'under_review' }
     }
   }
 
-  return Object.freeze({ start, refresh, hasPendingPayment })
+  async function acknowledgeCompleted() {
+    if (!enabled || starting) {
+      return { cleared: false, state: 'under_review' }
+    }
+
+    try {
+      const snapshot = storage.getItem(key)
+      const context = readContext()
+
+      if (!snapshot || !context) {
+        return { cleared: false, state: 'under_review' }
+      }
+
+      // Never trust a previous UI result or redirect parameter.
+      // Retrieve a fresh authorized server status.
+
+      const status = await gateway.getStatus(
+        context.orderId,
+        context.principal
+      )
+
+      const state = paymentDisplayState(status)
+
+      if (![
+        'confirmed',
+        'refunded',
+        'partially_refunded'
+      ].includes(state)) {
+        return { cleared: false, state }
+      }
+
+      // Do not remove a context that changed during verification.
+
+      if (storage.getItem(key) !== snapshot) {
+        return { cleared: false, state: 'under_review' }
+      }
+
+      storage.removeItem(key)
+
+      return { cleared: true, state }
+    } catch (error) {
+      return {
+        cleared: false,
+        state: [401, 403].includes(error?.response?.status)
+          ? 'authorization_required'
+          : 'under_review'
+      }
+    }
+  }
+
+  return Object.freeze({
+    start,
+    refresh,
+    hasPendingPayment,
+    acknowledgeCompleted
+  })
 }

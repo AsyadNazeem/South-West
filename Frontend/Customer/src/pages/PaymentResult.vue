@@ -1,6 +1,6 @@
 <script setup>
 import { ref, onMounted } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import api from '../services/api.js'
 import {
   createPaymentFlow
@@ -8,9 +8,17 @@ import {
 
 const state = ref('loading')
 const checking = ref(false)
+const router = useRouter()
+
+const completedStates = [
+  'confirmed',
+  'refunded',
+  'partially_refunded'
+]
 
 const messages = {
   loading: 'Checking your payment status.',
+  authorization_required: 'Your payment authorization has expired or is unavailable. Please sign in again if you have an account, or contact support before making another payment.',
   unavailable: 'Online card payments are currently unavailable.',
   context_missing: 'Your payment session could not be recovered. Please contact support before attempting another payment.',
   confirmed: 'Your payment has been verified.',
@@ -41,6 +49,31 @@ async function refresh() {
   }
 }
 
+async function finishPayment() {
+  if (checking.value) return
+
+  checking.value = true
+
+  try {
+    const flow = createPaymentFlow({
+      api,
+      storage: window.sessionStorage
+    })
+
+    const result = await flow.acknowledgeCompleted()
+
+    state.value = result.state
+
+    if (result.cleared) {
+      await router.replace('/')
+    }
+  } catch {
+    state.value = 'under_review'
+  } finally {
+    checking.value = false
+  }
+}
+
 onMounted(refresh)
 </script>
 
@@ -61,7 +94,7 @@ onMounted(refresh)
 
       <div class="payment-actions">
         <button
-          v-if="!['confirmed', 'refunded', 'unavailable'].includes(state)"
+          v-if="!completedStates.includes(state) && state !== 'unavailable'"
           type="button"
           :disabled="checking"
           @click="refresh"
@@ -69,7 +102,16 @@ onMounted(refresh)
           {{ checking ? 'Checking...' : 'Check payment status' }}
         </button>
 
-        <RouterLink to="/">
+        <button
+          v-if="completedStates.includes(state)"
+          type="button"
+          :disabled="checking"
+          @click="finishPayment"
+        >
+          {{ checking ? 'Verifying...' : 'Finish and return to store' }}
+        </button>
+
+        <RouterLink v-else to="/">
           Return to store
         </RouterLink>
       </div>
