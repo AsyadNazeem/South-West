@@ -2,15 +2,7 @@
 
 const { createHash, timingSafeEqual } = require('node:crypto');
 
-function amountMinorUnits(amount) {
-    if (typeof amount !== 'string' || amount.length > 64 || !/^\d+(?:\.\d{1,2})?$/.test(amount)) {
-        throw new TypeError('Invalid PAYable amount');
-    }
-    const [whole, fraction = ''] = amount.split('.');
-    const minor = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
-    if (minor === 0n) throw new TypeError('Invalid PAYable amount');
-    return minor;
-}
+const { amountMinorUnits } = require('../utils/paymentAmount');
 
 function signedField(value) {
     if (typeof value !== 'string' || !value || value.trim() !== value || /[|\x00-\x1f\x7f]/.test(value)) {
