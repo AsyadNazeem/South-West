@@ -71,6 +71,14 @@ function fixture() {
 
     const models = {
         sequelize: {
+            transaction: async (options, callback) => {
+                assert.equal(
+                    options.isolationLevel,
+                    'REPEATABLE READ'
+                );
+
+                return callback({ testTransaction: true });
+            },
             query: async () => {
                 calls.query++;
             }
@@ -378,4 +386,234 @@ test('database error does not expose internal details', async () => {
         f.app.ingestWebhook(notification()),
         { code: 'WEBHOOK_NOT_ACCEPTED' }
     );
+});
+
+
+function confirmedAttempt(f, changes = {}) {
+    f.payment.payment_status = 'paid';
+    f.payment.transaction_reference = 'provider-tx-1';
+    f.order.payment_status = 'paid';
+
+    return {
+        order_id: f.order.id,
+        provider: 'payable',
+        environment: 'sandbox',
+        status: 'confirmed',
+        expected_amount: '10.00',
+        currency: 'LKR',
+        provider_transaction_id: 'provider-tx-1',
+        ...changes
+    };
+}
+
+test('status reads use one transaction snapshot', async () => {
+    const f = fixture();
+    const transaction = {};
+    const observed = [];
+
+    f.models.sequelize.transaction = async (options, callback) => {
+        assert.equal(options.isolationLevel, 'REPEATABLE READ');
+        return callback(transaction);
+    };
+
+    f.models.Order.findByPk = async (id, options) => {
+        observed.push(options.transaction);
+        return f.order;
+    };
+
+    f.models.Payment.findAll = async options => {
+        observed.push(options.transaction);
+        return [f.payment];
+    };
+
+    f.models.GatewayPaymentAttempt.findAll = async options => {
+        observed.push(options.transaction);
+
+        assert.deepEqual(options.where, {
+            payment_id: f.payment.id
+        });
+
+        return [];
+    };
+
+    await f.app.getStatus({
+        orderId: '10', principal: customer
+    });
+
+    assert.equal(observed.length, 3);
+
+    for (const value of observed) {
+        assert.equal(value, transaction);
+    }
+
+    assert.equal(f.calls.fetch, 0);
+});
+
+test('guest authorization shares the status transaction', async () => {
+    const f = fixture();
+    f.order.customer_id = null;
+
+    f.models.GuestCheckoutSession.findOne = async options => {
+        assert.equal(options.transaction.testTransaction, true);
+        return f.session;
+    };
+
+    f.models.GuestCheckoutIdempotency.findOne = async options => {
+        assert.equal(options.transaction.testTransaction, true);
+        return { order_id: '10' };
+    };
+
+    const result = await f.app.getStatus({
+        orderId: '10', principal: guest
+    });
+
+    assert.equal(result.gatewayStatus, 'not_started');
+});
+
+test('unsafe and overflowing identifiers are rejected', async () => {
+    const f = fixture();
+
+    for (const orderId of [
+        Number.MAX_SAFE_INTEGER + 1,
+        '18446744073709551616',
+        '99999999999999999999',
+        ['10'],
+        { toString: () => '10' }
+    ]) {
+        await assert.rejects(
+            f.app.getStatus({ orderId, principal: customer }),
+            { code: 'ORDER_UNAVAILABLE' }
+        );
+    }
+
+    assert.equal(f.calls.payment, 0);
+});
+
+test('consistent confirmed payment is recoverable', async () => {
+    const f = fixture();
+    const attempt = confirmedAttempt(f);
+
+    f.models.GatewayPaymentAttempt.findAll =
+        async () => [attempt];
+
+    const result = await f.app.getStatus({
+        orderId: '10', principal: customer
+    });
+
+    assert.equal(result.gatewayStatus, 'confirmed');
+    assert.equal(f.calls.fetch, 0);
+});
+
+for (const [name, changes] of [
+    ['different environment', { environment: 'live' }],
+    ['different provider', { provider: 'other' }],
+    ['different order', { order_id: '99' }],
+    ['different amount', { expected_amount: '11.00' }],
+    ['different currency', { currency: 'USD' }],
+    ['missing transaction', { provider_transaction_id: null }],
+    ['conflicting transaction', {
+        provider_transaction_id: 'different-tx'
+    }]
+]) {
+    test(name + ' requires reconciliation', async () => {
+        const f = fixture();
+        const attempt = confirmedAttempt(f, changes);
+
+        f.models.GatewayPaymentAttempt.findAll =
+            async () => [attempt];
+
+        const result = await f.app.getStatus({
+            orderId: '10', principal: customer
+        });
+
+        assert.equal(
+            result.gatewayStatus,
+            'needs_reconciliation'
+        );
+    });
+}
+
+test('multiple attempts across scopes require review', async () => {
+    const f = fixture();
+    const attempt = confirmedAttempt(f);
+
+    f.models.GatewayPaymentAttempt.findAll = async () => [
+        attempt,
+        { ...attempt, environment: 'live' }
+    ];
+
+    const result = await f.app.getStatus({
+        orderId: '10', principal: customer
+    });
+
+    assert.equal(result.gatewayStatus, 'needs_reconciliation');
+});
+
+test('confirmed attempt with unpaid order requires review', async () => {
+    const f = fixture();
+    const attempt = confirmedAttempt(f);
+
+    f.order.payment_status = 'unpaid';
+
+    f.models.GatewayPaymentAttempt.findAll =
+        async () => [attempt];
+
+    const result = await f.app.getStatus({
+        orderId: '10', principal: customer
+    });
+
+    assert.equal(result.gatewayStatus, 'needs_reconciliation');
+});
+
+test('cancelled order without attempt requires review', async () => {
+    const f = fixture();
+    f.order.status = 'cancelled';
+
+    const result = await f.app.getStatus({
+        orderId: '10', principal: customer
+    });
+
+    assert.equal(result.gatewayStatus, 'needs_reconciliation');
+});
+
+test('amount mismatch without attempt requires review', async () => {
+    const f = fixture();
+    f.payment.amount = '11.00';
+
+    const result = await f.app.getStatus({
+        orderId: '10', principal: customer
+    });
+
+    assert.equal(result.gatewayStatus, 'needs_reconciliation');
+});
+
+test('paid order without gateway attempt requires review', async () => {
+    const f = fixture();
+
+    f.order.payment_status = 'paid';
+    f.payment.payment_status = 'paid';
+
+    const result = await f.app.getStatus({
+        orderId: '10', principal: customer
+    });
+
+    assert.equal(result.gatewayStatus, 'needs_reconciliation');
+});
+
+test('consistent refunded payment remains recoverable', async () => {
+    const f = fixture();
+    const attempt = confirmedAttempt(f);
+
+    f.order.payment_status = 'refunded';
+    f.payment.payment_status = 'refunded';
+
+    f.models.GatewayPaymentAttempt.findAll =
+        async () => [attempt];
+
+    const result = await f.app.getStatus({
+        orderId: '10', principal: customer
+    });
+
+    assert.equal(result.gatewayStatus, 'confirmed');
+    assert.equal(result.paymentStatus, 'refunded');
 });

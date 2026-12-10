@@ -11,7 +11,19 @@ function applicationError(code) {
 }
 
 function validId(value) {
-    return /^[1-9][0-9]{0,19}$/.test(String(value ?? ''));
+    if (typeof value === 'number' &&
+        !Number.isSafeInteger(value)) {
+        return false;
+    }
+
+    if (!['string', 'number', 'bigint'].includes(typeof value)) {
+        return false;
+    }
+
+    const id = String(value);
+
+    return /^[1-9][0-9]{0,19}$/.test(id) &&
+        BigInt(id) <= 18446744073709551615n;
 }
 
 function createGatewayApplication({
@@ -49,12 +61,14 @@ function createGatewayApplication({
         GatewayPaymentAttempt
     } = models;
 
-    async function authorizeOrder(orderId, principal) {
+    async function authorizeOrder(orderId, principal, transaction) {
         if (!validId(orderId)) {
             throw applicationError('ORDER_UNAVAILABLE');
         }
 
-        const order = await Order.findByPk(orderId);
+        const order = await Order.findByPk(orderId, {
+            transaction
+        });
 
         if (!order || order.order_type !== 'online') {
             throw applicationError('ORDER_UNAVAILABLE');
@@ -87,7 +101,8 @@ function createGatewayApplication({
             .digest('hex');
 
         const session = await GuestCheckoutSession.findOne({
-            where: { token_hash: tokenHash }
+            where: { token_hash: tokenHash },
+            transaction
         });
 
         if (
@@ -103,7 +118,8 @@ function createGatewayApplication({
             where: {
                 guest_checkout_session_id: session.id,
                 order_id: order.id
-            }
+            },
+            transaction
         });
 
         if (!record) {
@@ -113,9 +129,10 @@ function createGatewayApplication({
         return order;
     }
 
-    async function getCardPayment(order) {
+    async function getCardPayment(order, transaction) {
         const payments = await Payment.findAll({
-            where: { order_id: order.id }
+            where: { order_id: order.id },
+            transaction
         });
 
         if (
@@ -210,28 +227,108 @@ function createGatewayApplication({
     }
 
     async function getStatus({ orderId, principal }) {
-        const order = await authorizeOrder(orderId, principal);
-        const payment = await getCardPayment(order);
+        return models.sequelize.transaction({
+            isolationLevel: 'REPEATABLE READ'
+        }, async transaction => {
+            const order = await authorizeOrder(
+                orderId, principal, transaction
+            );
 
-        const attempts = await GatewayPaymentAttempt.findAll({
-            where: {
-                order_id: order.id,
-                payment_id: payment.id,
-                provider: 'payable',
-                environment: 'sandbox'
-            },
-            attributes: ['status']
+            const payment = await getCardPayment(
+                order, transaction
+            );
+
+            // Include every attempt for the payment.
+            // A different provider, environment or order
+            // association must not be hidden from recovery.
+            const attempts = await GatewayPaymentAttempt.findAll({
+                where: {
+                    payment_id: payment.id
+                },
+                attributes: [
+                    'order_id',
+                    'provider',
+                    'environment',
+                    'status',
+                    'expected_amount',
+                    'currency',
+                    'provider_transaction_id'
+                ],
+                limit: 2,
+                transaction
+            });
+
+            let gatewayStatus = 'not_started';
+
+            try {
+                const amount = amountMinorUnits(payment.amount);
+                const total = amountMinorUnits(order.total_amount);
+
+                if (
+                    amount <= 0n ||
+                    amount !== total ||
+                    attempts.length > 1
+                ) {
+                    gatewayStatus = 'needs_reconciliation';
+                } else if (attempts.length === 1) {
+                    const attempt = attempts[0];
+
+                    if (
+                        String(attempt.order_id) !== String(order.id) ||
+                        attempt.provider !== 'payable' ||
+                        attempt.environment !== 'sandbox' ||
+                        attempt.currency !== 'LKR' ||
+                        amountMinorUnits(attempt.expected_amount) !== amount
+                    ) {
+                        gatewayStatus = 'needs_reconciliation';
+                    } else {
+                        gatewayStatus = attempt.status;
+
+                        if (gatewayStatus === 'confirmed') {
+                            const financialStates = [
+                                'paid',
+                                'partially_refunded',
+                                'refunded'
+                            ];
+
+                            if (
+                                !financialStates.includes(
+                                    payment.payment_status
+                                ) ||
+                                payment.payment_status !==
+                                    order.payment_status ||
+                                !attempt.provider_transaction_id ||
+                                payment.transaction_reference !==
+                                    attempt.provider_transaction_id
+                            ) {
+                                gatewayStatus = 'needs_reconciliation';
+                            }
+                        }
+                    }
+                }
+
+                if (
+                    gatewayStatus !== 'confirmed' &&
+                    (
+                        payment.payment_status !== 'pending' ||
+                        order.payment_status !== 'unpaid' ||
+                        order.status !== 'pending'
+                    )
+                ) {
+                    gatewayStatus = 'needs_reconciliation';
+                }
+            } catch {
+                gatewayStatus = 'needs_reconciliation';
+            }
+
+            return {
+                orderId: String(order.id),
+                orderStatus: order.status,
+                paymentStatus: payment.payment_status,
+                orderPaymentStatus: order.payment_status,
+                gatewayStatus
+            };
         });
-
-        return {
-            orderId: String(order.id),
-            orderStatus: order.status,
-            paymentStatus: payment.payment_status,
-            orderPaymentStatus: order.payment_status,
-            gatewayStatus: attempts.length > 1
-                ? 'needs_reconciliation'
-                : attempts[0]?.status || 'not_started'
-        };
     }
 
     async function ingestWebhook(data) {
