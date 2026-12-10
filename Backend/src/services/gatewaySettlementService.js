@@ -1,0 +1,364 @@
+'use strict';
+
+const { QueryTypes } = require('sequelize');
+const { createHash } = require('node:crypto');
+const { readPayableConfig } = require('../config/payableConfig');
+const { verifyPaymentWebhook } = require('./payableSignatureService');
+const { amountMinorUnits } = require('../utils/paymentAmount');
+
+const scope = Object.freeze({
+    provider: 'payable',
+    environment: 'sandbox'
+});
+
+const reconciliation = reason => ({
+    status: 'needs_reconciliation',
+    reason
+});
+
+async function assertDisposableDatabase(sequelize) {
+    const socket = sequelize.options?.dialectOptions?.socketPath;
+
+    if (!/^\/tmp\/sw-pg6-db\.[A-Za-z0-9]+\/mysql\.sock$/.test(
+        socket || ''
+    )) {
+        throw new Error('Disposable database required');
+    }
+
+    const [server] = await sequelize.query(`
+        SELECT
+            @@datadir AS dir,
+            @@skip_networking AS isolated,
+            DATABASE() AS database_name
+    `, {
+        type: QueryTypes.SELECT,
+        logging: false
+    });
+
+    const directory = String(server.dir)
+        .replace(/^\/private/, '')
+        .replace(/\/$/, '');
+
+    if (
+        Number(server.isolated) !== 1 ||
+        directory !== socket.replace(/mysql\.sock$/, 'data') ||
+        !/^pg6_test_[a-f0-9]+$/.test(server.database_name)
+    ) {
+        throw new Error('Disposable database required');
+    }
+}
+
+function restoreEvidence(row) {
+    return {
+        merchantKey: row.signed_merchant_key,
+        payableOrderId: row.provider_order_id,
+        payableTransactionId: row.provider_transaction_id,
+        payableAmount: row.signed_amount,
+        payableCurrency: row.currency,
+        invoiceNo: row.merchant_invoice_ref,
+        statusCode: row.signed_status_code,
+        checkValue: row.signed_check_value
+    };
+}
+
+function digestEvidence(data) {
+    return createHash('sha256')
+        .update(JSON.stringify([
+            data.merchantKey,
+            data.payableOrderId,
+            data.payableTransactionId,
+            data.payableAmount,
+            data.payableCurrency,
+            data.invoiceNo,
+            data.statusCode
+        ]))
+        .digest('hex');
+}
+
+function sameId(a, b) {
+    return String(a) === String(b);
+}
+
+function matchesReference(existing, incoming) {
+    return existing == null || existing === incoming;
+}
+
+function createGatewaySettlement({ models, env = {} }) {
+    const config = readPayableConfig(env);
+
+    if (!config.enabled || config.environment !== 'sandbox') {
+        throw new Error('Sandbox settlement required');
+    }
+
+    // No real provider status mapping is enabled.
+    // This service is currently restricted to disposable databases.
+    const SUCCESS_CODE = '9001';
+
+    const {
+        sequelize,
+        Order,
+        Payment,
+        GatewayPaymentAttempt: Attempt
+    } = models;
+
+    async function readEvidence(digest, transaction, lock = false) {
+        const rows = await sequelize.query(`
+            SELECT *
+            FROM gateway_payment_evidence
+            WHERE provider = 'payable'
+              AND environment = 'sandbox'
+              AND event_digest = :digest
+            ${lock ? 'FOR UPDATE' : ''}
+        `, {
+            replacements: { digest },
+            type: QueryTypes.SELECT,
+            transaction,
+            logging: false
+        });
+
+        return rows[0] || null;
+    }
+
+    async function settle(digest) {
+        if (
+            typeof digest !== 'string' ||
+            !/^[a-f0-9]{64}$/.test(digest)
+        ) {
+            throw new Error('Invalid evidence digest');
+        }
+
+        await assertDisposableDatabase(sequelize);
+
+        return sequelize.transaction(async transaction => {
+            const initial = await readEvidence(
+                digest,
+                transaction
+            );
+
+            if (!initial) {
+                return reconciliation('EVIDENCE_NOT_FOUND');
+            }
+
+            const candidate = await Attempt.findOne({
+                where: {
+                    ...scope,
+                    merchant_invoice_ref:
+                        initial.merchant_invoice_ref
+                },
+                transaction
+            });
+
+            if (!candidate) {
+                return reconciliation('UNKNOWN_INVOICE');
+            }
+
+            const lock = transaction.LOCK.UPDATE;
+
+            // Consistent lock order:
+            // Order -> Payment -> Attempt -> Evidence.
+
+            const order = await Order.findByPk(
+                candidate.order_id,
+                { transaction, lock }
+            );
+
+            if (!order) {
+                return reconciliation('ORDER_NOT_FOUND');
+            }
+
+            const payments = await Payment.findAll({
+                where: { order_id: order.id },
+                transaction,
+                lock
+            });
+
+            if (payments.length !== 1) {
+                return reconciliation('MULTIPLE_OR_MISSING_PAYMENTS');
+            }
+
+            const payment = payments[0];
+
+            const attempt = await Attempt.findOne({
+                where: {
+                    id: candidate.id,
+                    ...scope
+                },
+                transaction,
+                lock
+            });
+
+            const evidence = await readEvidence(
+                digest,
+                transaction,
+                true
+            );
+
+            if (!attempt || !evidence) {
+                return reconciliation('RECORD_NOT_FOUND');
+            }
+
+            const data = restoreEvidence(evidence);
+
+            if (
+                !verifyPaymentWebhook(data, config) ||
+                digestEvidence(data) !== digest
+            ) {
+                return reconciliation('INVALID_STORED_EVIDENCE');
+            }
+
+            if (data.statusCode !== SUCCESS_CODE) {
+                return reconciliation('UNMAPPED_PROVIDER_STATUS');
+            }
+
+            if (
+                !sameId(attempt.payment_id, payment.id) ||
+                !sameId(attempt.order_id, order.id) ||
+                !sameId(payment.order_id, order.id) ||
+                attempt.merchant_invoice_ref !== data.invoiceNo
+            ) {
+                return reconciliation('RECORD_ASSOCIATION_MISMATCH');
+            }
+
+            if (
+                order.order_type !== 'online' ||
+                payment.payment_method !== 'card'
+            ) {
+                return reconciliation('INELIGIBLE_PAYMENT_METHOD');
+            }
+
+            if (
+                data.payableCurrency !== 'LKR' ||
+                attempt.currency !== data.payableCurrency
+            ) {
+                return reconciliation('CURRENCY_MISMATCH');
+            }
+
+            let amount;
+
+            try {
+                amount = amountMinorUnits(data.payableAmount);
+
+                if (
+                    amount !== amountMinorUnits(attempt.expected_amount) ||
+                    amount !== amountMinorUnits(payment.amount) ||
+                    amount !== amountMinorUnits(order.total_amount)
+                ) {
+                    return reconciliation('AMOUNT_MISMATCH');
+                }
+            } catch {
+                return reconciliation('INVALID_AMOUNT');
+            }
+
+            if (
+                !matchesReference(
+                    attempt.provider_order_id,
+                    data.payableOrderId
+                ) ||
+                !matchesReference(
+                    attempt.provider_transaction_id,
+                    data.payableTransactionId
+                ) ||
+                !matchesReference(
+                    payment.transaction_reference,
+                    data.payableTransactionId
+                )
+            ) {
+                return reconciliation('REFERENCE_CONFLICT');
+            }
+
+            if (evidence.status === 'settled') {
+                if (
+                    attempt.status === 'confirmed' &&
+                    attempt.provider_order_id === data.payableOrderId &&
+                    attempt.provider_transaction_id ===
+                        data.payableTransactionId &&
+                    payment.payment_status === 'paid' &&
+                    payment.transaction_reference ===
+                        data.payableTransactionId &&
+                    order.payment_status === 'paid'
+                ) {
+                    return {
+                        status: 'settled',
+                        alreadySettled: true
+                    };
+                }
+
+                return reconciliation('SETTLED_STATE_CONFLICT');
+            }
+
+            if (
+                ['failed', 'cancelled', 'expired'].includes(
+                    attempt.status
+                )
+            ) {
+                return reconciliation('LATE_PAYMENT_SUCCESS');
+            }
+
+            if (
+                !['session_requested', 'awaiting_payment', 'unknown']
+                    .includes(attempt.status) ||
+                order.status !== 'pending' ||
+                order.payment_status !== 'unpaid' ||
+                payment.payment_status !== 'pending'
+            ) {
+                return reconciliation('INELIGIBLE_FINANCIAL_STATE');
+            }
+
+            const attempts = await Attempt.findAll({
+                where: { order_id: order.id },
+                transaction,
+                lock
+            });
+
+            if (
+                attempts.length !== 1 ||
+                !sameId(attempts[0].id, attempt.id)
+            ) {
+                return reconciliation('MULTIPLE_GATEWAY_ATTEMPTS');
+            }
+
+            const now = new Date();
+
+            await attempt.update({
+                status: 'confirmed',
+                provider_order_id: data.payableOrderId,
+                provider_transaction_id:
+                    data.payableTransactionId,
+                last_reconciled_at: now,
+                error_code: null
+            }, { transaction });
+
+            await payment.update({
+                payment_status: 'paid',
+                transaction_reference:
+                    data.payableTransactionId,
+                payment_date: now
+            }, { transaction });
+
+            await order.update({
+                payment_status: 'paid'
+            }, { transaction });
+
+            await sequelize.query(`
+                UPDATE gateway_payment_evidence
+                SET status = 'settled'
+                WHERE provider = 'payable'
+                  AND environment = 'sandbox'
+                  AND event_digest = :digest
+            `, {
+                replacements: { digest },
+                transaction,
+                logging: false
+            });
+
+            return {
+                status: 'settled',
+                alreadySettled: false
+            };
+        });
+    }
+
+    return Object.freeze({ settle });
+}
+
+module.exports = { createGatewaySettlement };
