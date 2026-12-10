@@ -43,7 +43,13 @@ test('gateway lifecycle on disposable MySQL', { skip: !process.env.PG6_TEST_SOCK
         return Payment.create({ order_id: 1, amount, payment_method: method, payment_status: 'unpaid' });
     }
     const attempt = (p, service = sandbox) => service.createAttempt({ paymentId: p.id, merchantInvoiceRef: randomUUID() });
-    const evidence = (a, id) => ({ amount: a.expected_amount, currency: 'LKR', merchantInvoiceRef: a.merchant_invoice_ref, providerTransactionId: id });
+    const evidence = (a, id) => ({
+        amount: a.expected_amount,
+        currency: 'LKR',
+        merchantInvoiceRef: a.merchant_invoice_ref,
+        providerOrderId: 'order-' + a.merchant_invoice_ref,
+        providerTransactionId: id
+    });
     async function confirmed(amount = '10.00') {
         const a = await attempt(await payment(amount));
         await sandbox.advanceAttempt(a.id, 'session_requested');
@@ -73,6 +79,41 @@ test('gateway lifecycle on disposable MySQL', { skip: !process.env.PG6_TEST_SOCK
         await sandbox.advanceAttempt(a.id, 'cancelled');
         await attempt(p);
     });
+    await t.test('gateway provider and payment method must match', async () => {
+        for (const provider of ['koko', 'mintpay', 'unknown']) {
+            assert.throws(
+                () => gatewayLifecycle(models, {
+                    provider,
+                    environment: 'sandbox'
+                }),
+                /Unsupported gateway provider/
+            );
+        }
+
+        for (const method of [
+            'cash', 'online', 'koko', 'mintpay',
+            'bank_transfer', 'wallet', 'cheque', 'other'
+        ]) {
+            const p = await payment('10.00', method);
+
+            await assert.rejects(
+                attempt(p),
+                /Ineligible gateway payment/
+            );
+
+            assert.equal(
+                await models.GatewayPaymentAttempt.count({
+                    where: { payment_id: p.id }
+                }),
+                0
+            );
+        }
+
+        const valid = await attempt(await payment());
+        assert.equal(valid.provider, 'payable');
+        assert.equal(valid.status, 'created');
+    });
+
     await t.test('unknown blocks redispatch, new attempts and local cancellation until reconciliation', async () => {
         const p = await payment();
         const a = await attempt(p);
@@ -114,6 +155,127 @@ test('gateway lifecycle on disposable MySQL', { skip: !process.env.PG6_TEST_SOCK
         await live.advanceAttempt(l.id, 'session_requested');
         await live.reconcileAttempt(l.id, 'confirmed', evidence(l, proof.providerTransactionId));
     });
+    await t.test('confirmation requires both provider identifiers', async () => {
+        const p = await payment();
+        const a = await attempt(p);
+
+        await sandbox.advanceAttempt(
+            a.id,
+            'session_requested'
+        );
+
+        const proof = evidence(a, randomUUID());
+
+        for (const invalid of [
+            { providerOrderId: undefined },
+            { providerOrderId: null },
+            { providerOrderId: '' },
+            { providerTransactionId: undefined },
+            { providerTransactionId: null },
+            { providerTransactionId: '' }
+        ]) {
+            await assert.rejects(
+                sandbox.reconcileAttempt(
+                    a.id,
+                    'confirmed',
+                    { ...proof, ...invalid }
+                )
+            );
+        }
+
+        assert.equal(
+            (await a.reload()).status,
+            'session_requested'
+        );
+
+        await sandbox.advanceAttempt(
+            a.id,
+            'awaiting_payment',
+            { providerOrderId: proof.providerOrderId }
+        );
+
+        await assert.rejects(
+            sandbox.reconcileAttempt(
+                a.id,
+                'confirmed',
+                {
+                    ...proof,
+                    providerOrderId: 'conflicting-order'
+                }
+            ),
+            /Conflicting provider reference/
+        );
+
+        const result = await sandbox.reconcileAttempt(
+            a.id,
+            'confirmed',
+            proof
+        );
+
+        assert.equal(result.status, 'confirmed');
+        assert.equal(
+            result.provider_order_id,
+            proof.providerOrderId
+        );
+        assert.equal(
+            result.provider_transaction_id,
+            proof.providerTransactionId
+        );
+
+        assert.equal(
+            (await p.reload()).payment_status,
+            'unpaid'
+        );
+    });
+
+    await t.test('late successful payments require explicit reconciliation', async () => {
+        for (const terminal of ['failed', 'cancelled', 'expired']) {
+            const p = await payment();
+            const a = await attempt(p);
+
+            await sandbox.advanceAttempt(
+                a.id,
+                'session_requested'
+            );
+
+            await sandbox.reconcileAttempt(
+                a.id,
+                terminal
+            );
+
+            await assert.rejects(
+                sandbox.reconcileAttempt(
+                    a.id,
+                    'confirmed',
+                    evidence(a, randomUUID())
+                ),
+                {
+                    code: 'LATE_PAYMENT_RECONCILIATION_REQUIRED'
+                }
+            );
+
+            assert.equal(
+                (await a.reload()).status,
+                terminal
+            );
+
+            assert.equal(
+                (await p.reload()).payment_status,
+                'unpaid'
+            );
+
+            const late = await sandbox.recordVerifiedEvent({
+                kind: 'payment',
+                verifiedIdentity: randomUUID()
+            });
+
+            assert.equal(
+                late.event.status,
+                'needs_reconciliation'
+            );
+        }
+    });
+
     await t.test('concurrent partial refunds, unknown reservations and full refunds respect the paid amount', async () => {
         const a = await confirmed('0.30');
         const request = (refundRef, amount) => sandbox.requestRefund(a.id, { refundRef, amount });
@@ -139,6 +301,81 @@ test('gateway lifecycle on disposable MySQL', { skip: !process.env.PG6_TEST_SOCK
         }
         await assert.rejects(sandbox.requestRefund(other.id, { refundRef: 'overflow', amount: '0.01' }));
     });
+    await t.test('late successful refunds require explicit reconciliation', async () => {
+        for (const terminal of ['failed', 'cancelled']) {
+            const a = await confirmed('10.00');
+
+            const refund = await sandbox.requestRefund(
+                a.id,
+                {
+                    refundRef: randomUUID(),
+                    amount: '10.00'
+                }
+            );
+
+            await sandbox.reconcileRefund(
+                a.id,
+                refund.refund_ref,
+                terminal
+            );
+
+            const replacement = await sandbox.requestRefund(
+                a.id,
+                {
+                    refundRef: randomUUID(),
+                    amount: '10.00'
+                }
+            );
+
+            await assert.rejects(
+                sandbox.reconcileRefund(
+                    a.id,
+                    refund.refund_ref,
+                    'completed',
+                    {
+                        amount: '10.00',
+                        currency: 'LKR',
+                        providerRefundTransactionId: randomUUID()
+                    }
+                ),
+                {
+                    code: 'LATE_REFUND_RECONCILIATION_REQUIRED'
+                }
+            );
+
+            await refund.reload();
+
+            assert.equal(refund.status, terminal);
+            assert.equal(
+                refund.provider_refund_transaction_id,
+                null
+            );
+
+            assert.equal(
+                (await replacement.reload()).status,
+                'pending'
+            );
+
+            const notice = await sandbox.recordVerifiedEvent({
+                kind: 'refund',
+                verifiedIdentity: randomUUID()
+            });
+
+            assert.equal(
+                notice.event.status,
+                'needs_reconciliation'
+            );
+
+            await assert.rejects(
+                sandbox.requestRefund(a.id, {
+                    refundRef: randomUUID(),
+                    amount: '0.01'
+                }),
+                /exceeds/
+            );
+        }
+    });
+
     await t.test('database rejects cross-scope links, duplicate references and nonpositive amounts', async () => {
         const p = await payment();
         const a = await attempt(p);
@@ -148,7 +385,14 @@ test('gateway lifecycle on disposable MySQL', { skip: !process.env.PG6_TEST_SOCK
             amount: '1.00', status: 'pending' };
         await assert.rejects(models.GatewayRefund.create(data), { name: 'SequelizeForeignKeyConstraintError' });
         await assert.rejects(models.GatewayRefund.create({ ...data, environment: 'sandbox', amount: '0.00' }),
-            err => err.original?.code === 'ER_CHECK_CONSTRAINT_VIOLATED');
+            err => {
+                const cause = err.original || err.parent;
+                return [
+                    'ER_CHECK_CONSTRAINT_VIOLATED',
+                    'ER_CONSTRAINT_FAILED'
+                ].includes(cause?.code) ||
+                    [3819, 4025].includes(cause?.errno);
+            });
         await assert.rejects(p.destroy(), { name: 'SequelizeForeignKeyConstraintError' });
         const paid = await confirmed();
         for (const ref of ['first-ref','second-ref']) {

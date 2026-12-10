@@ -35,6 +35,15 @@ function gatewayLifecycle(models, { provider, environment }) {
     if (!/^[a-z][a-z0-9_]{0,31}$/.test(reference(provider, 32)) || !['sandbox', 'live'].includes(environment)) {
         throw new Error('Invalid gateway scope');
     }
+    // Only explicitly implemented gateway providers are supported.
+    const providerMethods = Object.freeze({
+        payable: 'card'
+    });
+
+    if (!Object.hasOwn(providerMethods, provider)) {
+        throw new Error('Unsupported gateway provider');
+    }
+
     const scope = { provider, environment };
     const { sequelize, Payment, GatewayPaymentAttempt: Attempt, GatewayRefund: Refund, GatewayWebhookEvent: Event } = models;
 
@@ -51,8 +60,12 @@ function gatewayLifecycle(models, { provider, environment }) {
     function createAttempt({ paymentId, merchantInvoiceRef }) {
         return sequelize.transaction(async transaction => {
             const payment = await locked(Payment, { id: paymentId }, transaction);
-            if (!['card', 'online', 'koko', 'mintpay'].includes(payment.payment_method) ||
-                !['pending', 'unpaid'].includes(payment.payment_status)) throw new Error('Ineligible gateway payment');
+            if (
+                payment.payment_method !== providerMethods[provider] ||
+                !['pending', 'unpaid'].includes(payment.payment_status)
+            ) {
+                throw new Error('Ineligible gateway payment');
+            }
             return Attempt.create({
                 ...scope, payment_id: payment.id, order_id: payment.order_id,
                 merchant_invoice_ref: reference(merchantInvoiceRef, 100),
@@ -70,6 +83,11 @@ function gatewayLifecycle(models, { provider, environment }) {
                 changes.provider_order_id = bindReference(attempt.provider_order_id, details.providerOrderId);
             }
             if (next === 'confirmed') {
+                changes.provider_order_id = bindReference(
+                    attempt.provider_order_id,
+                    details.providerOrderId
+                );
+
                 if (details.merchantInvoiceRef !== attempt.merchant_invoice_ref ||
                     details.currency !== attempt.currency || money(details.amount) !== attempt.expected_amount) {
                     throw new Error('Reconciled payment does not match attempt');
@@ -82,6 +100,22 @@ function gatewayLifecycle(models, { provider, environment }) {
                     return attempt;
                 }
             }
+            // A reconciled success after a terminal failure requires
+            // explicit investigation, not automatic settlement.
+            if (
+                next === 'confirmed' &&
+                ['failed', 'cancelled', 'expired'].includes(attempt.status)
+            ) {
+                throw Object.assign(
+                    new Error(
+                        'Late successful payment requires reconciliation'
+                    ),
+                    {
+                        code: 'LATE_PAYMENT_RECONCILIATION_REQUIRED'
+                    }
+                );
+            }
+
             if (!(reconciled && attempt.status === 'unknown' && next === 'unknown') && !transitions[attempt.status]?.includes(next)) throw new Error('Invalid payment transition');
             if (details.verifiedSessionExpiresAt !== undefined) {
                 if (next !== 'awaiting_payment' || !(details.verifiedSessionExpiresAt instanceof Date) ||
@@ -138,6 +172,21 @@ function gatewayLifecycle(models, { provider, environment }) {
                 changes.provider_refund_transaction_id = bindReference(refund.provider_refund_transaction_id, evidence.providerRefundTransactionId);
             }
             if (refund.status === outcome) return refund;
+
+            if (
+                outcome === 'completed' &&
+                ['failed', 'cancelled'].includes(refund.status)
+            ) {
+                throw Object.assign(
+                    new Error(
+                        'Late successful refund requires reconciliation'
+                    ),
+                    {
+                        code: 'LATE_REFUND_RECONCILIATION_REQUIRED'
+                    }
+                );
+            }
+
             if (!['pending','unknown'].includes(refund.status)) throw new Error('Invalid refund transition');
             return refund.update(changes, { transaction });
         });
