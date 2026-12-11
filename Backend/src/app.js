@@ -96,6 +96,21 @@ const reportRoutes = require('./routes/reportRoutes');
 
 const app = express();
 
+// Central gateway composition boundary.
+// Provider dispatch remains disabled pending acceptance.
+const gatewayRouters = require(
+    './services/gatewayRouterFactory'
+).createGatewayRouters({
+    env: process.env,
+    models: require('./models'),
+    customerAuth: require('./middleware/customerAuthMiddleware'),
+    authenticate: require('./middleware/authMiddleware'),
+    requirePermission:
+        require('./middleware/requirePermission').requirePermission
+    // No provider transport is supplied.
+    // Customer payment dispatch remains disabled.
+});
+
 // Trust the single reverse proxy used by the hosting environment.
 app.set('trust proxy', 1);
 
@@ -202,8 +217,7 @@ app.use('/api/payments', paymentRoutes);
 
 // Read-only gateway administration remains gated.
 app.use('/api/gateway-admin',
-    require('./routes/gatewayAdminRoutes')
-        .createGatewayAdminRouter({ enabled: false })
+    gatewayRouters.admin
 );
 app.use('/api/order-addresses', orderAddressRoutes);
 app.use('/api/order-items', orderItemRoutes);
@@ -229,8 +243,7 @@ app.use('/api/customer-checkout', customerCheckoutRoutes);
 // PAYable application boundary. Activation remains blocked
 // until provider verification and reconciliation are ready.
 app.use('/api/gateway',
-    require('./routes/gatewayApplicationRoutes')
-        .createGatewayApplicationRouter({ enabled: false })
+    gatewayRouters.customer
 );
 
 app.use('/api/guest-checkout', guestCheckoutRoutes);
