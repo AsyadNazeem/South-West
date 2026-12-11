@@ -197,11 +197,16 @@ export function createPaymentFlow({
         context.principal
       )
 
-      return {
-        state: paymentDisplayState(status),
-        orderId: context.orderId
+      const state = paymentDisplayState(status)
+      const result = { state, orderId: context.orderId }
+      if (state === 'under_review' && status.orderPaymentStatus === 'unpaid' &&
+          ['pending', 'failed', 'cancelled'].includes(status.paymentStatus) &&
+          ['failed', 'cancelled', 'expired'].includes(status.gatewayStatus)) {
+        result.reason = status.gatewayStatus
       }
+      return result
     } catch (error) {
+      if (error?.response?.status === 503) return { state: 'unavailable' }
       if ([401, 403, 404].includes(error?.response?.status)) {
         return { state: 'authorization_required' }
       }

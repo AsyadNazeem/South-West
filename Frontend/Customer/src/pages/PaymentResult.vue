@@ -18,6 +18,9 @@ const completedStates = [
 
 const messages = {
   loading: 'Checking your payment status.',
+  cancelled: 'Payment was cancelled. Contact support before paying again.',
+  failed: 'Payment failed. Contact support before paying again.',
+  expired: 'The payment session expired. Contact support before paying again.',
   authorization_required: 'Your payment authorization has expired or is unavailable. Please sign in again if you have an account, or contact support before making another payment.',
   unavailable: 'Online card payments are currently unavailable.',
   context_missing: 'Your payment session could not be recovered. Please contact support before attempting another payment.',
@@ -42,7 +45,7 @@ async function refresh() {
     })
 
     const result = await flow.refresh()
-    state.value = result.state
+    state.value = result.reason || result.state
   } catch {
     state.value = 'under_review'
   } finally {

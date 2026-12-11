@@ -144,7 +144,7 @@ const PAYMENT_METHODS = [
     value: 'card',
     group: 'Pay online',
     name: 'Credit / Debit Card',
-    description: 'Select to preview the card price.',
+    description: 'Continue to PAYable for a test payment.',
     note: '',
     logo: '/images/payments/card.svg',
     available: true,
@@ -169,7 +169,9 @@ const PAYMENT_METHODS = [
     logo: '/mintpay-logo.png',
     available: true,
   },
-].filter(method => isPaymentMethodEnabled(method.value))
+].filter(method => method.value === 'card'
+  ? GATEWAY_CUSTOMER_ENABLED
+  : isPaymentMethodEnabled(method.value))
 
 const paymentGroups = [...new Set(PAYMENT_METHODS.map(method => method.group))]
   .map(title => ({
@@ -390,7 +392,6 @@ const canPlaceOrder = computed(() => {
       Number(quote.value?.address_id) === Number(selectedAddressId.value)
 
   return (
-    selectedPaymentId.value === 'cod' &&
     !submitting.value &&
     !quantityBusy.value &&
     !promoBusy.value &&
@@ -879,7 +880,7 @@ async function placeOrder(confirmedStockKey = '') {
 
   if (submitting.value || quantityBusy.value || promoBusy.value) return
 
-  if (GATEWAY_CUSTOMER_ENABLED) {
+  if (selectedPaymentId.value === 'card' && GATEWAY_CUSTOMER_ENABLED) {
     try {
       if (gatewayFlow.hasPendingPayment()) {
         await router.push({ name: 'payment-result' })
@@ -893,12 +894,6 @@ async function placeOrder(confirmedStockKey = '') {
 
 
   // Payment validation
-  if (selectedPaymentId.value !== 'cod') {
-    error.value =
-      'Only Cash on Delivery is currently enabled for placing orders.'
-    return
-  }
-
   if (!paymentMethod.value) {
     error.value = 'Please choose an available payment method.'
     return
@@ -1148,7 +1143,7 @@ const payload = {
       }).filter(item => item.item_id && item.quantity > 0)
       const total = Number(order.value.total_amount)
       // Card purchase analytics must wait for verified settlement.
-      if (order.value.payment_method !== 'card') {
+      if (order.value.payment_method === 'cash' && paymentMethod.value?.value === 'cash') {
         trackPurchaseOnce(createdOrder.id || createdOrder.order_number, {
           currency: 'LKR',
           value: Number.isFinite(total) ? total : undefined,
@@ -1179,7 +1174,7 @@ const payload = {
     if (order.value.payment_method === 'card') {
       notice.value = 'Your order is awaiting payment.'
 
-      if (!GATEWAY_CUSTOMER_ENABLED) {
+      if (!GATEWAY_CUSTOMER_ENABLED || paymentMethod.value?.value !== 'card') {
         error.value = 'Online card payments are currently unavailable.'
         return
       }
@@ -1398,7 +1393,8 @@ onMounted(loadCheckout)
 
   <div class="cod-banner">
     <strong>{{ paymentMethodLabel(order.payment_method || paymentMethod?.value) }}</strong>
-    <span>{{ order.payment_status === 'paid' ? 'Payment confirmed.' : (order.payment_method === 'cash' ? 'Payment has not yet been collected.' : 'Payment status: ' + (order.payment_status || 'Pending')) }}</span>
+    <span v-if="order.payment_method === 'card'">Awaiting payment verification.</span>
+    <span v-else>{{ order.payment_status === 'paid' ? 'Payment confirmed.' : (order.payment_method === 'cash' ? 'Payment has not yet been collected.' : 'Payment status: ' + (order.payment_status || 'Pending')) }}</span>
   </div>
 
   <div class="confirmation-columns">
@@ -1691,7 +1687,7 @@ onMounted(loadCheckout)
                       name="payment-method"
                       class="choice-input"
                       :value="method.id"
-                      :disabled="!method.available"
+                      :disabled="!method.available || submitting"
                     />
 
                     <span class="choice-body">
@@ -1727,14 +1723,6 @@ onMounted(loadCheckout)
               {{ paymentMethod.note }}
             </p>
 
-            <p
-  v-if="selectedPaymentId !== 'cod'"
-  class="method-note"
-  role="status"
->
-  Price preview only. Online payments are not enabled yet.
-  Select Cash on Delivery to place your order.
-</p>
           </section>
         </div>
 

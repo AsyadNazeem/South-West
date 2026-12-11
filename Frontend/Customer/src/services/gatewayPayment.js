@@ -1,7 +1,16 @@
 // Dependency-injected API boundary.
 // No automatic session retry or browser-side settlement.
 
-export const GATEWAY_CUSTOMER_ENABLED = false
+// Only a local Vite test server with a same-origin mock API may offer cards.
+export function localGatewayEnabled(env, hostname) {
+  return env?.DEV === true && env.MODE === 'gateway-test' &&
+    env.VITE_PAYABLE_SANDBOX === 'true' && env.VITE_API_URL === '/api' &&
+    ['127.0.0.1', 'localhost', '[::1]'].includes(hostname)
+}
+
+export const GATEWAY_CUSTOMER_ENABLED = localGatewayEnabled(
+  import.meta.env, globalThis.location?.hostname
+)
 
 const HOST = 'sandboxipgpayment.payable.lk'
 

@@ -76,12 +76,20 @@ async function fixture(t, options = {}) {
             calls.push({
                 operation: 'ingestWebhook'
             });
+            return { accepted: true };
         }
     };
 
     const app = express();
 
-    app.use(express.json());
+    app.use(express.json({
+        verify(req, _res, buffer, encoding) {
+            if (req.path === '/gateway/webhooks/payment') {
+                req.payableRawBody = buffer;
+                req.payableBodyEncoding = encoding;
+            }
+        }
+    }));
 
     app.use(
         '/gateway',
@@ -356,4 +364,5 @@ test('webhook does not share customer rate limit', async t => {
     );
 
     assert.equal(webhook.status, 200);
+    assert.equal(f.calls.at(-1).operation, 'ingestWebhook');
 });

@@ -548,3 +548,27 @@ test('interruption during cart cleanup leaves durable recovery before dispatch',
   await assert.rejects(restarted.start('10', customer), /PAYMENT_REVIEW_REQUIRED/)
   assert.deepEqual(f.calls, [])
 })
+
+test('only an explicitly configured local development fixture can offer cards', async () => {
+  const { localGatewayEnabled } = await import('./gatewayPayment.js')
+  const env = { DEV: true, MODE: 'gateway-test', VITE_PAYABLE_SANDBOX: 'true', VITE_API_URL: '/api' }
+  assert.equal(localGatewayEnabled(env, '127.0.0.1'), true)
+  assert.equal(localGatewayEnabled(env, 'shop.example'), false)
+  for (const override of [{ DEV: false }, { MODE: 'development' }, { VITE_PAYABLE_SANDBOX: 'false' },
+    { VITE_API_URL: 'https://api.example/api' }]) {
+    assert.equal(localGatewayEnabled({ ...env, ...override }, 'localhost'), false)
+  }
+})
+
+test('terminal outcomes remain under review and an outage retains the order', async () => {
+  const f = fixture()
+  await f.flow.start('10', customer)
+  for (const reason of ['failed', 'cancelled', 'expired']) {
+    f.api.get = async () => ({ data: { orderId: '10', paymentStatus: 'pending',
+      orderPaymentStatus: 'unpaid', gatewayStatus: reason } })
+    assert.deepEqual(await f.flow.refresh(), { state: 'under_review', orderId: '10', reason })
+  }
+  f.api.get = async () => { throw Object.assign(new Error(), { response: { status: 503 } }) }
+  assert.deepEqual(await f.flow.refresh(), { state: 'unavailable' })
+  assert.equal(f.flow.hasPendingPayment(), true)
+})
