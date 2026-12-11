@@ -125,6 +125,8 @@ test('settlement on disposable MySQL', {
 
     const Order = db.define('Order', {
         id: id(),
+        invoice_number: D.STRING,
+        customer_id: D.BIGINT.UNSIGNED,
         order_type: D.STRING,
         status: D.STRING,
         payment_status: D.STRING,
@@ -166,7 +168,15 @@ test('settlement on disposable MySQL', {
         '../models/GatewayPaymentAttempt'
     )(db, D);
 
+    const Invoice = require('../models/Invoice')(db, D);
+    await Invoice.sync();
+    const invoiceMigration = require('../migrations/20261211010000-create-gateway-invoice-records');
+    await invoiceMigration.up(q);
+    await invoiceMigration.down(q);
+    await invoiceMigration.up(q);
+
     const models = {
+        Invoice,
         sequelize: db,
         Order,
         Payment,
@@ -185,6 +195,7 @@ test('settlement on disposable MySQL', {
 
     async function fixture(options = {}) {
         const order = await Order.create({
+            invoice_number: randomUUID(), customer_id: null,
             order_type: 'online',
             status: 'pending',
             payment_status: 'unpaid',
@@ -192,6 +203,10 @@ test('settlement on disposable MySQL', {
             ...options.order
         });
 
+        const invoice = await Invoice.create({
+            invoice_number: order.invoice_number, order_id: order.id, invoice_date: new Date(),
+            total_amount: order.total_amount, paid_amount: '0.00', balance_amount: order.total_amount
+        });
         const payment = await Payment.create({
             order_id: order.id,
             payment_method: 'card',
@@ -200,26 +215,34 @@ test('settlement on disposable MySQL', {
             ...options.payment
         });
 
-        const attempt = await Attempt.create({
-            provider: 'payable',
-            environment: 'sandbox',
-            payment_id: payment.id,
-            order_id: order.id,
-            merchant_invoice_ref: randomUUID(),
-            expected_amount: '10.00',
-            currency: 'LKR',
-            status: 'awaiting_payment',
-            ...options.attempt
-        });
-
-        const data = notification(
-            attempt.merchant_invoice_ref,
-            options.webhook
-        );
+        const { createGatewayOrchestration } = require('../services/gatewayOrchestrationService');
+        let sessionInvoice;
+        const origin = env.PAYABLE_BASE_URL;
+        const orchestrator = createGatewayOrchestration({ models, env, fetchImpl: async (url, init) => {
+            if (url === origin + '/ipg/auth/direct-api') {
+                return Response.json({ tokenType: 'Bearer', accessToken: 'fixture', expiresIn: '300' });
+            }
+            assert.equal(url, origin + '/ipg/sandbox/direct-api');
+            const request = JSON.parse(init.body);
+            assert.equal(request.amount, '10.00');
+            sessionInvoice = request.invoiceId;
+            return Response.json({ status: 'PENDING', uid: 'fixture', statusIndicator: 'fixture',
+                paymentPage: origin + '/ipg/sandbox/?uid=fixture' });
+        } });
+        const session = await orchestrator.createSession({ paymentId: payment.id, customerDetails: {
+            logoUrl: env.PAYABLE_ORIGIN_DOMAIN + '/logo.png', orderDescription: 'Fixture order',
+            customerFirstName: 'Fixture', customerLastName: 'Buyer', customerMobilePhone: '0000000000',
+            customerEmail: 'buyer@example.test', billingAddressStreet: 'Fixture', billingAddressCity: 'Fixture',
+            billingAddressCountry: 'LK', billingAddressPostcodeZip: '00000'
+        } });
+        const attempt = await Attempt.findByPk(session.attemptId);
+        assert.equal(attempt.merchant_invoice_ref, sessionInvoice);
+        assert.equal((await invoice.reload()).status, 'draft');
+        const data = notification(sessionInvoice, options.webhook);
 
         const { digest } = await ingestion.ingest(data);
 
-        return { order, payment, attempt, data, digest };
+        return { order, payment, attempt, data, digest, invoice };
     }
 
     async function evidenceStatus(digest) {
@@ -520,6 +543,15 @@ test('settlement on disposable MySQL', {
         const result = await settleRefund(f);
 
         assert.equal(result.paymentStatus, 'refunded');
+        await f.invoice.reload();
+        assert.equal(f.invoice.status, 'refunded');
+        assert.equal(f.invoice.paid_amount, '10.00');
+        assert.equal(f.invoice.balance_amount, '0.00');
+        await settleRefund(f);
+        const [ledger] = await db.query('SELECT amount FROM gateway_invoice_refund_adjustments WHERE invoice_id=?', {
+            replacements: [f.invoice.id]
+        });
+        assert.deepEqual(ledger, [{ amount: '10.00' }]);
 
         await f.payment.reload();
         await f.order.reload();
@@ -634,6 +666,10 @@ test('settlement on disposable MySQL', {
             );
 
             await unchangedRefund(f);
+            const [ledger] = await db.query('SELECT refund_id FROM gateway_invoice_refund_adjustments WHERE invoice_id=?', {
+                replacements: [f.invoice.id]
+            });
+            assert.equal(ledger.length, 0);
         } finally {
             await db.query(
                 'DROP TRIGGER reject_refund_settlement'
@@ -856,6 +892,183 @@ test('settlement on disposable MySQL', {
             assert.equal(
                 rows[0].reason_code,
                 'UNVERIFIED_REFUND_OUTCOME'
+            );
+        }
+    );
+
+
+    await t.test(
+        'financial guard rejects cross-order payment association',
+        async () => {
+            const first = await fixture();
+            const second = await fixture();
+
+            // The current schema has separate order and payment
+            // foreign keys. Deliberately construct an inconsistent
+            // association inside this disposable database.
+            await second.attempt.update({
+                order_id: first.order.id
+            });
+
+            const { createGatewayFinancialGuard } = require(
+                '../services/gatewayFinancialGuard'
+            );
+
+            const guard = createGatewayFinancialGuard({
+                models: refundModels
+            });
+
+            await db.transaction(async transaction => {
+                const order = await Order.findByPk(
+                    second.order.id,
+                    {
+                        transaction,
+                        lock: transaction.LOCK.UPDATE
+                    }
+                );
+
+                const result = await guard.inspect({
+                    order,
+                    operation: 'cancel',
+                    transaction
+                });
+
+                assert.equal(result.allowed, false);
+            });
+        }
+    );
+
+    await t.test(
+        'refund transaction uniqueness rolls back financial changes',
+        async () => {
+            const first = await refundFixture();
+
+            assert.equal(
+                (await settleRefund(first)).status,
+                'completed'
+            );
+
+            const second = await refundFixture();
+
+            const { runSettlementWithConflictRecovery } = require(
+                '../services/gatewaySettlementConflict'
+            );
+
+            const { createGatewayReconciliation } = require(
+                '../services/gatewayReconciliationService'
+            );
+
+            const journal = createGatewayReconciliation({
+                sequelize: db,
+                enabled: true
+            });
+
+            const [completed] = await Refund.findAll({
+                where: {
+                    attempt_id: first.attempt.id,
+                    status: 'completed'
+                }
+            });
+
+            assert.ok(
+                completed.provider_refund_transaction_id
+            );
+
+            const [pending] = await Refund.findAll({
+                where: {
+                    attempt_id: second.attempt.id,
+                    status: 'pending'
+                }
+            });
+
+            assert.ok(pending);
+
+            const result = await runSettlementWithConflictRecovery({
+                kind: 'refund',
+                digest: second.refundDigest,
+                sequelize: db,
+
+                async execute(transaction) {
+                    await second.order.update({
+                        payment_status: 'refunded'
+                    }, { transaction });
+
+                    await second.payment.update({
+                        payment_status: 'refunded'
+                    }, { transaction });
+
+                    await pending.update({
+                        provider_refund_transaction_id:
+                            completed.provider_refund_transaction_id,
+                        status: 'completed'
+                    }, { transaction });
+
+                    assert.fail(
+                        'Duplicate refund unexpectedly accepted'
+                    );
+                },
+
+                async persistReconciliation(
+                    digest,
+                    decision,
+                    transaction
+                ) {
+                    await journal.record({
+                        kind: 'refund',
+                        digest,
+                        reason: decision.reason,
+                        transaction
+                    });
+
+                    return decision;
+                }
+            });
+
+            assert.equal(
+                result.status,
+                'needs_reconciliation'
+            );
+
+            assert.equal(
+                result.reason,
+                'DUPLICATE_PROVIDER_REFUND_REFERENCE'
+            );
+
+            await second.order.reload();
+            await second.payment.reload();
+            await pending.reload();
+
+            assert.equal(
+                second.order.payment_status,
+                'paid'
+            );
+
+            assert.equal(
+                second.payment.payment_status,
+                'paid'
+            );
+
+            assert.equal(pending.status, 'pending');
+
+            assert.equal(
+                pending.provider_refund_transaction_id,
+                null
+            );
+
+            const [rows] = await db.query(`
+                SELECT reason_code
+                FROM gateway_reconciliation
+                WHERE evidence_kind = 'refund'
+                  AND event_digest = :digest
+            `, {
+                replacements: {
+                    digest: second.refundDigest
+                }
+            });
+
+            assert.deepEqual(
+                rows.map(row => row.reason_code),
+                ['DUPLICATE_PROVIDER_REFUND_REFERENCE']
             );
         }
     );

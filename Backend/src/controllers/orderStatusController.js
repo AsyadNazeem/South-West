@@ -1,5 +1,11 @@
 'use strict';
 
+const {
+    createGatewayFinancialGuard,
+    operationForOrderStatus
+} = require('../services/gatewayFinancialGuard');
+
+
 const crypto = require('crypto');
 
 const {
@@ -304,6 +310,29 @@ exports.updateOrderStatus = async (req, res) => {
                     `Cannot change order status from ${previousStatus} to ${nextStatus}.`,
                 current_status: previousStatus,
                 allowed_statuses: allowedNextStatuses
+            });
+        }
+
+        // Financial validation must occur while the order is locked,
+        // before delivery, invoice or order mutations.
+        const financialGuard = createGatewayFinancialGuard({
+            models: require('../models')
+        });
+
+        const financialDecision = await financialGuard.inspect({
+            order,
+            operation: operationForOrderStatus(nextStatus),
+            transaction
+        });
+
+        if (!financialDecision.allowed) {
+            await transaction.rollback();
+            transaction = null;
+
+            return res.status(409).json({
+                message: 'Order transition requires financial review.',
+                code: 'ORDER_FINANCIAL_REVIEW_REQUIRED',
+                reason: financialDecision.reason
             });
         }
 

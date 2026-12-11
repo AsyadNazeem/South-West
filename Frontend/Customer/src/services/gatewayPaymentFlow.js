@@ -82,7 +82,7 @@ export function createPaymentFlow({
     )
   }
 
-  async function start(orderId, principal) {
+  async function start(orderId, principal, onContextSaved) {
     if (!enabled) throw new Error('GATEWAY_UNAVAILABLE')
 
     if (starting || hasPendingPayment()) {
@@ -124,10 +124,12 @@ export function createPaymentFlow({
 
       // Save before dispatch. Unknown outcomes must not
       // silently create another payment session.
-      storage.setItem(key, JSON.stringify({
+      const snapshot = JSON.stringify({
         orderId: id,
         principal: identity
-      }))
+      })
+      storage.setItem(key, snapshot)
+      if (storage.getItem(key) !== snapshot) throw new Error('PAYMENT_REVIEW_REQUIRED')
 
       if (
         identity.type === 'guest' &&
@@ -161,6 +163,7 @@ export function createPaymentFlow({
         storage.removeItem(key)
       }
 
+      if (onContextSaved) await onContextSaved()
       const result = await gateway.createSession(id, identity)
 
       navigate(result.paymentPage)

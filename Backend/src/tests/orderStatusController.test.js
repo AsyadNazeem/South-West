@@ -22,6 +22,7 @@ function resetState(overrides = {}) {
         trackingEmails: [],
         statusItems: [],
         statusPayments: [],
+        attempts: [],
         commitCalls: 0,
         rollbackCalls: 0,
         emailError: null,
@@ -54,6 +55,7 @@ const sequelize = {
 
 const order = {
     id: 501,
+    order_type: 'online',
     order_number: 'TEST-ORDER-501',
     total_amount: '1250.00',
     customer_id: null,
@@ -87,6 +89,8 @@ const models = {
     OrderItem: { async findAll() { return state.statusItems; } },
     Item: {},
     ItemVariant: {},
+    GatewayPaymentAttempt: { async findAll() { return state.attempts; } },
+    GatewayRefund: { async findAll() { return []; } },
     Payment: { async findAll() { return state.statusPayments; } },
 
     Customer: {
@@ -353,7 +357,11 @@ test('courier handover requires courier and tracking details', async () => {
 test('courier handover updates delivery, history and tracking email', async () => {
     state.orderStatus = 'processing';
     state.paymentStatus = 'paid';
-    state.statusPayments = [{ payment_method: 'card', payment_status: 'paid' }];
+    state.statusPayments = [{ id: 12, order_id: order.id, payment_method: 'card', payment_status: 'paid',
+        amount: order.total_amount, transaction_reference: 'fixture-tx' }];
+    state.attempts = [{ id: 15, order_id: order.id, payment_id: 12, provider: 'payable', environment: 'sandbox',
+        currency: 'LKR', status: 'confirmed', expected_amount: order.total_amount,
+        provider_transaction_id: 'fixture-tx', provider_order_id: 'fixture-order' }];
     state.statusItems = [{
         item_id: 42,
         item: { item_name: 'Device' },

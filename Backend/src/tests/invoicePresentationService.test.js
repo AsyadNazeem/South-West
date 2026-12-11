@@ -151,3 +151,15 @@ test('invoice detail uses saved district and area without exposing city', () => 
         has_discount: true
     });
 });
+
+test('verified card refunds preserve the historical payment and zero outstanding balance', () => {
+    for (const paymentStatus of ['partially_refunded', 'refunded']) {
+        const data = invoice({ method: 'card', paymentStatus });
+        Object.assign(data, { status: paymentStatus === 'refunded' ? 'refunded' : 'paid',
+            paid_amount: data.total_amount, balance_amount: '0.00' });
+        const view = deriveInvoiceLifecycle(data);
+        assert.equal(view.document_status, paymentStatus);
+        assert.equal(view.amount_paid, 6820);
+        assert.equal(view.outstanding_balance, 0);
+    }
+});

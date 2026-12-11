@@ -43,6 +43,13 @@ function deriveInvoiceLifecycle(invoice) {
     const totalCents = cents(invoice?.total_amount ?? order.total_amount);
     const payment = paidPayments[0] || payments[0] || null;
     const method = payment?.payment_method || null;
+    const refundedCard = payments.length === 1 && method === 'card' &&
+        ['partially_refunded', 'refunded'].includes(order.payment_status) &&
+        payment.payment_status === order.payment_status &&
+        ['paid', 'refunded'].includes(invoice.status) &&
+        invoice.paid_amount != null && invoice.balance_amount != null &&
+        cents(invoice.paid_amount) === totalCents && cents(invoice.balance_amount) === 0;
+    const historicalPaidCents = refundedCard ? totalCents : paidAmountCents;
     const fullyPaid =
         order.payment_status === 'paid' &&
         paidPayments.length > 0 &&
@@ -70,8 +77,8 @@ function deriveInvoiceLifecycle(invoice) {
         payment_status: payment?.payment_status || order.payment_status || 'unpaid',
         payment_reference: payment?.payment_reference || payment?.transaction_reference || null,
         payment_date: payment?.payment_date || null,
-        amount_paid: amountFromCents(paidAmountCents),
-        outstanding_balance: amountFromCents(Math.max(0, totalCents - paidAmountCents))
+        amount_paid: amountFromCents(historicalPaidCents),
+        outstanding_balance: amountFromCents(Math.max(0, totalCents - historicalPaidCents))
     };
 }
 

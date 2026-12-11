@@ -15,8 +15,16 @@ const router = useRouter()
 
 const gatewayFlow = createPaymentFlow({
   api,
-  storage: window.sessionStorage,
-  recoveryStorage: window.localStorage,
+  storage: {
+    getItem: key => window.sessionStorage.getItem(key),
+    setItem: (key, value) => window.sessionStorage.setItem(key, value),
+    removeItem: key => window.sessionStorage.removeItem(key)
+  },
+  recoveryStorage: {
+    getItem: key => window.localStorage.getItem(key),
+    setItem: (key, value) => window.localStorage.setItem(key, value),
+    removeItem: key => window.localStorage.removeItem(key)
+  },
   navigate: url => window.location.assign(url)
 })
 
@@ -1152,16 +1160,18 @@ const payload = {
     notice.value =
       responseData?.message || 'Your order was placed successfully.'
 
-    // Clear the idempotency key only after confirmed success.
-    idempotencyKey.value = ''
+    function finishCheckout() {
+      // Clear the idempotency key only after confirmed success.
+      idempotencyKey.value = ''
 
-    if (isGuest.value) {
-      sessionStorage.removeItem(guestAddressStorageKey.value)
+      if (isGuest.value) {
+        sessionStorage.removeItem(guestAddressStorageKey.value)
 
-      // A Buy Now session must not clear the customer's normal guest cart.
-      guestCart.value = { ...guestCart.value, items: [] }
-    } else if (!directPurchase.value) {
-      cart.value = { ...cart.value, items: [] }
+        // A Buy Now session must not clear the customer's normal guest cart.
+        guestCart.value = { ...guestCart.value, items: [] }
+      } else if (!directPurchase.value) {
+        cart.value = { ...cart.value, items: [] }
+      }
     }
 
     // The order has already been created.
@@ -1179,7 +1189,7 @@ const payload = {
         : { type: 'customer' }
 
       try {
-        await gatewayFlow.start(createdOrder.id, principal)
+        await gatewayFlow.start(createdOrder.id, principal, finishCheckout)
       } catch {
         error.value = 'Payment requires review. Do not place another order.'
 
@@ -1189,6 +1199,8 @@ const payload = {
           // Retain the existing order confirmation.
         }
       }
+    } else {
+      finishCheckout()
     }
   } catch (err) {
     const responseData = err.response?.data

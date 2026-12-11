@@ -125,6 +125,8 @@ test('settlement on disposable MySQL', {
 
     const Order = db.define('Order', {
         id: id(),
+        invoice_number: D.STRING,
+        customer_id: D.BIGINT.UNSIGNED,
         order_type: D.STRING,
         status: D.STRING,
         payment_status: D.STRING,
@@ -166,7 +168,15 @@ test('settlement on disposable MySQL', {
         '../models/GatewayPaymentAttempt'
     )(db, D);
 
+    const Invoice = require('../models/Invoice')(db, D);
+    await Invoice.sync();
+    const invoiceMigration = require('../migrations/20261211010000-create-gateway-invoice-records');
+    await invoiceMigration.up(q);
+    await invoiceMigration.down(q);
+    await invoiceMigration.up(q);
+
     const models = {
+        Invoice,
         sequelize: db,
         Order,
         Payment,
@@ -185,6 +195,7 @@ test('settlement on disposable MySQL', {
 
     async function fixture(options = {}) {
         const order = await Order.create({
+            invoice_number: randomUUID(), customer_id: null,
             order_type: 'online',
             status: 'pending',
             payment_status: 'unpaid',
@@ -192,6 +203,10 @@ test('settlement on disposable MySQL', {
             ...options.order
         });
 
+        const invoice = await Invoice.create({
+            invoice_number: order.invoice_number, order_id: order.id, invoice_date: new Date(),
+            total_amount: order.total_amount, paid_amount: '0.00', balance_amount: order.total_amount
+        });
         const payment = await Payment.create({
             order_id: order.id,
             payment_method: 'card',
@@ -219,7 +234,7 @@ test('settlement on disposable MySQL', {
 
         const { digest } = await ingestion.ingest(data);
 
-        return { order, payment, attempt, data, digest };
+        return { order, payment, attempt, data, digest, invoice };
     }
 
     async function evidenceStatus(digest) {
@@ -302,6 +317,40 @@ test('settlement on disposable MySQL', {
             await evidenceStatus(f.digest),
             'settled'
         );
+    });
+
+    await t.test('invoice and durable notification survive replay, delivery failure and expired claims', async () => {
+        const f = await fixture();
+        await settlement.settle(f.digest);
+        await settlement.settle(f.digest);
+        await f.invoice.reload();
+        assert.equal(f.invoice.paid_amount, '10.00');
+        assert.equal(f.invoice.balance_amount, '0.00');
+        assert.equal(f.invoice.status, 'paid');
+        const { deliverNext } = require('../services/gatewayPaymentOutbox');
+        const keys = [];
+        // Isolate this worker from events scheduled by earlier cases.
+        await db.query("UPDATE gateway_payment_outbox SET available_at=NOW()+INTERVAL 1 DAY WHERE payment_id <> ?", {
+            replacements: [f.payment.id]
+        });
+        const run = transport => deliverNext({ sequelize: db, transport });
+        assert.equal(await run(), 'disabled');
+        assert.equal(await run(async event => { keys.push(event.idempotencyKey); throw Error('offline'); }), 'retry');
+        await db.query("UPDATE gateway_payment_outbox SET status='processing', claim_token=UUID(), available_at=NOW()-INTERVAL 1 SECOND WHERE payment_id=?", {
+            replacements: [f.payment.id]
+        });
+        assert.equal(await run(async event => keys.push(event.idempotencyKey)), 'sent');
+        assert.equal(await run(async () => assert.fail()), 'idle');
+        assert.deepEqual(keys, Array(2).fill('gateway-payment-confirmed:' + f.payment.id));
+        await assert.rejects(invoiceMigration.down(q), /Preserve gateway invoice history/);
+    });
+
+    await t.test('multiple checkout invoices require reconciliation without financial writes', async () => {
+        const f = await fixture();
+        await Invoice.create({ order_id: f.order.id, invoice_number: randomUUID(), invoice_date: new Date() });
+        assert.equal((await settlement.settle(f.digest)).reason, 'INVOICE_ASSOCIATION_CONFLICT');
+        assert.equal((await f.payment.reload()).payment_status, 'pending');
+        assert.equal((await f.invoice.reload()).paid_amount, '0.00');
     });
 
     await t.test('duplicate settlement is idempotent', async () => {
@@ -511,6 +560,11 @@ test('settlement on disposable MySQL', {
             );
 
             assert.equal(f.payment.payment_date, null);
+            assert.equal((await f.invoice.reload()).status, 'draft');
+            const [queued] = await db.query('SELECT payment_id FROM gateway_payment_outbox WHERE payment_id=?', {
+                replacements: [f.payment.id]
+            });
+            assert.equal(queued.length, 0);
         } finally {
             await db.query(
                 'DROP TRIGGER reject_evidence_settlement'
@@ -671,6 +725,102 @@ test('settlement on disposable MySQL', {
             assert.equal(Number(rows[0].total), 0);
         }
     );
+
+
+    for (const [field, reason] of [
+        [
+            'payableOrderId',
+            'DUPLICATE_PROVIDER_ORDER_REFERENCE'
+        ],
+        [
+            'payableTransactionId',
+            'DUPLICATE_PROVIDER_TRANSACTION_REFERENCE'
+        ]
+    ]) {
+        await t.test(
+            `duplicate ${field} cannot settle another order`,
+            async () => {
+                const first = await fixture();
+
+                assert.equal(
+                    (await settlement.settle(first.digest)).status,
+                    'settled'
+                );
+
+                const second = await fixture({
+                    webhook: {
+                        [field]: first.data[field]
+                    }
+                });
+
+                const result = await settlement.settle(
+                    second.digest
+                );
+
+                assert.equal(
+                    result.status,
+                    'needs_reconciliation'
+                );
+
+                assert.equal(result.reason, reason);
+
+                await unchanged(second);
+
+                await first.order.reload();
+                await first.payment.reload();
+                await first.attempt.reload();
+
+                assert.equal(
+                    first.order.payment_status,
+                    'paid'
+                );
+
+                assert.equal(
+                    first.payment.payment_status,
+                    'paid'
+                );
+
+                assert.equal(
+                    first.attempt.status,
+                    'confirmed'
+                );
+
+                await second.attempt.reload();
+
+                assert.equal(
+                    second.attempt.status,
+                    'awaiting_payment'
+                );
+
+                assert.equal(
+                    second.attempt.provider_transaction_id,
+                    null
+                );
+
+                const replay = await settlement.settle(
+                    second.digest
+                );
+
+                assert.equal(replay.reason, reason);
+
+                const [rows] = await db.query(`
+                    SELECT reason_code
+                    FROM gateway_reconciliation
+                    WHERE evidence_kind = 'payment'
+                      AND event_digest = :digest
+                `, {
+                    replacements: {
+                        digest: second.digest
+                    }
+                });
+
+                assert.deepEqual(
+                    rows.map(row => row.reason_code),
+                    [reason]
+                );
+            }
+        );
+    }
 
     await t.test(
         'reconciliation migration supports rollback',

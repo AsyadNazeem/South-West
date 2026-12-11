@@ -49,7 +49,7 @@ ErrorDocument 404 /404.html
 
     # Preserve original escaping in opaque checkout and claim tokens.
     RewriteCond %{REQUEST_URI} ^(/.+?)/+$
-    RewriteRule ^(?:cart|login|register|set-password|verify-email|forgot-password|reset-password|auth/google/callback|checkout(?:/address)?(?:/[^/]+)?|account(?:/(?:personal-information|addresses|change-password|notifications|orders|wishlist|reviews|returns|warranty-claims(?:/[^/]+)?))?)/+$ https://southwest.lk%1 [R=301,END,NE]
+    RewriteRule ^(?:payment-result|cart|login|register|set-password|verify-email|forgot-password|reset-password|auth/google/callback|checkout(?:/address)?(?:/[^/]+)?|account(?:/(?:personal-information|addresses|change-password|notifications|orders|wishlist|reviews|returns|warranty-claims(?:/[^/]+)?))?)/+$ https://southwest.lk%1 [R=301,END,NE]
 
     RewriteCond %{HTTP_HOST} ^(www\.)?southwest\.lk(:[0-9]+)?$ [NC]
     RewriteCond %{HTTP_HOST} ^www\. [NC]
@@ -91,7 +91,7 @@ ErrorDocument 404 /404.html
     RewriteRule ^(contact|faq|shipping|returns|about|privacy-policy|terms|shop|categories|brands|offers)$ $1.html [END]
     RewriteRule ^$ index.html [END]
 
-    RewriteRule ^(cart|login|register|set-password|verify-email|forgot-password|reset-password|auth/google/callback)$ app-shell.html [END]
+    RewriteRule ^(payment-result|cart|login|register|set-password|verify-email|forgot-password|reset-password|auth/google/callback)$ app-shell.html [END]
     RewriteRule ^checkout(/address)?(/[^/]+)?$ app-shell.html [END]
     RewriteRule ^account(/(personal-information|addresses|change-password|notifications|orders|wishlist|reviews|returns|warranty-claims(/[^/]+)?))?$ app-shell.html [END]
     # Other paths use the server's normal static-file or 404 response.

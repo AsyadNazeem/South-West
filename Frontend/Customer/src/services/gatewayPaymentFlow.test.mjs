@@ -529,3 +529,22 @@ test('storage removal failure retains review state', async () => {
 
   assert.equal(f.flow.hasPendingPayment(), true)
 })
+
+test('silent session storage loss prevents cleanup and session dispatch', async () => {
+  const f = fixture()
+  f.options.storage.setItem = () => {}
+  await assert.rejects(f.flow.start('10', customer, () => assert.fail('premature cleanup')), /PAYMENT_REVIEW_REQUIRED/)
+  assert.deepEqual(f.calls, [])
+})
+
+test('interruption during cart cleanup leaves durable recovery before dispatch', async () => {
+  const f = fixture()
+  await assert.rejects(f.flow.start('10', customer, () => {
+    assert.equal(f.flow.hasPendingPayment(), true)
+    throw Error('interrupted')
+  }), /interrupted/)
+  const restarted = createPaymentFlow(f.options)
+  assert.equal(restarted.hasPendingPayment(), true)
+  await assert.rejects(restarted.start('10', customer), /PAYMENT_REVIEW_REQUIRED/)
+  assert.deepEqual(f.calls, [])
+})

@@ -3,6 +3,9 @@
 
 const { Op } = require('sequelize');
 const {
+    createGatewayFinancialGuard
+} = require('../services/gatewayFinancialGuard');
+const {
     sequelize,
     Delivery,
     Order,
@@ -230,10 +233,37 @@ exports.updateDelivery = async (req, res) => {
     try {
         transaction = await sequelize.transaction();
 
-        const delivery = await Delivery.findByPk(id, {
-            transaction,
-            lock: transaction.LOCK.UPDATE
+        // Discover the parent before taking any delivery row lock.
+        const deliveryIdentity = await Delivery.findByPk(id, {
+            attributes: ['id', 'order_id'],
+            transaction
         });
+
+        const lockedOrder = deliveryIdentity
+            ? await Order.findByPk(deliveryIdentity.order_id, {
+                transaction,
+                lock: transaction.LOCK.UPDATE
+            })
+            : null;
+
+        const delivery = lockedOrder
+            ? await Delivery.findByPk(id, {
+                transaction,
+                lock: transaction.LOCK.UPDATE
+            })
+            : null;
+
+        // Revalidate the association after acquiring both locks.
+        if (delivery &&
+            String(delivery.order_id) !== String(lockedOrder.id)) {
+            await transaction.rollback();
+            transaction = null;
+
+            return res.status(409).json({
+                message: 'Delivery association requires review.',
+                code: 'DELIVERY_ASSOCIATION_CHANGED'
+            });
+        }
 
         if (!delivery) {
             await transaction.rollback();
@@ -438,6 +468,30 @@ exports.updateDelivery = async (req, res) => {
         if (nextStatus === 'delivered' && !delivery.delivered_at &&
             !updates.delivered_at) {
             updates.delivered_at = new Date();
+        }
+
+        // Never allow delivery mutations to bypass gateway verification.
+        const financialGuard = createGatewayFinancialGuard({
+            models: require('../models')
+        });
+
+        const financialDecision = await financialGuard.inspect({
+            order: lockedOrder,
+            operation: ['cancelled', 'returned'].includes(nextStatus)
+                ? 'cancel'
+                : 'fulfill',
+            transaction
+        });
+
+        if (!financialDecision.allowed) {
+            await transaction.rollback();
+            transaction = null;
+
+            return res.status(409).json({
+                message: 'Delivery update requires financial review.',
+                code: 'DELIVERY_FINANCIAL_REVIEW_REQUIRED',
+                reason: financialDecision.reason
+            });
         }
 
         await delivery.update(updates, { transaction });
@@ -900,11 +954,34 @@ exports.updateDelivery = async (req, res) => {
 // Delete delivery
 exports.deleteDelivery = async (req, res) => {
     const { id } = req.params;
+    let transaction;
 
     try {
-        const delivery = await Delivery.findByPk(id);
+        transaction = await sequelize.transaction();
+
+        const deliveryIdentity = await Delivery.findByPk(id, {
+            attributes: ['id', 'order_id'],
+            transaction
+        });
+
+        const lockedOrder = deliveryIdentity
+            ? await Order.findByPk(deliveryIdentity.order_id, {
+                transaction,
+                lock: transaction.LOCK.UPDATE
+            })
+            : null;
+
+        const delivery = lockedOrder
+            ? await Delivery.findByPk(id, {
+                transaction,
+                lock: transaction.LOCK.UPDATE
+            })
+            : null;
 
         if (!delivery) {
+            await transaction.rollback();
+            transaction = null;
+
             await auditDeliveryAction(req, {
                 action: 'DELIVERY_DELETE_REJECTED',
                 entityId: id,
@@ -916,9 +993,43 @@ exports.deleteDelivery = async (req, res) => {
             });
         }
 
+        if (String(delivery.order_id) !== String(lockedOrder.id)) {
+            await transaction.rollback();
+            transaction = null;
+
+            return res.status(409).json({
+                message: 'Delivery association requires review.',
+                code: 'DELIVERY_ASSOCIATION_CHANGED'
+            });
+        }
+
+        const financialGuard = createGatewayFinancialGuard({
+            models: require('../models')
+        });
+
+        const financialDecision = await financialGuard.inspect({
+            order: lockedOrder,
+            operation: 'delete',
+            transaction
+        });
+
+        if (!financialDecision.allowed) {
+            await transaction.rollback();
+            transaction = null;
+
+            return res.status(409).json({
+                message: 'Delivery deletion requires financial review.',
+                code: 'DELIVERY_FINANCIAL_REVIEW_REQUIRED',
+                reason: financialDecision.reason
+            });
+        }
+
         const oldValues = getDeliverySnapshot(delivery);
 
-        await delivery.destroy();
+        await delivery.destroy({ transaction });
+
+        await transaction.commit();
+        transaction = null;
 
         await auditDeliveryAction(req, {
             action: 'DELIVERY_DELETED',
@@ -936,6 +1047,14 @@ exports.deleteDelivery = async (req, res) => {
             message: 'Delivery deleted successfully'
         });
     } catch (error) {
+        if (transaction && !transaction.finished) {
+            try {
+                await transaction.rollback();
+            } catch {
+                console.error('Delivery deletion rollback failed.');
+            }
+        }
+
         console.error('Delete delivery error:', error);
 
         await auditDeliveryAction(req, {
