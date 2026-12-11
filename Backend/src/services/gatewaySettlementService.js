@@ -13,6 +13,8 @@ const { createHash } = require('node:crypto');
 const { readPayableConfig } = require('../config/payableConfig');
 const { verifyPaymentWebhook } = require('./payableSignatureService');
 const { amountMinorUnits } = require('../utils/paymentAmount');
+const { payableSandboxSettlementEnabled } = require('../config/payableSandboxSettlementGate');
+const { verifySandboxDatabaseIdentity } = require('../config/payableSandboxDatabaseIdentity');
 
 const scope = Object.freeze({
     provider: 'payable',
@@ -100,7 +102,15 @@ function createGatewaySettlement({ models, env = {} }) {
 
     // No real provider status mapping is enabled.
     // This service is currently restricted to disposable databases.
-    const SUCCESS_CODE = '9001';
+    const actualSandboxEnabled = payableSandboxSettlementEnabled(env);
+    // Exercise the exact successful-provider settlement branch only from
+    // NODE_ENV=test on the independently verified socket-only PG6 database.
+    // This branch cannot satisfy the live database identity guard.
+    const disposableActualSandboxTest =
+        env.NODE_ENV === 'test' &&
+        env.PAYABLE_TEST_ACTUAL_SETTLEMENT === 'true';
+    const actualSdkSettlementMode =
+        actualSandboxEnabled || disposableActualSandboxTest;
 
     const {
         sequelize,
@@ -179,7 +189,8 @@ function createGatewaySettlement({ models, env = {} }) {
             throw new Error('Invalid evidence digest');
         }
 
-        await assertDisposableDatabase(sequelize);
+        if (actualSandboxEnabled) await verifySandboxDatabaseIdentity(sequelize, env);
+        else await assertDisposableDatabase(sequelize);
 
         return runSettlementWithConflictRecovery({
             kind: 'payment',
@@ -264,7 +275,11 @@ function createGatewaySettlement({ models, env = {} }) {
                         return reconciliation('INVALID_STORED_EVIDENCE');
                     }
 
-                    if (data.statusCode !== SUCCESS_CODE) {
+                    const actualSdkAttempt = attempt.provenance === 'payable_sdk_sandbox';
+                    const syntheticAttempt = attempt.provenance === 'synthetic_test' || attempt.provenance == null;
+                    if ((actualSdkSettlementMode && (!actualSdkAttempt || data.statusCode !== '1')) ||
+                        (!actualSdkSettlementMode && (actualSdkAttempt || (!syntheticAttempt || data.statusCode !== '9001'))) ||
+                        (!actualSdkAttempt && !syntheticAttempt)) {
                         return reconciliation('UNMAPPED_PROVIDER_STATUS');
                     }
 
@@ -431,4 +446,4 @@ function createGatewaySettlement({ models, env = {} }) {
     return Object.freeze({ settle });
 }
 
-module.exports = { createGatewaySettlement };
+module.exports = { createGatewaySettlement, assertDisposableDatabase };

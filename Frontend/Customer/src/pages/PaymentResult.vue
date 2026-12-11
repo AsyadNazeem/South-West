@@ -1,6 +1,6 @@
 <script setup>
 import { ref, onMounted } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import api from '../services/api.js'
 import {
   createPaymentFlow
@@ -8,6 +8,8 @@ import {
 
 const state = ref('loading')
 const checking = ref(false)
+const resumable = ref(false)
+const route = useRoute()
 const router = useRouter()
 
 const completedStates = [
@@ -41,11 +43,42 @@ async function refresh() {
     const flow = createPaymentFlow({
       api,
       storage: window.sessionStorage,
-      recoveryStorage: window.localStorage
+      recoveryStorage: window.localStorage,
+      navigate: url => window.location.assign(url)
     })
 
-    const result = await flow.refresh()
+    const requestedOrderId = typeof route.query.orderId === 'string'
+      ? route.query.orderId
+      : null
+    const result = requestedOrderId
+      ? await flow.checkCustomerOrder(requestedOrderId)
+      : await flow.refresh()
     state.value = result.reason || result.state
+    resumable.value = !requestedOrderId && result.state === 'not_started' &&
+      flow.canResumeUnstarted()
+  } catch {
+    state.value = 'under_review'
+  } finally {
+    checking.value = false
+  }
+}
+
+async function resumePayment() {
+  if (checking.value) return
+
+  checking.value = true
+  resumable.value = false
+
+  try {
+    const flow = createPaymentFlow({
+      api,
+      storage: window.sessionStorage,
+      recoveryStorage: window.localStorage,
+      navigate: url => window.location.assign(url)
+    })
+
+    const result = await flow.resumeUnstarted()
+    state.value = result.state
   } catch {
     state.value = 'under_review'
   } finally {
@@ -55,6 +88,10 @@ async function refresh() {
 
 async function finishPayment() {
   if (checking.value) return
+  if (typeof route.query.orderId === 'string') {
+    await router.replace('/')
+    return
+  }
 
   checking.value = true
 
@@ -98,6 +135,15 @@ onMounted(refresh)
       </p>
 
       <div class="payment-actions">
+        <button
+          v-if="state === 'not_started' && resumable"
+          type="button"
+          :disabled="checking"
+          @click="resumePayment"
+        >
+          {{ checking ? 'Preparing payment...' : 'Continue to secure payment' }}
+        </button>
+
         <button
           v-if="!completedStates.includes(state) && state !== 'unavailable'"
           type="button"

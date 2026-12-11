@@ -1,5 +1,14 @@
 require("dotenv").config();
 
+const {
+    requiresStagingProtection,
+    assertStagingConfiguration
+} = require('./stagingEnvironment');
+
+if (requiresStagingProtection()) {
+    assertStagingConfiguration();
+}
+
 module.exports = {
     development: {
         username: process.env.DB_USER,

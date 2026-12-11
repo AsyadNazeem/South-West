@@ -45,6 +45,7 @@ export function resolveGoogleAuthStartUrl(
 }
 
 export function getGoogleAuthStartUrl() {
+  if (import.meta.env?.MODE === 'staging') return ''
   return resolveGoogleAuthStartUrl(
     import.meta.env.VITE_GOOGLE_AUTH_START_URL,
     import.meta.env.DEV

@@ -47,6 +47,8 @@ test('Standard import commits common and variant values together with prices and
     const products = book.getWorksheet('Products'), variants = book.getWorksheet('Variants'), facts = book.getWorksheet('Specifications');
     products.getRow(2).values=['Module', 'Components', 'Fixture', 'Laptop\u00a0RAM', '', '', 'New', 0.1];
     products.getRow(3).values=['Upgrade', 'Components', 'Fixture', 'Laptop RAM', '', '', 'New', 0.1];
+    products.getCell('L2').value = 'kg';
+    products.getCell('L3').value = 'kg';
     variants.getRow(2).values=['Module','Basic',5,10,10,10,10,10,1,0,'Store',null,null,'Black','#000000','White','#ffffff'];
     variants.getRow(3).values=['Upgrade','Kit',6,20,20,20,20,20,2,0,'Store',null,null,'Black','#000000'];
     variants.getRow(4).values=['Module','Plus',7,15,15,15,15,15,3,0,'Store',null,null,'Black','#000000'];

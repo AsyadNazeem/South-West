@@ -7,6 +7,24 @@ const customer = { type: 'customer' }
 const hosted =
   'https://sandboxipgpayment.payable.lk/ipg/sandbox/payment?uid=test'
 
+test('an unrelated pending order is preserved and the new checkout redirects once', async () => {
+  const f = fixture()
+  const key = 'southWestPendingGatewayPayment'
+  const previous = JSON.stringify({ orderId: '28', principal: customer })
+  f.values.set(key, previous)
+
+  assert.equal(f.flow.canStartCheckout(), true)
+  await f.flow.start('29', customer)
+  assert.equal(f.values.get(`${key}:28`), previous)
+  assert.equal(JSON.parse(f.values.get(key)).orderId, '29')
+  assert.deepEqual(f.redirects, [hosted])
+  await assert.rejects(f.flow.start('29', customer), /PAYMENT_REVIEW_REQUIRED/)
+  await assert.rejects(f.flow.start('28', customer), /PAYMENT_REVIEW_REQUIRED/)
+  assert.deepEqual(f.calls.map(call => call.slice(0, 2)), [
+    ['POST', '/gateway/customer/orders/29/session']
+  ])
+})
+
 function fixture(enabled = true) {
   const values = new Map()
   const calls = []
@@ -571,4 +589,92 @@ test('terminal outcomes remain under review and an outage retains the order', as
   f.api.get = async () => { throw Object.assign(new Error(), { response: { status: 503 } }) }
   assert.deepEqual(await f.flow.refresh(), { state: 'unavailable' })
   assert.equal(f.flow.hasPendingPayment(), true)
+})
+
+test('explicit resume dispatches once only for an authenticated unstarted order', async () => {
+  const f = fixture()
+  f.values.set('southWestPendingGatewayPayment', JSON.stringify({
+    orderId: '10',
+    principal: customer
+  }))
+  f.api.get = async (...args) => {
+    f.calls.push(['GET', ...args])
+    return { data: {
+      orderId: '10',
+      orderStatus: 'pending',
+      paymentStatus: 'pending',
+      orderPaymentStatus: 'unpaid',
+      gatewayStatus: 'not_started'
+    } }
+  }
+
+  assert.equal(f.flow.canResumeUnstarted(), true)
+  assert.deepEqual(await f.flow.resumeUnstarted(), {
+    state: 'awaiting_payment',
+    started: true
+  })
+  assert.deepEqual(f.calls.map(call => call[0]), ['GET', 'POST'])
+  assert.equal(f.calls[1][1], '/gateway/customer/orders/10/session')
+  assert.deepEqual(f.redirects, [hosted])
+})
+
+test('resume refuses non-pending or already-started status without dispatch', async () => {
+  const f = fixture()
+  f.values.set('southWestPendingGatewayPayment', JSON.stringify({
+    orderId: '10',
+    principal: customer
+  }))
+  f.api.get = async (...args) => {
+    f.calls.push(['GET', ...args])
+    return { data: {
+      orderId: '10',
+      orderStatus: 'pending',
+      paymentStatus: 'pending',
+      orderPaymentStatus: 'unpaid',
+      gatewayStatus: 'unknown'
+    } }
+  }
+
+  assert.deepEqual(await f.flow.resumeUnstarted(), {
+    state: 'under_review',
+    started: false
+  })
+  assert.deepEqual(f.calls.map(call => call[0]), ['GET'])
+  assert.deepEqual(f.redirects, [])
+})
+
+test('order history status check reads an existing awaiting payment without dispatch', async () => {
+  const f = fixture()
+  f.api.get = async (...args) => {
+    f.calls.push(['GET', ...args])
+    return {
+      data: {
+        orderId: '28',
+        orderStatus: 'pending',
+        paymentStatus: 'pending',
+        orderPaymentStatus: 'unpaid',
+        gatewayStatus: 'awaiting_payment'
+      }
+    }
+  }
+
+  assert.deepEqual(await f.flow.checkCustomerOrder('28'), {
+    state: 'awaiting_payment',
+    orderId: '28'
+  })
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.calls[0][0], 'GET')
+  assert.equal(f.calls[0][1], '/gateway/customer/orders/28/status')
+})
+
+test('guest recovery context cannot resume payment', async () => {
+  const f = fixture()
+  f.values.set('southWestPendingGatewayPayment', JSON.stringify({
+    orderId: '10',
+    principal: { type: 'guest', token: 'a'.repeat(64) }
+  }))
+
+  assert.equal(f.flow.canResumeUnstarted(), false)
+  await assert.rejects(f.flow.resumeUnstarted(), /PAYMENT_REVIEW_REQUIRED/)
+  assert.deepEqual(f.calls, [])
 })

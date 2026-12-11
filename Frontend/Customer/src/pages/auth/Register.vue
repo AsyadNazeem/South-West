@@ -117,6 +117,7 @@ function signUpWithGoogle() {
 
       <button
           type="button"
+          v-if="getGoogleAuthStartUrl()"
           class="google-button"
           :disabled="googleLoading || loading"
           @click="signUpWithGoogle"
@@ -130,7 +131,7 @@ function signUpWithGoogle() {
         {{ googleLoading ? 'Redirecting to Google…' : 'Sign up with Google' }}
       </button>
 
-      <div class="divider" aria-hidden="true">
+      <div v-if="getGoogleAuthStartUrl()" class="divider" aria-hidden="true">
         <span></span>
         <span class="divider-text">or</span>
         <span></span>

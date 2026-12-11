@@ -5,6 +5,7 @@ module.exports = (sequelize, D) => {
         id: { type: D.BIGINT.UNSIGNED, primaryKey: true, autoIncrement: true },
         provider: { type: D.STRING(32), allowNull: false },
         environment: { type: D.ENUM('sandbox', 'live'), allowNull: false },
+        provenance: { type: D.ENUM('synthetic_test', 'payable_sdk_sandbox', 'legacy_unknown', 'live_provider'), allowNull: false, defaultValue: 'legacy_unknown' },
         payment_id: { type: D.BIGINT.UNSIGNED, allowNull: false },
         order_id: { type: D.BIGINT.UNSIGNED, allowNull: false },
         merchant_invoice_ref: { type: D.STRING(100), allowNull: false },

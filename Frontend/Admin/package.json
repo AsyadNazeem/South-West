@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "build:staging": "vite build --mode staging && node ../verifyStagingBuild.mjs",
     "build": "vite build",
     "preview": "vite preview"
   },

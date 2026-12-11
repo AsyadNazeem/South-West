@@ -44,7 +44,11 @@ function createGatewayAdminRouter({
             INVALID_IDENTIFIER: 400,
             INVALID_FILTER: 400,
             PAYMENT_UNAVAILABLE: 404,
-            FINANCIAL_REVIEW_REQUIRED: 409
+            FINANCIAL_REVIEW_REQUIRED: 409,
+            INVALID_EVIDENCE: 400,
+            EVIDENCE_UNAVAILABLE: 409,
+            RECOVERY_RATE_LIMITED: 429,
+            RECOVERY_UNAVAILABLE: 503
         };
 
         const code = error?.code;
@@ -102,7 +106,23 @@ function createGatewayAdminRouter({
         }
     });
 
-    // No financial write endpoints are registered.
+    router.post(
+        '/payment-evidence/:digest/recover',
+        requirePermission('payments.update'),
+        async (req, res) => {
+            try {
+                const result = await service.recoverPaymentEvidence({
+                    digest: req.params.digest,
+                    adminId: req.user?.id
+                });
+                return res.json(result);
+            } catch (error) {
+                return handleError(res, error);
+            }
+        }
+    );
+
+    // Other financial write endpoints remain unavailable.
     router.use((req, res) => {
         return res.status(404).json({
             code: 'GATEWAY_ADMIN_OPERATION_UNAVAILABLE'

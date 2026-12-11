@@ -21,7 +21,7 @@ const ENV_KEYS = [
     'ORDER_NOTIFICATION_EMAIL',
 ];
 
-function loadEmailService(values = {}) {
+function loadEmailService(values = {}, suppressed = false) {
     const originalEnv = {};
 
     for (const key of ENV_KEYS) {
@@ -47,6 +47,9 @@ function loadEmailService(values = {}) {
                 };
             },
         },
+        '../config/sandboxEmailGate': {
+            sandboxEmailsDisabled: () => suppressed
+        },
     });
 
     function restoreEnv() {
@@ -68,6 +71,17 @@ function loadEmailService(values = {}) {
         restoreEnv,
     };
 }
+
+test('sandbox email suppression blocks transport before delivery', async t => {
+    const context = loadEmailService({ EMAIL_PROVIDER: 'mailpit' }, true);
+    t.after(context.restoreEnv);
+    await assert.rejects(
+        context.service.sendVerificationCode('customer@example.com', '123456', 'registration'),
+        error => error.code === 'SANDBOX_EMAIL_SUPPRESSED'
+    );
+    assert.equal(context.sentMessages.length, 0);
+    assert.equal(context.transportConfig, undefined);
+});
 
 test('Mailpit uses local SMTP without authentication', async (t) => {
     const context = loadEmailService({

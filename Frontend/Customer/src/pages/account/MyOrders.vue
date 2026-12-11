@@ -6,6 +6,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import OrderThumbnail from '@/components/account/OrderThumbnail.vue'
 import { useRouter } from 'vue-router'
 import api from '@/services/api'
+import { GATEWAY_CUSTOMER_ENABLED } from '@/services/gatewayPayment.js'
 
 const router = useRouter()
 
@@ -77,6 +78,14 @@ const statusClass = (status) =>
 
 const paymentMethodLabel = (method) =>
   PAYMENT_METHOD_LABELS[String(method || '').toLowerCase()] || formatStatus(method)
+
+function canCheckCardPayment(order) {
+  const payment = firstPayment(order.id)
+  return GATEWAY_CUSTOMER_ENABLED &&
+    ['card', 'online'].includes(String(payment?.payment_method || '').toLowerCase()) &&
+    ['pending', 'unpaid'].includes(String(payment?.payment_status || '').toLowerCase()) &&
+    String(order.status).toLowerCase() === 'pending'
+}
 
 function tone(status) {
   const key = statusClass(status)
@@ -369,6 +378,11 @@ onMounted(async () => {
                   <dd>
                     {{ paymentMethodLabel(firstPayment(order.id).payment_method) }}
                     <span class="dot-status" :class="`tone-${tone(firstPayment(order.id).payment_status)}`">{{ formatStatus(firstPayment(order.id).payment_status) }}</span>
+                    <RouterLink
+                      v-if="canCheckCardPayment(order)"
+                      :to="{ name: 'payment-result', query: { orderId: String(order.id) } }"
+                      class="link-button"
+                    >Check payment status</RouterLink>
                   </dd>
                 </div>
                 <div v-else>

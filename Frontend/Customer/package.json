@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "build:staging": "vite build --mode staging && node ../verifyStagingBuild.mjs",
     "build": "vite build --ssrManifest && vite build --ssr scripts/render-information.mjs --outDir node_modules/.cache/southwest-information && node node_modules/.cache/southwest-information/render-information.mjs && node scripts/generate-sitemap.mjs && node scripts/homepageStructuredData.mjs",
     "preview": "vite preview",
     "sitemap:generate": "node scripts/generate-sitemap.mjs",

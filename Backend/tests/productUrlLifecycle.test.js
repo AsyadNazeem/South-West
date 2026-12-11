@@ -383,7 +383,7 @@ test('product URL lifecycle on an isolated SQL engine and HTTP server',
                 model.update({is_active:true},{transaction}));
             assert.equal((await get(name)).status,200);
         }
-        campaigns=[{target_type:'all_products',discount_type:'percentage',discount_value:100}];
+        campaigns=[{id:1,target_type:'all_products',discount_type:'percentage',discount_value:100}];
         assert.equal((await get(name)).status,404);
         campaigns=[];
         const snapshot=await (await get(name)).text();

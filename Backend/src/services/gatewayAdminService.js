@@ -3,6 +3,12 @@
 const {
     amountMinorUnits
 } = require('../utils/paymentAmount');
+const {
+    createGatewaySettlement,
+    assertDisposableDatabase
+} = require('./gatewaySettlementService');
+const { payableSandboxSettlementEnabled } = require('../config/payableSandboxSettlementGate');
+const { verifySandboxDatabaseIdentity } = require('../config/payableSandboxDatabaseIdentity');
 
 function adminError(code) {
     return Object.assign(new Error(code), { code });
@@ -251,7 +257,13 @@ function summarizePayment({
     }
 }
 
-function createGatewayAdmin({ models }) {
+function createGatewayAdmin({
+    models,
+    env = process.env,
+    settlementFactory = createGatewaySettlement,
+    identityVerifier = verifySandboxDatabaseIdentity,
+    disposableTestIdentityVerifier = assertDisposableDatabase
+}) {
     const {
         sequelize,
         Order,
@@ -331,6 +343,8 @@ function createGatewayAdmin({ models }) {
             const [payments] = await sequelize.query(
                 `SELECT
                     CAST(id AS CHAR) AS id,
+                    provider,
+                    environment,
                     event_digest,
                     merchant_invoice_ref,
                     provider_order_id,
@@ -436,9 +450,105 @@ function createGatewayAdmin({ models }) {
         });
     }
 
+    async function recoverPaymentEvidence({ digest, adminId }) {
+        if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) {
+            throw adminError('INVALID_EVIDENCE');
+        }
+        const actor = validId(adminId);
+        const isolatedSettlementTest = env.NODE_ENV === 'test' &&
+            env.PAYABLE_TEST_ACTUAL_SETTLEMENT === 'true';
+        if (!payableSandboxSettlementEnabled(env) && !isolatedSettlementTest) {
+            throw adminError('RECOVERY_UNAVAILABLE');
+        }
+
+        try {
+            if (isolatedSettlementTest) {
+                await disposableTestIdentityVerifier(sequelize);
+            } else {
+                await identityVerifier(sequelize, env);
+            }
+            const recoveryId = await sequelize.transaction(async transaction => {
+                const [evidenceRows] = await sequelize.query(`
+                    SELECT id, status
+                    FROM gateway_payment_evidence
+                    WHERE provider = 'payable'
+                      AND environment = 'sandbox'
+                      AND event_digest = :digest
+                    LIMIT 1
+                    FOR UPDATE
+                `, { replacements: { digest }, transaction, logging: false });
+                const evidence = evidenceRows?.[0];
+                if (!evidence || evidence.status !== 'needs_reconciliation') {
+                    throw adminError('EVIDENCE_UNAVAILABLE');
+                }
+
+                const [conflictRows] = await sequelize.query(`
+                    SELECT COUNT(*) AS conflict_count
+                    FROM gateway_reconciliation
+                    WHERE provider = 'payable'
+                      AND environment = 'sandbox'
+                      AND evidence_kind = 'payment'
+                      AND event_digest = :digest
+                `, { replacements: { digest }, transaction, logging: false });
+                if (Number(conflictRows?.[0]?.conflict_count || 0) > 0) {
+                    throw adminError('EVIDENCE_UNAVAILABLE');
+                }
+
+                const [limitRows] = await sequelize.query(`
+                    SELECT COUNT(*) AS attempt_count
+                    FROM gateway_payment_recovery_audit
+                    WHERE provider = 'payable'
+                      AND environment = 'sandbox'
+                      AND event_digest = :digest
+                      AND created_at >= DATE_SUB(NOW(3), INTERVAL 15 MINUTE)
+                `, { replacements: { digest }, transaction, logging: false });
+                if (Number(limitRows?.[0]?.attempt_count || 0) >= 3) {
+                    throw adminError('RECOVERY_RATE_LIMITED');
+                }
+
+                await sequelize.query(`
+                    INSERT INTO gateway_payment_recovery_audit
+                        (provider, environment, event_digest, admin_id, status, created_at, updated_at)
+                    VALUES ('payable', 'sandbox', :digest, :adminId, 'processing', NOW(3), NOW(3))
+                `, { replacements: { digest, adminId: actor }, transaction, logging: false });
+                const [insertedRows] = await sequelize.query(
+                    'SELECT LAST_INSERT_ID() AS id',
+                    { transaction, logging: false }
+                );
+                return insertedRows?.[0]?.id;
+            });
+            let outcome;
+            try {
+                const settlement = settlementFactory({ models, env });
+                outcome = await settlement.settle(digest);
+            } catch {
+                outcome = { status: 'unavailable', reason: 'SETTLEMENT_UNAVAILABLE' };
+            }
+
+            const settled = ['settled', 'already_settled'].includes(outcome?.status);
+            const status = settled ? 'settled' : outcome?.status === 'needs_reconciliation'
+                ? 'needs_reconciliation' : 'failed';
+            const allowedReason = /^[A-Z][A-Z0-9_]{0,63}$/.test(outcome?.reason || '')
+                ? outcome.reason : null;
+            await sequelize.query(`
+                UPDATE gateway_payment_recovery_audit
+                SET status = :status, result_code = :resultCode, updated_at = NOW(3)
+                WHERE id = :id
+            `, {
+                replacements: { id: recoveryId, status, resultCode: allowedReason },
+                logging: false
+            });
+            return { status, reason: allowedReason };
+        } catch (error) {
+            if (error?.code) throw error;
+            throw adminError('RECOVERY_UNAVAILABLE');
+        }
+    }
+
     return Object.freeze({
         getPaymentOverview,
-        getReconciliationQueue
+        getReconciliationQueue,
+        recoverPaymentEvidence
     });
 }
 

@@ -1,5 +1,9 @@
 'use strict';
 
+const {
+    requiresStagingProtection
+} = require('../config/stagingEnvironment');
+
 const {GoogleAuth}=require('google-auth-library');
 const {validPayload}=require('./merchantOffers');
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -14,6 +18,10 @@ function configuration(env=process.env) {
 
 function client({config=configuration(),transport=fetch,pause=sleep,auth=new GoogleAuth({scopes:['https://www.googleapis.com/auth/content']})}={}) {
     async function request(path,payload) {
+        if (requiresStagingProtection()) {
+            throw new Error('STAGING_MERCHANT_REQUEST_BLOCKED');
+        }
+
         for (let attempt=0;attempt<4;attempt++) {
             let token;
             try {token=await auth.getAccessToken();} catch {throw new Error('MERCHANT_AUTH_FAILED');}

@@ -58,12 +58,15 @@ test('gateway lifecycle on disposable MySQL', { skip: !process.env.PG6_TEST_SOCK
 
     await t.test('migration upgrades, resumes partial DDL, rolls back and upgrades again', async () => {
         await migration.up(q);
+        await require('../migrations/20261211120000-add-gateway-attempt-provenance').up(q);
         await db.query('DROP TABLE gateway_webhook_events');
         await migration.up(q);
+        await require('../migrations/20261211120000-add-gateway-attempt-provenance').up(q);
         assert.equal((await q.showAllTables()).length, 5);
         await migration.down(q);
         assert.deepEqual((await q.showAllTables()).sort(), ['orders','payments']);
         await migration.up(q);
+        await require('../migrations/20261211120000-add-gateway-attempt-provenance').up(q);
         const [rows] = await db.query('SELECT id FROM orders');
         assert.equal(rows.length, 1);
     });

@@ -1,3 +1,4 @@
+const { sandboxEmailsDisabled } = require('../config/sandboxEmailGate');
 const { checkoutPaymentStatus } = require('../utils/checkoutPaymentStatus');
 const {
     parseWeight,
@@ -16,7 +17,7 @@ const {
 
 
 const crypto = require('crypto');
-const { isPaymentMethodEnabled } = require('../config/paymentAvailability');
+const { isPaymentMethodEnabled, isPaymentQuoteEnabled } = require('../config/paymentAvailability');
 const { createCustomerPricingService } = require('../services/customerPricingService');
 const {
     sendOrderConfirmationEmail,
@@ -66,7 +67,7 @@ const {
 } = require('../services/discountCampaignService');
 const customerPricing = createCustomerPricingService({
     ItemPrice, ItemPaymentPrice, Op, getActiveCampaigns,
-    campaignTargetsItem, calculateDiscount, methodEnabled: isPaymentMethodEnabled
+    campaignTargetsItem, calculateDiscount, methodEnabled: isPaymentQuoteEnabled
 });
 const { getResponsiveImageMetadata } = require('../utils/fileStorage');
 
@@ -897,7 +898,7 @@ async function quoteGuestCheckout(req, res) {
             ? 'cash'
             : requestedPaymentMethod;
 
-        if (!isPaymentMethodEnabled(paymentMethod)) {
+        if (!isPaymentQuoteEnabled(paymentMethod)) {
             return res.status(400).json({
                 message: 'Invalid payment method.'
             });
@@ -1859,6 +1860,7 @@ async function checkoutGuest(req, res) {
         transaction = null;
 
         try {
+            if (!sandboxEmailsDisabled()) {
             const { getOrderEmailImages } =
                 require('../services/orderEmailImageService');
 
@@ -1909,6 +1911,7 @@ async function checkoutGuest(req, res) {
                     );
                 }
             });
+            }
         } catch (emailError) {
             console.error('Guest order email processing failed:', emailError);
         }

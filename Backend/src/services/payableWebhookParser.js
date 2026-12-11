@@ -107,6 +107,10 @@ function parsePayableWebhook(buffer, encoding = 'utf-8') {
                         }
                     } else if (key === 'statusCode') {
                         if (!/^-?\d+$/.test(value)) invalid();
+                    } else if (
+                        ['paymentType', 'paymentMethod'].includes(key)
+                    ) {
+                        if (!/^\d{1,3}$/.test(value)) invalid();
                     } else {
                         invalid();
                     }

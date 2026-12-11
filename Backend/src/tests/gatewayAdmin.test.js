@@ -430,6 +430,10 @@ async function httpFixture(t, enabled = true) {
         async getReconciliationQueue(filters) {
             calls.push(['queue', filters]);
             return { readOnly: true };
+        },
+        async recoverPaymentEvidence(input) {
+            calls.push(['recover', input]);
+            return { status: 'settled' };
         }
     };
 
@@ -443,13 +447,16 @@ async function httpFixture(t, enabled = true) {
                 return res.sendStatus(401);
             }
 
+            req.user = { id: 17 };
             next();
         },
         requirePermission(permission) {
-            assert.equal(permission, 'payments.view');
-
             return (req, res, next) => {
-                if (req.get('Authorization') !== 'viewer') {
+                const token = req.get('Authorization');
+                const permitted = permission === 'payments.view'
+                    ? ['viewer', 'admin'].includes(token)
+                    : permission === 'payments.update' && token === 'admin';
+                if (!permitted) {
                     return res.sendStatus(403);
                 }
 
@@ -545,6 +552,23 @@ test('reconciliation queue is protected', async t => {
     ]);
 });
 
+test('recovery requires payments.update and only accepts an evidence digest', async t => {
+    const f = await httpFixture(t);
+    const digest = 'c'.repeat(64);
+    const denied = await f.request(`/payment-evidence/${digest}/recover`, {
+        method: 'POST', headers: { Authorization: 'viewer', 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: '999999.99', status: 'paid' })
+    });
+    assert.equal(denied.status, 403);
+    assert.equal(f.calls.length, 0);
+
+    const allowed = await f.request(`/payment-evidence/${digest}/recover`, {
+        method: 'POST', headers: { Authorization: 'admin', 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: '999999.99', status: 'paid' })
+    });
+    assert.equal(allowed.status, 200);
+    assert.deepEqual(await allowed.json(), { status: 'settled' });
+    assert.deepEqual(f.calls[0], ['recover', { digest, adminId: 17 }]);
+});
+
 test('invalid limit cannot invoke service', async t => {
     const f = await httpFixture(t);
 
@@ -591,6 +615,108 @@ test('internal errors do not expose database details', async t => {
     });
 });
 
+test('admin recovery fails closed unless sandbox settlement is explicitly active', async () => {
+    const service = createGatewayAdmin({
+        models: { sequelize: { async query() { assert.fail('Should not query'); } } },
+        env: {},
+        identityVerifier() { assert.fail('Should not inspect database'); }
+    });
+    await assert.rejects(
+        service.recoverPaymentEvidence({ digest: 'a'.repeat(64), adminId: 7 }),
+        { code: 'RECOVERY_UNAVAILABLE' }
+    );
+});
+
+test('admin recovery reuses settlement and audits a bounded evidence retry', async () => {
+    const statements = [];
+    const env = {
+        NODE_ENV: 'development', PAYABLE_ENABLED: 'true',
+        PAYABLE_APPLICATION_ENABLED: 'true', PAYABLE_SDK_ENABLED: 'true',
+        PAYABLE_ENVIRONMENT: 'sandbox', PAYABLE_LIVE_ENABLED: 'false',
+        PAYABLE_SANDBOX_CHECKOUT_ENABLED: 'true',
+        PAYABLE_SANDBOX_SETTLEMENT_ENABLED: 'true',
+        DB_HOST: 'localhost', DB_PORT: '3306', DB_NAME: 'south_west',
+        SANDBOX_DISABLE_EMAILS: 'true'
+    };
+    const models = {
+        sequelize: {
+            async transaction(callback) { return callback({}); },
+            async query(sql, options = {}) {
+                statements.push(sql);
+                if (sql.includes('FROM gateway_payment_evidence')) return [[{ id: 1, status: 'needs_reconciliation' }]];
+                if (sql.includes('FROM gateway_reconciliation')) return [[{ conflict_count: 0 }]];
+                if (sql.includes('attempt_count')) return [[{ attempt_count: 0 }]];
+                if (sql.includes('INSERT INTO gateway_payment_recovery_audit')) return [[], {}];
+                if (sql.includes('LAST_INSERT_ID')) return [[{ id: 41 }], {}];
+                if (sql.includes('UPDATE gateway_payment_recovery_audit')) return [[], {}];
+                assert.fail(`Unexpected query: ${sql}`);
+            }
+        }
+    };
+    let settles = 0;
+    const service = createGatewayAdmin({
+        models,
+        env,
+        identityVerifier: async () => true,
+        settlementFactory({ models: inputModels, env: inputEnv }) {
+            assert.equal(inputModels, models);
+            assert.equal(inputEnv, env);
+            return { async settle(digest) { settles++; assert.equal(digest, 'b'.repeat(64)); return { status: 'settled' }; } };
+        }
+    });
+    assert.deepEqual(await service.recoverPaymentEvidence({ digest: 'b'.repeat(64), adminId: '17' }), { status: 'settled', reason: null });
+    assert.equal(settles, 1);
+    assert.equal(statements.some(sql => sql.includes('UPDATE gateway_payment_recovery_audit')), true);
+});
+
+test('admin recovery rejects malformed digest and conflicts without settlement', async () => {
+    let settled = false;
+    const service = createGatewayAdmin({
+        models: { sequelize: { async query() { return [[{ id: 1, status: 'needs_reconciliation' }]]; } } },
+        env: {
+            NODE_ENV: 'development', PAYABLE_ENABLED: 'true', PAYABLE_APPLICATION_ENABLED: 'true',
+            PAYABLE_SDK_ENABLED: 'true', PAYABLE_ENVIRONMENT: 'sandbox', PAYABLE_LIVE_ENABLED: 'false',
+            PAYABLE_SANDBOX_CHECKOUT_ENABLED: 'true', PAYABLE_SANDBOX_SETTLEMENT_ENABLED: 'true',
+            DB_HOST: 'localhost', DB_PORT: '3306', DB_NAME: 'south_west', SANDBOX_DISABLE_EMAILS: 'true'
+        },
+        identityVerifier: async () => true,
+        settlementFactory() { settled = true; return { settle: async () => ({ status: 'settled' }) }; }
+    });
+    await assert.rejects(service.recoverPaymentEvidence({ digest: 'invalid', adminId: 1 }), { code: 'INVALID_EVIDENCE' });
+    assert.equal(settled, false);
+});
+
+test('admin recovery preserves recorded conflicts and enforces its retry limit', async () => {
+    const env = {
+        NODE_ENV: 'development', PAYABLE_ENABLED: 'true', PAYABLE_APPLICATION_ENABLED: 'true',
+        PAYABLE_SDK_ENABLED: 'true', PAYABLE_ENVIRONMENT: 'sandbox', PAYABLE_LIVE_ENABLED: 'false',
+        PAYABLE_SANDBOX_CHECKOUT_ENABLED: 'true', PAYABLE_SANDBOX_SETTLEMENT_ENABLED: 'true',
+        DB_HOST: 'localhost', DB_PORT: '3306', DB_NAME: 'south_west', SANDBOX_DISABLE_EMAILS: 'true'
+    };
+    for (const mode of ['conflict', 'rate']) {
+        let settlementCalled = false;
+        const service = createGatewayAdmin({
+            env,
+            identityVerifier: async () => true,
+            settlementFactory() { settlementCalled = true; return { settle: async () => ({ status: 'settled' }) }; },
+            models: {
+                sequelize: {
+                    async transaction(callback) { return callback({}); },
+                    async query(sql) {
+                        if (sql.includes('FROM gateway_payment_evidence')) return [[{ id: 1, status: 'needs_reconciliation' }]];
+                        if (sql.includes('FROM gateway_reconciliation')) return [[{ conflict_count: mode === 'conflict' ? 1 : 0 }]];
+                        if (sql.includes('attempt_count')) return [[{ attempt_count: mode === 'rate' ? 3 : 0 }]];
+                        assert.fail('No audit or settlement write expected');
+                    }
+                }
+            }
+        });
+        const code = mode === 'conflict' ? 'EVIDENCE_UNAVAILABLE' : 'RECOVERY_RATE_LIMITED';
+        await assert.rejects(service.recoverPaymentEvidence({ digest: 'd'.repeat(64), adminId: 7 }), { code });
+        assert.equal(settlementCalled, false);
+    }
+});
+
 test('queue attaches scoped reconciliation reasons', async () => {
     const paymentDigest = 'a'.repeat(64);
     const refundDigest = 'b'.repeat(64);
@@ -623,8 +749,11 @@ test('queue attaches scoped reconciliation reasons', async () => {
                     );
 
                     if (sql.includes('FROM gateway_payment_evidence')) {
+                        assert.match(sql, /provider,\s*environment/);
                         return [[{
                             id: '1',
+                            provider: 'payable',
+                            environment: 'sandbox',
                             event_digest: paymentDigest,
                             status: 'needs_reconciliation'
                         }], {}];

@@ -1,8 +1,10 @@
 'use strict';
 
-const { randomUUID } = require('node:crypto');
+const { randomUUID, randomBytes } = require('node:crypto');
 const { readPayableConfig } = require('../config/payableConfig');
 const { createPayableService } = require('./payableService');
+const { createPayableSdkService } = require('./payableSdkService');
+const { payableSandboxEnabled } = require('../config/payableSandboxGate');
 const { gatewayLifecycle } = require('./gatewayLifecycleService');
 const { amountMinorUnits } = require('../utils/paymentAmount');
 
@@ -36,10 +38,11 @@ function createGatewayOrchestration({
         throw new Error('Explicit transport required');
     }
 
-    const client = createPayableService({
-        env,
-        fetchImpl
-    });
+    const useSdk = payableSandboxEnabled(env);
+
+    const client = useSdk
+        ? createPayableSdkService({ env, fetchImpl })
+        : createPayableService({ env, fetchImpl });
 
     const lifecycle = gatewayLifecycle(models, {
         provider: 'payable',
@@ -129,9 +132,12 @@ function createGatewayOrchestration({
             return Attempt.create({
                 provider: 'payable',
                 environment: 'sandbox',
+                provenance: useSdk ? 'payable_sdk_sandbox' : 'synthetic_test',
                 payment_id: payment.id,
                 order_id: order.id,
-                merchant_invoice_ref: randomUUID(),
+                merchant_invoice_ref: useSdk
+                    ? 'SW' + randomBytes(6).toString('hex')
+                    : randomUUID(),
                 expected_amount: expectedAmount,
                 currency: 'LKR',
                 status: 'session_requested'
@@ -180,11 +186,15 @@ function createGatewayOrchestration({
         const attempt = await reserve(paymentId);
 
         try {
-            const session = await client.createHostedPaymentSession({
+            const sessionInput = {
                 ...input,
                 invoiceId: attempt.merchant_invoice_ref,
                 amount: attempt.expected_amount
-            });
+            };
+
+            const session = useSdk
+                ? await client.createSession(sessionInput)
+                : await client.createHostedPaymentSession(sessionInput);
 
             // uid is not assumed to be a settlement order ID.
             await lifecycle.advanceAttempt(

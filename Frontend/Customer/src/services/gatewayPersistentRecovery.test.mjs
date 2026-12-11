@@ -191,7 +191,7 @@ test('browser reopening restores read-only status access', async () => {
   })
 })
 
-test('persistent recovery blocks another session dispatch', async () => {
+test('persistent recovery blocks another session for the same order', async () => {
   const f = fixture()
 
   await f.flow.start('10', guest)
@@ -199,7 +199,7 @@ test('persistent recovery blocks another session dispatch', async () => {
   const reopened = f.makeFlow(memoryStorage())
 
   await assert.rejects(
-    reopened.start('11', guest),
+    reopened.start('10', guest),
     /PAYMENT_REVIEW_REQUIRED/
   )
 

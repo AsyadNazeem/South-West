@@ -139,6 +139,7 @@ test('gateway orchestration on disposable MySQL', async t => {
     }
 
     await migration.up(db.getQueryInterface());
+    await require('../migrations/20261211120000-add-gateway-attempt-provenance').up(db.getQueryInterface());
 
     const Attempt = models.GatewayPaymentAttempt;
 

@@ -2,6 +2,7 @@
 import { ref, watch, onBeforeUnmount } from 'vue'
 import api from '@/api/axios'
 import { createGatewayAdminApi } from '@/api/gatewayAdminApi'
+import { hasPermission } from '@/auth/authorization'
 
 const props = defineProps({
     paymentId: {
@@ -21,6 +22,8 @@ const result = ref(null)
 const loading = ref(false)
 const error = ref('')
 const opened = ref(false)
+const recovering = ref('')
+const recoveryMessage = ref('')
 
 let sequence = 0
 
@@ -59,6 +62,40 @@ async function load() {
         if (request === sequence) {
             loading.value = false
         }
+    }
+}
+
+async function recover(item) {
+    if (
+        !hasPermission('payments.update') ||
+        item?.provider !== 'payable' ||
+        item?.environment !== 'sandbox' ||
+        item?.status !== 'needs_reconciliation' ||
+        item?.reconciliationReasons?.length ||
+        !/^[a-f0-9]{64}$/.test(item?.event_digest || '')
+    ) return
+
+    if (!window.confirm(
+        'Reprocess this stored, verified PAYable notification? ' +
+        'The system will recheck its signature and payment records. ' +
+        'No payment will be manually marked as paid.'
+    )) return
+
+    recovering.value = item.event_digest
+    recoveryMessage.value = ''
+    try {
+        const outcome = await gateway.recoverPaymentEvidence(item.event_digest)
+        recoveryMessage.value = outcome.status === 'settled'
+            ? 'Verified payment reconciliation completed.'
+            : outcome.status === 'needs_reconciliation'
+                ? 'Evidence remains in reconciliation for manual review.'
+                : 'Recovery did not complete. No payment was manually changed.'
+        await load()
+    } catch {
+        recoveryMessage.value =
+            'Recovery is unavailable or limited. No manual payment status was applied.'
+    } finally {
+        recovering.value = ''
     }
 }
 
@@ -133,6 +170,10 @@ onBeforeUnmount(() => {
                 {{ error }}
             </p>
 
+            <p v-if="recoveryMessage" role="status">
+                {{ recoveryMessage }}
+            </p>
+
             <template v-else-if="result">
                 <template v-if="queue">
                     <p>
@@ -197,6 +238,17 @@ onBeforeUnmount(() => {
                         </div>
 
                         <small>{{ item.created_at }}</small>
+
+                        <button
+                            v-if="hasPermission('payments.update') && item.provider === 'payable' && item.environment === 'sandbox' && item.status === 'needs_reconciliation' && !item.reconciliationReasons.length && /^[a-f0-9]{64}$/.test(item.event_digest || '')"
+                            type="button"
+                            :disabled="Boolean(recovering) || loading"
+                            @click="recover(item)"
+                        >
+                            {{ recovering === item.event_digest
+                                ? 'Reprocessing...'
+                                : 'Reprocess verified evidence' }}
+                        </button>
                     </article>
 
                     <h4>Refund evidence</h4>

@@ -1,6 +1,7 @@
 'use strict';
 
 const nodemailer = require('nodemailer');
+const { sandboxEmailsDisabled } = require('../config/sandboxEmailGate');
 
 const transporters = new Map();
 
@@ -94,6 +95,11 @@ function getSender(senderKey = 'noreply') {
 }
 
 async function sendEmail(senderKey, message) {
+    if (sandboxEmailsDisabled()) {
+        throw Object.assign(new Error('Sandbox email delivery is suppressed.'), {
+            code: 'SANDBOX_EMAIL_SUPPRESSED'
+        });
+    }
     message = await embedEmailProductImages(message);
 
     return getTransporter(senderKey).sendMail({

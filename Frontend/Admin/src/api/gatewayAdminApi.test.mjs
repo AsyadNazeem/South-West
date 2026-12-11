@@ -259,3 +259,23 @@ test('queue accepts evidence awaiting initial review', async () => {
         []
     )
 })
+
+test('recovery posts only a validated evidence digest', async () => {
+    const digest = 'e'.repeat(64)
+    const gateway = createGatewayAdminApi({
+        async post(path, body) {
+            assert.equal(path, `/gateway-admin/payment-evidence/${digest}/recover`)
+            assert.deepEqual(body, {})
+            return { data: { status: 'needs_reconciliation', reason: 'LATE_PAYMENT_SUCCESS' } }
+        }
+    })
+    assert.equal((await gateway.recoverPaymentEvidence(digest)).status, 'needs_reconciliation')
+})
+
+test('recovery rejects unsafe digest and unrecognized outcome', async () => {
+    const gateway = createGatewayAdminApi({
+        async post() { return { data: { status: 'paid' } } }
+    })
+    await assert.rejects(gateway.recoverPaymentEvidence('../event'))
+    await assert.rejects(gateway.recoverPaymentEvidence('f'.repeat(64)))
+})

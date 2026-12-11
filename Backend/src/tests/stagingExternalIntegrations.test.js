@@ -1,0 +1,190 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const {
+    assertStagingRuntimeConfiguration
+} = require('../config/stagingEnvironment');
+
+const {
+    payableSandboxEnabled
+} = require('../config/payableSandboxGate');
+
+const validEnv = Object.freeze({
+    APP_ENV: 'staging',
+    NODE_ENV: 'production',
+    DB_NAME: 'southwes_staging',
+    DB_USER: 'southwes_stgapp',
+    DB_HOST: 'localhost',
+    DB_PORT: '3306',
+    PAYABLE_LIVE_ENABLED: 'false',
+    SANDBOX_DISABLE_EMAILS: 'true',
+    CUSTOMER_APP_URL: 'https://staging.southwest.lk',
+    CUSTOMER_FRONTEND_URL: 'https://staging.southwest.lk',
+    ADMIN_APP_URL: 'https://admin-staging.southwest.lk',
+    PUBLIC_SITE_URL: 'https://staging.southwest.lk',
+    PUBLIC_API_URL: 'https://api-staging.southwest.lk',
+    FILE_BASE_URL: 'https://api-staging.southwest.lk',
+    UPLOAD_ROOT: '/home/southwes/southwest-staging-storage/uploads',
+    WARRANTY_STORAGE: '/home/southwes/southwest-staging-storage/private/warranty',
+    CORS_ORIGINS: 'https://staging.southwest.lk,https://admin-staging.southwest.lk',
+    WARRANTY_VIDEO_ENABLED: 'false'
+});
+
+const integrationFlags = [
+    'PAYABLE_ENABLED',
+    'PAYABLE_APPLICATION_ENABLED',
+    'PAYABLE_SDK_ENABLED',
+    'PAYABLE_ADMIN_ENABLED',
+    'PAYABLE_SANDBOX_CHECKOUT_ENABLED',
+    'PAYABLE_SANDBOX_SETTLEMENT_ENABLED',
+    'PAYABLE_TEST_ACTUAL_SETTLEMENT',
+    'LOCAL_CARD_PREVIEW',
+    'MERCHANT_SYNC_ENABLED',
+    'REVIEW_EMAIL_ENABLED',
+    'REVIEW_EMAIL_WORKER_ENABLED'
+];
+
+for (const name of integrationFlags) {
+    test('rejects enabled integration: ' + name, () => {
+        assert.throws(
+            () => assertStagingRuntimeConfiguration({
+                ...validEnv,
+                [name]: 'true'
+            }),
+            new RegExp('STAGING_INTEGRATION_NOT_DISABLED_' + name)
+        );
+    });
+
+    test('accepts disabled integration: ' + name, () => {
+        assert.equal(
+            assertStagingRuntimeConfiguration({
+                ...validEnv,
+                [name]: 'false'
+            }),
+            true
+        );
+    });
+}
+
+const credentials = [
+    'GOOGLE_CLIENT_ID',
+    'GOOGLE_CLIENT_SECRET',
+    'GOOGLE_OAUTH_STATE_SECRET',
+    'GOOGLE_APPLICATION_CREDENTIALS',
+    'PAYABLE_MERCHANT_KEY',
+    'PAYABLE_MERCHANT_TOKEN',
+    'PAYABLE_BUSINESS_TOKEN',
+    'PAYABLE_BUSINESS_KEY',
+    'SMTP_USER_ORDERS',
+    'SMTP_PASS_ORDERS',
+    'SMTP_USER',
+    'SMTP_PASS',
+    'BREVO_SMTP_LOGIN',
+    'BREVO_SMTP_KEY'
+];
+
+for (const name of credentials) {
+    test('rejects external credential: ' + name, () => {
+        assert.throws(
+            () => assertStagingRuntimeConfiguration({
+                ...validEnv,
+                [name]: 'dummy-test-value'
+            }),
+            new RegExp('STAGING_CREDENTIAL_NOT_ALLOWED_' + name)
+        );
+    });
+}
+
+const localSandbox = Object.freeze({
+    NODE_ENV: 'development',
+    PAYABLE_ENABLED: 'true',
+    PAYABLE_APPLICATION_ENABLED: 'true',
+    PAYABLE_SDK_ENABLED: 'true',
+    PAYABLE_ENVIRONMENT: 'sandbox',
+    PAYABLE_LIVE_ENABLED: 'false',
+    DB_HOST: 'localhost',
+    DB_PORT: '3306',
+    DB_NAME: 'south_west',
+    PAYABLE_SANDBOX_CHECKOUT_ENABLED: 'true'
+});
+
+test('preserves authorized local sandbox behaviour', () => {
+    assert.equal(payableSandboxEnabled(localSandbox), true);
+});
+
+test('blocks local sandbox activation with staging identity', () => {
+    assert.equal(payableSandboxEnabled({
+        ...localSandbox,
+        APP_ENV: 'staging'
+    }), false);
+});
+
+test('blocks local sandbox activation with staging database user', () => {
+    assert.equal(payableSandboxEnabled({
+        ...localSandbox,
+        DB_USER: 'southwes_stgapp'
+    }), false);
+});
+
+test('blocks Merchant requests before authentication or transport', async () => {
+    const { client } = require('../services/merchantApi');
+
+    const previous = process.env.APP_ENV;
+    let authCalls = 0;
+    let transportCalls = 0;
+
+    process.env.APP_ENV = 'staging';
+
+    try {
+        const api = client({
+            config: {
+                account: 'accounts/test',
+                source: 'accounts/test/dataSources/test',
+                enabled: false,
+                dryRun: true
+            },
+            auth: {
+                async getAccessToken() {
+                    authCalls++;
+                    throw new Error('AUTH_MUST_NOT_RUN');
+                }
+            },
+            transport: async () => {
+                transportCalls++;
+                throw new Error('TRANSPORT_MUST_NOT_RUN');
+            }
+        });
+
+        await assert.rejects(
+            () => api.check(),
+            /STAGING_MERCHANT_REQUEST_BLOCKED/
+        );
+
+        await assert.rejects(
+            () => api.issues('sw-v-1'),
+            /STAGING_MERCHANT_REQUEST_BLOCKED/
+        );
+
+        assert.equal(authCalls, 0);
+        assert.equal(transportCalls, 0);
+    } finally {
+        if (previous === undefined) {
+            delete process.env.APP_ENV;
+        } else {
+            process.env.APP_ENV = previous;
+        }
+    }
+});
+
+test('provider configuration and both routers stay disabled with conflicting test flags', () => {
+    const env = { ...localSandbox, DB_USER: 'southwes_stgapp', NODE_ENV: 'test', PAYABLE_ADMIN_ENABLED: 'true' };
+    const { readPayableConfig } = require('../config/payableConfig');
+    assert.deepEqual(readPayableConfig(env), { enabled: false });
+    const routers = require('../services/gatewayRouterFactory').createGatewayRouters({
+        env, testTransport() { throw Error('Unexpected transport'); }
+    });
+    assert.equal(routers.customerEnabled, false);
+    assert.equal(routers.adminEnabled, false);
+});

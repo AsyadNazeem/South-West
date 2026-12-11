@@ -1,6 +1,18 @@
 'use strict';
 
 const {
+    requiresStagingProtection
+} = require('../src/config/stagingEnvironment');
+
+if (requiresStagingProtection()) {
+    throw new Error('STAGING_STANDALONE_WORKER_BLOCKED');
+}
+require('dotenv').config({ quiet: true });
+if (requiresStagingProtection()) {
+    throw new Error('STAGING_STANDALONE_WORKER_BLOCKED');
+}
+
+const {
     runReviewEmailWorker,
     resumeReviewEmailWorker,
     drainReviewEmailWorker

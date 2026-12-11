@@ -21,7 +21,7 @@ function createCustomerPricingService({ ItemPrice, ItemPaymentPrice, Op,
     getActiveCampaigns, campaignTargetsItem, calculateDiscount,
     methodEnabled = isPaymentMethodEnabled }) {
     async function resolveVariantPrice({ item, variant, paymentMethod = 'cash',
-        now = new Date(), transaction, campaigns }) {
+        now = new Date(), transaction, campaigns, pricePreview = false }) {
         if (!item || !variant || !validId(item.id) || !validId(variant.id) ||
             !validId(variant.item_id) || String(item.id) !== String(variant.item_id) ||
             !active(item.is_active) || !active(variant.is_active)) {
@@ -31,7 +31,7 @@ function createCustomerPricingService({ ItemPrice, ItemPaymentPrice, Op,
             throw pricingError('INVALID_PRICE_TIME', 'Invalid pricing timestamp.', 400);
         }
         const method = paymentMethod === 'cod' ? 'cash' : paymentMethod;
-        if (!['cash', 'card', 'koko', 'mintpay'].includes(method) || !methodEnabled(method)) {
+        if (!['cash', 'card', 'koko', 'mintpay'].includes(method) || (!methodEnabled(method) && !(pricePreview === true && method === 'card'))) {
             throw pricingError('PAYMENT_DISABLED', 'Payment method is unavailable.', 400);
         }
         const selling = await ItemPrice.findOne({

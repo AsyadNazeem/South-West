@@ -219,9 +219,10 @@ test('guest cart, method-specific quotes and simulated order agree for two SKUs 
         Payment: { create: values => values }, OrderItem: { create: values => orderLines.push(values) },
         OrderAddress: { create() {} }, Invoice: { create() {} }, InventoryStockMovement: { create() {} }
     };
+    const fixtureMethodEnabled = method => ['cash', 'cod'].includes(method) || (cardEnabled && method === 'card');
     const guest = proxyquire('../controllers/guestCheckoutController', {
         // This fixture exercises a future enabled card provider, not current availability.
-        '../config/paymentAvailability': { isPaymentMethodEnabled: method => ['cash', 'cod'].includes(method) || (cardEnabled && method === 'card') },
+        '../config/paymentAvailability': { isPaymentMethodEnabled: fixtureMethodEnabled, isPaymentQuoteEnabled: fixtureMethodEnabled },
         '../models': models,
         '../services/stockConfirmationService': proxyquire('../services/stockConfirmationService', {
             '../models': models,

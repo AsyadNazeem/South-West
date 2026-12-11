@@ -35,7 +35,7 @@ function installBrowserStorage() {
 
 function installAnalyticsBrowser() {
   const scripts = []
-  globalThis.window = { dataLayer: [] }
+  globalThis.window = { dataLayer: [], location: new URL('https://store.example/') }
   globalThis.document = {
     title: 'Product details | South West',
     querySelector: selector => scripts.find(script => selector.includes(script.src)) || null,

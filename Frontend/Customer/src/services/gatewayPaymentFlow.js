@@ -18,7 +18,7 @@ export function createPaymentFlow({
 
   function activeStorage() {
     if (
-      recoveryStorage &&
+      storage.getItem(key) === null && recoveryStorage &&
       recoveryStorage.getItem(recoveryKey) !== null
     ) {
       return {
@@ -39,9 +39,9 @@ export function createPaymentFlow({
     return target.getItem(contextKey)
   }
 
-  function readContext() {
+  function readContext(snapshot = readSnapshot()) {
     try {
-      const data = JSON.parse(readSnapshot() || 'null')
+      const data = JSON.parse(snapshot || 'null')
 
       if (
         !data ||
@@ -82,10 +82,37 @@ export function createPaymentFlow({
     )
   }
 
+  function canStartCheckout() {
+    return [[storage, key], [recoveryStorage, recoveryKey]].every(([target, name]) => {
+      const snapshot = target?.getItem(name) ?? null
+      return snapshot === null || readContext(snapshot) !== null
+    })
+  }
+
+  function preserveContext(target, name, orderId) {
+    if (!target) return
+    const snapshot = target.getItem(name)
+    if (target.getItem(`${name}:${orderId}`) !== null) {
+      throw new Error('PAYMENT_REVIEW_REQUIRED')
+    }
+    if (snapshot === null) return
+    const context = readContext(snapshot)
+    if (!context || context.orderId === orderId) {
+      throw new Error('PAYMENT_REVIEW_REQUIRED')
+    }
+    const archiveKey = `${name}:${context.orderId}`
+    target.setItem(archiveKey, snapshot)
+    if (target.getItem(archiveKey) !== snapshot) throw new Error('PAYMENT_REVIEW_REQUIRED')
+  }
+
+  function canResumeUnstarted() {
+    return readContext()?.principal?.type === 'customer'
+  }
+
   async function start(orderId, principal, onContextSaved) {
     if (!enabled) throw new Error('GATEWAY_UNAVAILABLE')
 
-    if (starting || hasPendingPayment()) {
+    if (starting) {
       throw new Error('PAYMENT_REVIEW_REQUIRED')
     }
 
@@ -104,6 +131,9 @@ export function createPaymentFlow({
       ) {
         throw new Error('INVALID_ORDER')
       }
+
+      preserveContext(storage, key, id)
+      preserveContext(recoveryStorage, recoveryKey, id)
 
       let identity
 
@@ -146,6 +176,7 @@ export function createPaymentFlow({
           principal: recoveryIdentity
         })
 
+        preserveContext(recoveryStorage, recoveryKey, id)
         recoveryStorage.setItem(
           recoveryKey,
           recoveryContext
@@ -215,6 +246,91 @@ export function createPaymentFlow({
     }
   }
 
+  async function checkCustomerOrder(orderId) {
+    if (!enabled) return { state: 'unavailable' }
+
+    try {
+      const guestContext = [
+        recoveryStorage?.getItem(recoveryKey),
+        recoveryStorage?.getItem(`${recoveryKey}:${orderId}`),
+        storage.getItem(key),
+        storage.getItem(`${key}:${orderId}`)
+      ].map(snapshot => readContext(snapshot ?? null)).find(context =>
+        context?.orderId === orderId && ['guest', 'recovery'].includes(context.principal.type)
+      )
+      const status = await gateway.getStatus(
+        orderId,
+        guestContext?.principal ?? { type: 'customer' }
+      )
+
+      return {
+        state: paymentDisplayState(status),
+        orderId: status.orderId
+      }
+    } catch (error) {
+      if (error?.response?.status === 503) return { state: 'unavailable' }
+      if ([401, 403, 404].includes(error?.response?.status)) {
+        return { state: 'authorization_required' }
+      }
+
+      return { state: 'under_review' }
+    }
+  }
+
+  async function resumeUnstarted() {
+    if (!enabled) throw new Error('GATEWAY_UNAVAILABLE')
+    if (starting) throw new Error('PAYMENT_REVIEW_REQUIRED')
+
+    const { target, contextKey } = activeStorage()
+    const snapshot = target.getItem(contextKey)
+    const context = readContext()
+
+    // Recovery credentials remain read-only. Only the original authenticated
+    // customer context may resume an order with no server-side attempt.
+    if (!snapshot || !context || context.principal.type !== 'customer') {
+      throw new Error('PAYMENT_REVIEW_REQUIRED')
+    }
+
+    starting = true
+
+    try {
+      const status = await gateway.getStatus(
+        context.orderId,
+        context.principal
+      )
+
+      if (
+        status.orderStatus !== 'pending' ||
+        status.paymentStatus !== 'pending' ||
+        status.orderPaymentStatus !== 'unpaid' ||
+        status.gatewayStatus !== 'not_started'
+      ) {
+        return { state: paymentDisplayState(status), started: false }
+      }
+
+      const current = activeStorage()
+      if (
+        current.target !== target ||
+        current.contextKey !== contextKey ||
+        target.getItem(contextKey) !== snapshot
+      ) {
+        throw new Error('PAYMENT_REVIEW_REQUIRED')
+      }
+
+      // The customer-authenticated endpoint rechecks ownership and locks the
+      // order. It also refuses dispatch if any attempt now exists.
+      const result = await gateway.createSession(
+        context.orderId,
+        context.principal
+      )
+
+      navigate(result.paymentPage)
+      return { state: 'awaiting_payment', started: true }
+    } finally {
+      starting = false
+    }
+  }
+
   async function acknowledgeCompleted() {
     if (!enabled || starting) {
       return { cleared: false, state: 'under_review' }
@@ -275,7 +391,11 @@ export function createPaymentFlow({
   return Object.freeze({
     start,
     refresh,
+    checkCustomerOrder,
+    canResumeUnstarted,
+    resumeUnstarted,
     hasPendingPayment,
+    canStartCheckout,
     acknowledgeCompleted
   })
 }

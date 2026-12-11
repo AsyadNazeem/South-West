@@ -18,6 +18,12 @@ export function getMediaUrl(value) {
 
   const raw = value.trim()
 
+  if (import.meta.env?.MODE === 'staging' && /^(https?:)?\/\//i.test(raw)) {
+    try {
+      const url = new URL(raw, 'https://api-staging.southwest.lk')
+      return url.pathname.startsWith('/uploads/') ? 'https://api-staging.southwest.lk' + url.pathname : ''
+    } catch { return '' }
+  }
   if (/^(https?:|blob:|data:)/i.test(raw)) return raw
   if (raw.startsWith('//')) return `${window.location.protocol}${raw}`
   if (!API_ORIGIN) return ''

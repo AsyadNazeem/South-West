@@ -21,6 +21,9 @@ const { createGatewayPaymentEvidence } = require(
 const { createGatewaySettlement } = require(
     '../services/gatewaySettlementService'
 );
+const { createGatewayAdmin } = require(
+    '../services/gatewayAdminService'
+);
 
 const env = {
     PAYABLE_ENABLED: 'true',
@@ -155,6 +158,7 @@ test('settlement on disposable MySQL', {
     const q = db.getQueryInterface();
 
     await lifecycleMigration.up(q);
+    await require('../migrations/20261211120000-add-gateway-attempt-provenance').up(q);
     await evidenceMigration.up(q);
 
     const reconciliationMigration = require(
@@ -162,6 +166,7 @@ test('settlement on disposable MySQL', {
     );
 
     await reconciliationMigration.up(q);
+    await require('../migrations/20261211130000-create-gateway-recovery-audit').up(q);
 
 
     const Attempt = require(
@@ -218,6 +223,7 @@ test('settlement on disposable MySQL', {
         const attempt = await Attempt.create({
             provider: 'payable',
             environment: 'sandbox',
+            provenance: 'synthetic_test',
             payment_id: payment.id,
             order_id: order.id,
             merchant_invoice_ref: randomUUID(),
@@ -447,6 +453,79 @@ test('settlement on disposable MySQL', {
         );
 
         await unchanged(f);
+    });
+
+    await t.test('isolated SDK-provenance status 1 follows the real settlement branch without provider I/O', async () => {
+        const isolatedActualSettlement = createGatewaySettlement({
+            models,
+            env: {
+                ...env,
+                NODE_ENV: 'test',
+                PAYABLE_TEST_ACTUAL_SETTLEMENT: 'true'
+            }
+        });
+        const f = await fixture({
+            attempt: { provenance: 'payable_sdk_sandbox' },
+            webhook: { statusCode: '1' }
+        });
+
+        const result = await isolatedActualSettlement.settle(f.digest);
+
+        assert.equal(result.status, 'settled');
+        await f.order.reload();
+        await f.payment.reload();
+        await f.invoice.reload();
+        assert.equal(f.payment.payment_status, 'paid');
+        assert.equal(f.order.payment_status, 'paid');
+        assert.equal(f.order.status, 'pending');
+        assert.equal(f.invoice.paid_amount, '10.00');
+        assert.equal(f.invoice.balance_amount, '0.00');
+        assert.equal(await evidenceStatus(f.digest), 'settled');
+    });
+
+    await t.test('isolated actual-status test mode rejects non-disposable database connections', async () => {
+        const unsafe = createGatewaySettlement({
+            models: { ...models, sequelize: { options: {} } },
+            env: { ...env, NODE_ENV: 'test', PAYABLE_TEST_ACTUAL_SETTLEMENT: 'true' }
+        });
+        await assert.rejects(unsafe.settle('a'.repeat(64)), /Disposable database required/);
+    });
+
+    await t.test('admin recovery reprocesses stored verified evidence and audits the outcome', async () => {
+        const testEnv = {
+            ...env,
+            NODE_ENV: 'test',
+            PAYABLE_TEST_ACTUAL_SETTLEMENT: 'true'
+        };
+        const admin = createGatewayAdmin({ models, env: testEnv });
+        const f = await fixture({
+            attempt: { provenance: 'payable_sdk_sandbox' },
+            webhook: { statusCode: '1' }
+        });
+        const outcome = await admin.recoverPaymentEvidence({
+            digest: f.digest,
+            adminId: '42'
+        });
+        assert.equal(outcome.status, 'settled');
+        const [rows] = await db.query(`
+            SELECT provider, environment, event_digest, admin_id, status
+            FROM gateway_payment_recovery_audit
+            WHERE event_digest = :digest
+        `, { replacements: { digest: f.digest } });
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].provider, 'payable');
+        assert.equal(rows[0].environment, 'sandbox');
+        assert.equal(String(rows[0].admin_id), '42');
+        assert.equal(rows[0].status, 'settled');
+        await assert.rejects(
+            admin.recoverPaymentEvidence({ digest: f.digest, adminId: '42' }),
+            { code: 'EVIDENCE_UNAVAILABLE' }
+        );
+        const [auditRows] = await db.query(
+            'SELECT id FROM gateway_payment_recovery_audit WHERE event_digest = :digest',
+            { replacements: { digest: f.digest } }
+        );
+        assert.equal(auditRows.length, 1);
     });
 
     await t.test('unknown status cannot settle', async () => {

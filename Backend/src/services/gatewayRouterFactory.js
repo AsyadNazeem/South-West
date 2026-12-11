@@ -1,5 +1,9 @@
 'use strict';
 
+const { requiresStagingProtection } = require('../config/stagingEnvironment');
+const { payableSandboxEnabled } =
+    require('../config/payableSandboxGate');
+
 const {
     createGatewayApplicationRouter
 } = require('../routes/gatewayApplicationRoutes');
@@ -27,14 +31,18 @@ function createGatewayRouters({
     // Customer gateway connections remain restricted to
     // explicitly injected test dependencies.
     // Never use global fetch as a fallback.
-    const customerEnabled =
+    const testEnabled =
         env.NODE_ENV === 'test' &&
         env.PAYABLE_ENABLED === 'true' &&
         env.PAYABLE_APPLICATION_ENABLED === 'true' &&
         env.PAYABLE_ENVIRONMENT === 'sandbox' &&
         typeof testTransport === 'function';
 
-    const adminEnabled =
+    const sandboxEnabled = payableSandboxEnabled(env);
+    const staging = requiresStagingProtection(env);
+    const customerEnabled = !staging && (testEnabled || sandboxEnabled);
+
+    const adminEnabled = !staging &&
         env.PAYABLE_ADMIN_ENABLED === 'true';
 
     const customer = customerEnabled
@@ -44,7 +52,7 @@ function createGatewayRouters({
             application: createGatewayApplication({
                 models,
                 env,
-                fetchImpl: testTransport
+                fetchImpl: sandboxEnabled ? globalThis.fetch : testTransport
             })
         })
         : createGatewayApplicationRouter({

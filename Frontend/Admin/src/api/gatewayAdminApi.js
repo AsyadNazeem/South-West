@@ -86,8 +86,23 @@ export function createGatewayAdminApi(api) {
         }
     }
 
+    async function recoverPaymentEvidence(digest) {
+        if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) {
+            throw new Error('INVALID_EVIDENCE');
+        }
+        const { data } = await api.post(
+            `/gateway-admin/payment-evidence/${digest}/recover`,
+            {}
+        );
+        if (!data || !['settled', 'needs_reconciliation', 'failed'].includes(data.status)) {
+            throw new Error('INVALID_GATEWAY_RESPONSE');
+        }
+        return data;
+    }
+
     return Object.freeze({
         getPaymentOverview,
-        getReconciliationQueue
+        getReconciliationQueue,
+        recoverPaymentEvidence
     })
 }

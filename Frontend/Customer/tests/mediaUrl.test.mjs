@@ -115,6 +115,23 @@ test('Blank media configuration retains API fallback', async () => {
     );
 });
 
+test('Relative API configuration keeps uploaded media same-origin', async () => {
+    const gatewayTest = await loadUtility({
+        VITE_API_URL: '/api'
+    });
+
+    assert.equal(
+        gatewayTest.getMediaUrl('/uploads/brands/images/logo.webp'),
+        '/uploads/brands/images/logo.webp'
+    );
+    assert.equal(
+        gatewayTest.getResponsiveImageUrl({
+            image_url: 'categories/images/category.webp'
+        }),
+        '/uploads/categories/images/category.webp'
+    );
+});
+
 test('Absolute responsive image URLs remain unchanged', () => {
     assert.equal(
         production.getResponsiveImageSrcSet([
@@ -137,4 +154,11 @@ test('Invalid responsive candidates are ignored', () => {
         ]),
         ''
     );
+});
+
+test('staging projects legacy upload URLs onto staging storage', async () => {
+  const utility = await loadUtility({ MODE: 'staging', VITE_API_URL: 'https://api-staging.southwest.lk/api' });
+  assert.equal(utility.getMediaUrl('https://api.southwest.lk/uploads/brands/example.webp'),
+    'https://api-staging.southwest.lk/uploads/brands/example.webp');
+  assert.equal(utility.getMediaUrl('https://api.southwest.lk/private/example.webp'), '');
 });

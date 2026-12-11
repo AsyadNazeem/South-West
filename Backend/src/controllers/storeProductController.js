@@ -20,7 +20,7 @@ const {
 } = require('../utils/storeProductListingQuery');
 const { getAllProductsWithValidImages, getProductsWithValidImages } = require('../utils/productStockHistory');
 const { hasCustomerVisibleProduct } = require('../utils/customerProductEligibility');
-const { isPaymentMethodEnabled } = require('../config/paymentAvailability');
+const { isPaymentMethodEnabled, isPaymentQuoteEnabled } = require('../config/paymentAvailability');
 const { createCustomerPricingService, resolveCatalogOffers } = require('../services/customerPricingService');
 const {
     Item,
@@ -958,7 +958,11 @@ async function getStoreProductVariants(req, res) {
                 const options = { item, variant, now, campaigns };
                 const resolveOffer = async paymentMethod => {
                     try {
-                        return await customerPricing.resolveVariantPrice({ ...options, paymentMethod });
+                        return await customerPricing.resolveVariantPrice({
+                            ...options,
+                            paymentMethod,
+                            pricePreview: paymentMethod === 'card'
+                        });
                     } catch (error) {
                         // Expected unavailable offers are omitted; database and
                         // unexpected application failures must not masquerade as stock changes.
@@ -972,10 +976,9 @@ async function getStoreProductVariants(req, res) {
                 const cash = await resolveOffer('cash');
                 if (!cash) return null;
                 const payment_prices = { cash: cash.final_price };
-                for (const method of ['card', 'koko', 'mintpay']) {
-                    if (!isPaymentMethodEnabled(method)) continue;
-                    const offer = await resolveOffer(method);
-                    if (offer) payment_prices[method] = offer.final_price;
+                if (isPaymentQuoteEnabled('card')) {
+                    const offer = await resolveOffer('card');
+                    if (offer) payment_prices.card = offer.final_price;
                 }
                 const originalPrice = cash.original_price;
                 const campaignDiscount = cash.campaign;

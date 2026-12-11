@@ -105,7 +105,10 @@ test('admin router uses existing payment permission', () => {
 
     assert.equal(result.adminEnabled, true);
     assert.equal(result.customerEnabled, false);
-    assert.deepEqual(permissions, ['payments.view']);
+    assert.deepEqual(permissions, [
+        'payments.view',
+        'payments.update'
+    ]);
 });
 
 test('admin activation is independent of provider credentials', () => {

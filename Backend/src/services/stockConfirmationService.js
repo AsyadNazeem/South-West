@@ -4,6 +4,10 @@ const { createHash } = require('node:crypto');
 
 const { StockConfirmationSetting } = require('../models');
 
+const {
+    requiresStagingProtection
+} = require('../config/stagingEnvironment');
+
 const SETTING_ID = 1;
 
 function normalizePhone(value) {
@@ -34,6 +38,12 @@ function serializeSettings(settings) {
 }
 
 function validateSettings(body = {}) {
+    if (requiresStagingProtection()) {
+        throw new Error(
+            'Stock confirmation settings cannot be changed in staging.'
+        );
+    }
+
     const booleanFields = [
         'enabled',
         'primary_whatsapp',
@@ -106,6 +116,17 @@ async function getStockConfirmationSettings(options = {}) {
 
     if (!settings) {
         throw new Error('Stock confirmation settings are missing.');
+    }
+
+    if (requiresStagingProtection()) {
+        return {
+            ...serializeSettings(settings),
+            enabled: false,
+            primary_phone: '',
+            primary_whatsapp: false,
+            secondary_phone: null,
+            secondary_whatsapp: false
+        };
     }
 
     return serializeSettings(settings);

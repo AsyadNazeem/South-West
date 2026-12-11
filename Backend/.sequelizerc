@@ -1,5 +1,10 @@
 const path = require("path");
 
+require('dotenv').config({ quiet: true });
+if (require('./src/config/stagingEnvironment').requiresStagingProtection()) {
+  throw new Error('STAGING_USE_PROTECTED_MIGRATION_RUNNER');
+}
+
 module.exports = {
   config: path.resolve("src/config", "sequelize-config.js"),
   "models-path": path.resolve("src/models"),

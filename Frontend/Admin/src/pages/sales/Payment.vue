@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import paymentApi from '@/api/paymentApi'
+const showGateway = import.meta.env.MODE !== 'staging'
 import GatewayPaymentReview from '@/components/common/GatewayPaymentReview.vue'
 import AppPagination from '@/components/common/AppPagination.vue'
 import { createRequestSequence } from '@/composables/useServerPagination.js'
@@ -243,7 +244,7 @@ onBeforeUnmount(() => {
       </div>
 </div>
 
-    <GatewayPaymentReview :queue="true" />
+    <GatewayPaymentReview v-if="showGateway" :queue="true" />
 
     <!-- Statistics -->
     <div class="stats-grid">
@@ -628,7 +629,7 @@ onBeforeUnmount(() => {
         </dl>
 
         <GatewayPaymentReview
-            v-if="selectedPayment.payment_method === 'card'"
+            v-if="showGateway && selectedPayment.payment_method === 'card'"
             :key="selectedPayment.id"
             :payment-id="selectedPayment.id"
         />

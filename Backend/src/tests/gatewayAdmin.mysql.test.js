@@ -153,6 +153,7 @@ test('admin overview on disposable MySQL', {
     const q = db.getQueryInterface();
 
     await lifecycleMigration.up(q);
+    await require('../migrations/20261211120000-add-gateway-attempt-provenance').up(q);
     await evidenceMigration.up(q);
 
     const Attempt = require(

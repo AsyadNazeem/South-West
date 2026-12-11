@@ -2,6 +2,9 @@
 
 // Run as the Passenger application user with the same environment as the web application.
 require('dotenv').config();
+if (require('../src/config/stagingEnvironment').requiresStagingProtection()) {
+    throw new Error('STAGING_STANDALONE_WORKER_BLOCKED');
+}
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');

@@ -47,3 +47,9 @@ Backend/tmp/
 # Generated Python cache files
 __pycache__/
 *.py[cod]
+
+# Local staging builds and database exports
+Frontend/*/dist-staging/
+database-backups/
+*.sql.gz
+*.log

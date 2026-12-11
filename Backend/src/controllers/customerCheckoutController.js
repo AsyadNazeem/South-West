@@ -1,3 +1,4 @@
+const { sandboxEmailsDisabled } = require('../config/sandboxEmailGate');
 const { checkoutPaymentStatus } = require('../utils/checkoutPaymentStatus');
 const {
     parseWeight,
@@ -16,7 +17,7 @@ const {
 
 
 const crypto = require('crypto');
-const { isPaymentMethodEnabled } = require('../config/paymentAvailability');
+const { isPaymentMethodEnabled, isPaymentQuoteEnabled } = require('../config/paymentAvailability');
 const { createCustomerPricingService } = require('../services/customerPricingService');
 const { Op } = require('sequelize');
 const db = require('../models');
@@ -61,7 +62,7 @@ const {
 
 const customerPricing = createCustomerPricingService({
     ItemPrice, ItemPaymentPrice, Op, getActiveCampaigns,
-    campaignTargetsItem, calculateDiscount, methodEnabled: isPaymentMethodEnabled
+    campaignTargetsItem, calculateDiscount, methodEnabled: isPaymentQuoteEnabled
 });
 
 const {
@@ -488,7 +489,7 @@ const payment_method =
         ? 'cash'
         : requestedPaymentMethod || 'cash';
 
-if (!isPaymentMethodEnabled(payment_method)) {
+if (!isPaymentQuoteEnabled(payment_method)) {
     return res.status(400).json({
         message: 'Invalid payment method.'
     });
@@ -1631,6 +1632,7 @@ await OrderPromotion.create({
         await transaction.commit();
 
         try {
+            if (!sandboxEmailsDisabled()) {
             const customer = db.Customer?.findByPk
                 ? await db.Customer.findByPk(customerId)
                 : null;
@@ -1689,6 +1691,7 @@ await OrderPromotion.create({
                     );
                 }
             });
+            }
         } catch (emailError) {
             console.error('Order email processing failed:', emailError);
         }

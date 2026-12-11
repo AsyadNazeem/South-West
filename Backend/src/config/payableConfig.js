@@ -1,5 +1,7 @@
 'use strict';
 
+const { requiresStagingProtection } = require('./stagingEnvironment');
+
 function httpsUrl(value) {
     const url = typeof value === 'string' && URL.canParse(value) && new URL(value);
     if (!url || url.protocol !== 'https:' || url.username || url.password || url.hash ||
@@ -10,7 +12,7 @@ function httpsUrl(value) {
 }
 
 function readPayableConfig(env = process.env) {
-    if (env.PAYABLE_ENABLED !== 'true') return Object.freeze({ enabled: false });
+    if (requiresStagingProtection(env) || env.PAYABLE_ENABLED !== 'true') return Object.freeze({ enabled: false });
 
     const environment = env.PAYABLE_ENVIRONMENT;
     if (!['sandbox', 'live'].includes(environment) ||

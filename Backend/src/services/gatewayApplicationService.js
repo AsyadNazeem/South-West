@@ -8,6 +8,7 @@ const { readPayableConfig } = require('../config/payableConfig');
 const { createGatewayOrchestration } = require('./gatewayOrchestrationService');
 const { createGatewayPaymentEvidence } = require('./gatewayPaymentEvidenceService');
 const { amountMinorUnits } = require('../utils/paymentAmount');
+const { payableSandboxSettlementEnabled } = require('../config/payableSandboxSettlementGate');
 
 function applicationError(code) {
     return Object.assign(new Error(code), { code });
@@ -207,6 +208,18 @@ function createGatewayApplication({
             .trim()
             .split(/\s+/);
 
+        let customerEmail = order.customer_email;
+
+        // Older registered-customer orders may predate the email snapshot on
+        // the order row. Use the authenticated order owner's current account
+        // email rather than rejecting an otherwise eligible payment session.
+        if (!customerEmail && order.customer_id != null) {
+            const customer = await models.Customer?.findByPk(
+                order.customer_id
+            );
+            customerEmail = customer?.email;
+        }
+
         // Do not invent missing provider-required details.
         if (name.length < 2) {
             throw applicationError('CUSTOMER_DETAILS_REQUIRED');
@@ -218,7 +231,7 @@ function createGatewayApplication({
             customerFirstName: name.shift(),
             customerLastName: name.join(' '),
             customerMobilePhone: address.phone,
-            customerEmail: order.customer_email,
+            customerEmail,
             billingAddressStreet: address.address_line_1,
             billingAddressCity: address.city,
             billingAddressCountry: address.country,
@@ -386,8 +399,13 @@ function createGatewayApplication({
         // Never settle from a browser redirect or unsigned data.
         // Numeric field coercion is deliberately unsupported.
         try {
-            await evidence.ingest(data);
-            return { accepted: true };
+            const stored = await evidence.ingest(data);
+            if (payableSandboxSettlementEnabled(env)) {
+                const settlement = require('./gatewaySettlementService').createGatewaySettlement({ models, env });
+                const result = await settlement.settle(stored.digest);
+                return { accepted: true, settled: result.status === 'settled', settlementStatus: result.status };
+            }
+            return { accepted: true, settled: false, settlementStatus: 'disabled' };
         } catch {
             throw applicationError('WEBHOOK_NOT_ACCEPTED');
         }

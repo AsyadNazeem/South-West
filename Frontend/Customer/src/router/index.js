@@ -258,7 +258,7 @@ router.afterEach((to, from) => {
     if (to.name === 'product-details' && from.path === to.path) {
         const robots = document.head.querySelector('meta[name="robots"]')
         if (robots && document.head.querySelector('link[rel="canonical"]')) {
-            robots.content = index ? 'index, follow' : 'noindex, nofollow'
+            robots.content = index && import.meta.env?.MODE !== 'staging' ? 'index, follow' : 'noindex, nofollow'
         }
     } else if (!preserveStaticProductMeta && !preserveLandingHead) {
         setPageMeta({

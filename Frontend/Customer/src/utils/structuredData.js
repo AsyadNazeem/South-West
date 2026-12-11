@@ -7,7 +7,7 @@ const SITE_URL = 'https://southwest.lk'
 export function setStructuredData(key, value) {
   const id = `southwest-jsonld-${key}`
   let script = document.getElementById(id)
-  if (!value) {
+  if (!value || import.meta.env?.MODE === 'staging') {
     script?.remove()
     return
   }

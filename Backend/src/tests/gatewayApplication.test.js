@@ -87,6 +87,11 @@ function fixture() {
             findByPk: async id =>
                 String(id) === order.id ? order : null
         },
+        Customer: {
+            findByPk: async id => String(id) === order.customer_id
+                ? { id: order.customer_id, email: 'account@example.com' }
+                : null
+        },
         Payment: {
             findAll: async () => {
                 calls.payment++;
@@ -325,6 +330,18 @@ test('missing trusted address prevents dispatch', async () => {
     assert.equal(f.calls.fetch, 0);
 });
 
+test('registered customer account email fills a missing order email snapshot', async () => {
+    const f = fixture();
+    f.order.customer_email = null;
+
+    await assert.rejects(f.app.createSession({
+        orderId: '10',
+        principal: customer
+    }), error => error.code === 'PAYMENT_REVIEW_REQUIRED');
+
+    assert.equal(f.calls.fetch, 0);
+});
+
 test('multiple payments are rejected', async () => {
     const f = fixture();
 
@@ -337,12 +354,12 @@ test('multiple payments are rejected', async () => {
     }), { code: 'PAYMENT_UNAVAILABLE' });
 });
 
-test('verified webhook is ingested without settling order', async () => {
+test('verified webhook is durably ingested while actual settlement is disabled', async () => {
     const f = fixture();
 
     assert.deepEqual(
         await f.app.ingestWebhook(notification()),
-        { accepted: true }
+        { accepted: true, settled: false, settlementStatus: 'disabled' }
     );
 
     assert.equal(f.calls.query, 1);

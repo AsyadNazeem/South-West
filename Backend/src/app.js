@@ -1,6 +1,29 @@
+const { sandboxEmailsDisabled } = require('./config/sandboxEmailGate');
 const express = require("express");
 const cors = require("cors");
 require("dotenv").config();
+
+const {
+    assertStagingRuntimeConfiguration,
+    assertStagingAuthenticationSecrets,
+    requiresStagingProtection
+} = require('./config/stagingEnvironment');
+
+const {
+    verifyStagingDatabaseIdentity
+} = require('./config/stagingDatabaseIdentity');
+
+const {
+    verifyStagingFilesystemIdentity
+} = require('./config/stagingFilesystemIdentity');
+
+const stagingStartupRequired = requiresStagingProtection();
+
+if (stagingStartupRequired) {
+    assertStagingRuntimeConfiguration();
+    assertStagingAuthenticationSecrets();
+    verifyStagingFilesystemIdentity();
+}
 
 const { UPLOAD_ROOT } = require('./utils/fileStorage');
 
@@ -303,6 +326,18 @@ const PORT = process.env.PORT || 5001;
 
 async function startServer() {
     try {
+        if (stagingStartupRequired) {
+            await verifyStagingDatabaseIdentity(sequelize);
+
+            const modelSequelize = require('./models').sequelize;
+
+            await verifyStagingDatabaseIdentity(modelSequelize);
+
+            console.log(
+                '[STAGING] Both database identities verified'
+            );
+        }
+
         await sequelize.authenticate();
 
         // Synchronize developer-managed storefront themes.
@@ -318,9 +353,22 @@ async function startServer() {
 
         console.log("✅ MySQL database connected successfully");
 
-        if (process.env.WARRANTY_MAIL_WORKER !== 'cron') require('../scripts/warranty-mail').startWorker();
-        const reviewWorker = require('../scripts/review-email');
-        reviewWorker.startWorker();
+        const suppressSandboxEmails =
+            sandboxEmailsDisabled();
+
+        const reviewWorker = suppressSandboxEmails
+            ? null
+            : require('../scripts/review-email');
+
+        if (!suppressSandboxEmails) {
+            if (process.env.WARRANTY_MAIL_WORKER !== 'cron') {
+                require('../scripts/warranty-mail').startWorker();
+            }
+
+            reviewWorker.startWorker();
+        } else {
+            console.log('Sandbox email workers disabled');
+        }
 
         const server = app.listen(PORT, () => {
             console.log(`🚀 South West Backend running on port ${PORT}`);
@@ -348,7 +396,7 @@ async function startServer() {
                 });
 
                 await Promise.all([
-                    reviewWorker.stopWorker(),
+                    reviewWorker ? reviewWorker.stopWorker() : Promise.resolve(),
                     serverClosed
                 ]);
 
@@ -365,6 +413,11 @@ async function startServer() {
         process.once('SIGINT', shutdown);
     } catch (error) {
         console.error("❌ Unable to connect to MySQL:");
+        if (stagingStartupRequired) {
+            console.error('[STAGING] Startup rejected');
+            process.exit(1);
+        }
+
         console.error(error.message);
     }
 }
