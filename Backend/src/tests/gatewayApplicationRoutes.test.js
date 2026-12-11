@@ -52,7 +52,13 @@ async function fixture(t, enabled = true) {
 
     const app = express();
 
-    app.use(express.json({ limit: '100kb' }));
+    app.use(express.json({
+        limit: '100kb',
+        verify(req, res, buffer, encoding) {
+            req.payableRawBody = Buffer.from(buffer);
+            req.payableBodyEncoding = encoding;
+        }
+    }));
 
     app.use('/gateway', createGatewayApplicationRouter({
         application,
@@ -297,7 +303,7 @@ test('webhook acknowledges successful evidence ingestion', async t => {
     });
 
     assert.equal(response.status, 200);
-    assert.deepEqual(response.body, { accepted: true });
+    assert.deepEqual(response.body, { Status: 200 });
     assert.equal(f.calls[0].operation, 'webhook');
 });
 
@@ -320,4 +326,48 @@ test('failed webhook persistence is not acknowledged', async t => {
     assert.deepEqual(response.body, {
         code: 'WEBHOOK_NOT_ACCEPTED'
     });
+});
+
+
+test('webhook preserves raw numeric signed values', async t => {
+    const f = await fixture(t);
+
+    const response = await f.request(webhook, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{"payableAmount":100.00,"statusCode":1}'
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal(f.calls[0].input.payableAmount, '100.00');
+    assert.equal(f.calls[0].input.statusCode, '1');
+});
+
+test('webhook rejects duplicate keys before ingestion', async t => {
+    const f = await fixture(t);
+
+    const response = await f.request(webhook, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{"statusCode":1,"statusCode":2}'
+    });
+
+    assert.equal(response.status, 503);
+    assert.equal(f.calls.length, 0);
+});
+
+test('webhook does not acknowledge an unaccepted result', async t => {
+    const f = await fixture(t);
+
+    f.application.ingestWebhook = async () => ({
+        accepted: false
+    });
+
+    const response = await f.request(webhook, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+    });
+
+    assert.equal(response.status, 503);
 });

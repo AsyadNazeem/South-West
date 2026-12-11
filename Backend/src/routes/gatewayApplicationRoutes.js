@@ -160,10 +160,22 @@ function createGatewayApplicationRouter({
         }
 
         try {
-            await application.ingestWebhook(req.body);
+            const { parsePayableWebhook } =
+                require('../services/payableWebhookParser');
+
+            const payload = parsePayableWebhook(
+                req.payableRawBody,
+                req.payableBodyEncoding
+            );
+
+            const result = await application.ingestWebhook(payload);
+
+            if (result?.accepted !== true) {
+                throw new Error('Webhook not accepted');
+            }
 
             return res.status(200).json({
-                accepted: true
+                Status: 200
             });
         } catch {
             // Do not acknowledge failed evidence persistence.

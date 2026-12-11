@@ -137,7 +137,16 @@ app.use(cors({
 }));
 
 
-app.use(express.json({ limit: '100kb' }));
+app.use(express.json({
+    limit: '100kb',
+    verify(req, res, buffer, encoding) {
+        if (req.method === 'POST' &&
+            req.path === '/api/gateway/webhooks/payment') {
+            req.payableRawBody = Buffer.from(buffer);
+            req.payableBodyEncoding = encoding;
+        }
+    }
+}));
 
 app.use((req, res, next) => {
     console.log(`[REQUEST] ${req.method} ${req.path}`);
