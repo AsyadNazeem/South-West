@@ -6,7 +6,8 @@ const {
 
 function payableSandboxEnabled(env = process.env) {
     if (requiresStagingProtection(env)) {
-        return false;
+        return require('./payableStagingSdkGate')
+            .payableStagingSdkEnabled(env);
     }
 
     return (

@@ -31,7 +31,7 @@ function bindReference(current, supplied) {
 }
 
 // Internal callers select a trusted scope once. No provider calls, status mapping or checkout side effects.
-function gatewayLifecycle(models, { provider, environment }) {
+function gatewayLifecycle(models, { provider, environment, verifyTransaction }) {
     if (!/^[a-z][a-z0-9_]{0,31}$/.test(reference(provider, 32)) || !['sandbox', 'live'].includes(environment)) {
         throw new Error('Invalid gateway scope');
     }
@@ -54,7 +54,10 @@ function gatewayLifecycle(models, { provider, environment }) {
     }
 
     function withAttempt(id, operation) {
-        return sequelize.transaction(async tx => operation(await locked(Attempt, { id, ...scope }, tx), tx));
+        return sequelize.transaction(async tx => {
+            if (verifyTransaction) await verifyTransaction(tx);
+            return operation(await locked(Attempt, { id, ...scope }, tx), tx);
+        });
     }
 
     function createAttempt({ paymentId, merchantInvoiceRef }) {

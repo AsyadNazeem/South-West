@@ -1,7 +1,20 @@
 'use strict';
 
 async function verifySandboxDatabaseIdentity(sequelize, env = process.env) {
-    if (require('./stagingEnvironment').requiresStagingProtection(env)) throw new Error('PAYABLE_SANDBOX_DATABASE_NOT_AUTHORIZED');
+    if (require('./stagingEnvironment').requiresStagingProtection(env)) {
+        const { payableStagingSdkEnabled } =
+            require('./payableStagingSdkGate');
+
+        if (!payableStagingSdkEnabled(env) ||
+            env.PAYABLE_SANDBOX_SETTLEMENT_ENABLED !== 'true') {
+            throw new Error('PAYABLE_SANDBOX_DATABASE_NOT_AUTHORIZED');
+        }
+
+        const { verifyStagingDatabaseIdentity } =
+            require('./stagingDatabaseIdentity');
+
+        return verifyStagingDatabaseIdentity(sequelize, env);
+    }
     const options = sequelize?.options;
     const host = String(options?.host || '').toLowerCase();
     const port = Number(options?.port || 3306);

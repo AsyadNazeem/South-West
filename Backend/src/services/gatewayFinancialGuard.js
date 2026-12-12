@@ -19,13 +19,15 @@ const validReference = value =>
     typeof value === 'string' &&
     /^[A-Za-z0-9_.:-]{1,150}$/.test(value);
 
+const verifiedStaging = Symbol('verified staging transaction');
+
 function evaluateGatewayFinancialState({
     order,
     payments,
     attempts,
     refunds,
     operation
-}) {
+}, verification) {
     if (!['fulfill', 'cancel', 'delete'].includes(operation)) {
         return deny('INVALID_OPERATION');
     }
@@ -100,7 +102,24 @@ function evaluateGatewayFinancialState({
             return deny('INVALID_GATEWAY_ATTEMPT');
         }
 
-        if (process.env.NODE_ENV === 'production' && attempt.environment !== 'live') {
+        const staging = require('../config/stagingEnvironment')
+            .requiresStagingProtection(process.env);
+
+        if (staging) {
+            const stagingSettlement =
+                require('../config/payableStagingSdkGate')
+                    .payableStagingSdkEnabled(process.env) &&
+                process.env.PAYABLE_SANDBOX_SETTLEMENT_ENABLED === 'true';
+
+            if (verification !== verifiedStaging || !stagingSettlement ||
+                attempt.environment !== 'sandbox' ||
+                attempt.provenance !== 'payable_sdk_sandbox') {
+                return deny('GATEWAY_ENVIRONMENT_MISMATCH');
+            }
+        } else if (
+            process.env.NODE_ENV === 'production' &&
+            attempt.environment !== 'live'
+        ) {
             return deny('GATEWAY_ENVIRONMENT_MISMATCH');
         }
 
@@ -262,13 +281,18 @@ function createGatewayFinancialGuard({ models } = {}) {
             })
             : [];
 
+        let verification;
+        if (attempts.length && require('../config/stagingEnvironment').requiresStagingProtection()) {
+            await require('../config/stagingDatabaseIdentity').verifyStagingDatabaseIdentity(models.sequelize, process.env, transaction);
+            verification = verifiedStaging;
+        }
         return evaluateGatewayFinancialState({
             order,
             payments,
             attempts,
             refunds,
             operation
-        });
+        }, verification);
     }
 
     return Object.freeze({ inspect });

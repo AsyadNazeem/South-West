@@ -5,7 +5,7 @@ import { createPaymentFlow } from './gatewayPaymentFlow.js'
 const customer = { type: 'customer' }
 
 const hosted =
-  'https://sandboxipgpayment.payable.lk/ipg/sandbox/payment?uid=test'
+  'https://sandboxipgpayment.payable.lk/ipg/sandbox/?uid=test'
 
 test('an unrelated pending order is preserved and the new checkout redirects once', async () => {
   const f = fixture()

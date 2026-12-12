@@ -5,7 +5,7 @@ import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/services/api'
 import { createPaymentFlow } from '@/services/gatewayPaymentFlow.js'
-import { GATEWAY_CUSTOMER_ENABLED } from '@/services/gatewayPayment.js'
+import { GATEWAY_CUSTOMER_ENABLED, STAGING_GATEWAY, readCardAvailability } from '@/services/gatewayPayment.js'
 import { analyticsItem, trackEventOncePerSession, trackPurchaseOnce } from '@/services/analytics'
 import CheckoutAddressForm from '@/components/CheckoutAddressForm.vue'
 import StockConfirmationDialog from '@/components/StockConfirmationDialog.vue'
@@ -132,7 +132,8 @@ const LOCAL_CARD_PREVIEW =
   import.meta.env.DEV &&
   ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
 
-const PAYMENT_METHODS = [
+const cardAvailable = ref(!STAGING_GATEWAY && GATEWAY_CUSTOMER_ENABLED)
+const PAYMENT_METHODS = computed(() => [
   {
     id: 'cod',
     value: 'cash',
@@ -174,14 +175,14 @@ const PAYMENT_METHODS = [
     available: true,
   },
 ].filter(method => method.value === 'card'
-  ? (GATEWAY_CUSTOMER_ENABLED || LOCAL_CARD_PREVIEW)
-  : isPaymentMethodEnabled(method.value))
+  ? (cardAvailable.value || LOCAL_CARD_PREVIEW)
+  : isPaymentMethodEnabled(method.value)))
 
-const paymentGroups = [...new Set(PAYMENT_METHODS.map(method => method.group))]
+const paymentGroups = computed(() => [...new Set(PAYMENT_METHODS.value.map(method => method.group))]
   .map(title => ({
     title,
-    methods: PAYMENT_METHODS.filter(method => method.group === title),
-  }))
+    methods: PAYMENT_METHODS.value.filter(method => method.group === title),
+  })))
 
 const selectedPaymentId = ref('cod')
 const showCardPayment = ref(false)
@@ -231,7 +232,7 @@ const failedLogos = reactive({})
 
 // The chosen method, only if it can currently be used.
 const paymentMethod = computed(() =>
-  PAYMENT_METHODS.find(
+  PAYMENT_METHODS.value.find(
     method => method.id === selectedPaymentId.value && method.available
   ) || null
 )
@@ -1372,6 +1373,9 @@ onBeforeUnmount(() => {
 })
 
 onMounted(loadCheckout)
+onMounted(async () => {
+  if (STAGING_GATEWAY) cardAvailable.value = await readCardAvailability(api)
+})
 </script>
 
 <template>

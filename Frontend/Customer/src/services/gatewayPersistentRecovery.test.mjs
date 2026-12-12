@@ -96,7 +96,7 @@ function fixture(options = {}) {
           attemptId: '20',
           status: 'awaiting_payment',
           paymentPage:
-            'https://sandboxipgpayment.payable.lk/ipg/sandbox/payment?uid=test'
+            'https://sandboxipgpayment.payable.lk/ipg/sandbox/?uid=test'
         }
       }
     },

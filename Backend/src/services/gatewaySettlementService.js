@@ -119,6 +119,10 @@ function createGatewaySettlement({ models, env = {} }) {
         GatewayPaymentAttempt: Attempt
     } = models;
 
+    const staging = require('../config/stagingEnvironment').requiresStagingProtection(env);
+    const verifyTransaction = transaction =>
+        require('../config/stagingDatabaseIdentity').verifyStagingDatabaseIdentity(sequelize, env, transaction);
+
     async function persistReconciliation(
         digest,
         result,
@@ -128,6 +132,7 @@ function createGatewaySettlement({ models, env = {} }) {
             return result;
         }
 
+        if (staging) await verifyTransaction(transaction);
         const rows = await sequelize.query(`
             SELECT id
             FROM gateway_payment_evidence
@@ -189,6 +194,7 @@ function createGatewaySettlement({ models, env = {} }) {
             throw new Error('Invalid evidence digest');
         }
 
+        if (staging && !actualSandboxEnabled) throw new Error('STAGING_SETTLEMENT_DISABLED');
         if (actualSandboxEnabled) await verifySandboxDatabaseIdentity(sequelize, env);
         else await assertDisposableDatabase(sequelize);
 
@@ -198,6 +204,7 @@ function createGatewaySettlement({ models, env = {} }) {
             sequelize,
             persistReconciliation,
             execute: async transaction => {
+                if (staging) await verifyTransaction(transaction);
                 const result = await (async () => {
                     const initial = await readEvidence(
                         digest,

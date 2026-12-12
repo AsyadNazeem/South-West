@@ -8,7 +8,21 @@ export function localGatewayEnabled(env, hostname) {
     ['127.0.0.1', 'localhost', '[::1]'].includes(hostname)
 }
 
-export const GATEWAY_CUSTOMER_ENABLED = localGatewayEnabled(
+export function stagingGatewayEnabled(env, origin) {
+  return env?.MODE === 'staging' && env.PROD === true &&
+    env.VITE_STAGING_SDK === 'true' && env.VITE_API_URL === 'https://api-staging.southwest.lk/api' &&
+    origin === 'https://staging.southwest.lk'
+}
+
+export async function readCardAvailability(api) {
+  try {
+    const response = await api.get('/gateway/availability')
+    return response.data?.card === true
+  } catch { return false }
+}
+
+export const STAGING_GATEWAY = stagingGatewayEnabled(import.meta.env, globalThis.location?.origin)
+export const GATEWAY_CUSTOMER_ENABLED = STAGING_GATEWAY || localGatewayEnabled(
   import.meta.env, globalThis.location?.hostname
 )
 
@@ -55,9 +69,9 @@ export function validateHostedPaymentUrl(value) {
     url.username ||
     url.password ||
     url.hash ||
-    !url.pathname.startsWith('/ipg/sandbox/') ||
-    !url.searchParams.get('uid') ||
-    url.searchParams.getAll('uid').length !== 1
+    !/^\/ipg\/sandbox\/?$/.test(url.pathname) ||
+    !/^[A-Za-z0-9_.:-]{1,150}$/.test(url.searchParams.get('uid') ?? '') ||
+    [...url.searchParams].length !== 1
   ) {
     throw gatewayError('INVALID_PAYMENT_URL')
   }

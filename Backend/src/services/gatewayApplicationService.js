@@ -299,6 +299,8 @@ function createGatewayApplication({
                     'provider',
                     'environment',
                     'status',
+                    'provenance',
+                    'merchant_invoice_ref',
                     'expected_amount',
                     'currency',
                     'provider_transaction_id'
@@ -332,6 +334,16 @@ function createGatewayApplication({
                         gatewayStatus = 'needs_reconciliation';
                     } else {
                         gatewayStatus = attempt.status;
+                        if (require('../config/stagingEnvironment').requiresStagingProtection(env)) {
+                            const conflicts = await models.sequelize.query(
+                                `SELECT 1 FROM gateway_reconciliation r JOIN gateway_payment_evidence e
+                                 ON e.provider = r.provider AND e.environment = r.environment AND e.event_digest = r.event_digest
+                                 WHERE r.evidence_kind = 'payment' AND e.provider = 'payable' AND e.environment = 'sandbox'
+                                 AND e.merchant_invoice_ref = :invoice LIMIT 1`,
+                                { type: 'SELECT', replacements: { invoice: attempt.merchant_invoice_ref }, transaction, logging: false }
+                            );
+                            if (conflicts.length || attempt.provenance !== 'payable_sdk_sandbox') gatewayStatus = 'needs_reconciliation';
+                        }
 
                         if (gatewayStatus === 'confirmed') {
                             const financialStates = [

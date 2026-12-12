@@ -7,7 +7,8 @@ const {
 
 async function verifyStagingDatabaseIdentity(
     sequelize,
-    env = process.env
+    env = process.env,
+    transaction
 ) {
     assertStagingConfiguration(env);
 
@@ -15,6 +16,7 @@ async function verifyStagingDatabaseIdentity(
     const config = sequelize?.config;
 
     if (
+        (transaction !== undefined && (!transaction || transaction.finished || transaction.sequelize !== sequelize)) ||
         !options ||
         !config ||
         !STAGING_IDENTITY.hosts.includes(options.host) ||
@@ -36,6 +38,7 @@ async function verifyStagingDatabaseIdentity(
             CURRENT_USER() AS authenticated_user,
             @@port AS server_port`,
         {
+            ...(transaction ? { transaction } : {}),
             type: 'SELECT',
             logging: false
         }

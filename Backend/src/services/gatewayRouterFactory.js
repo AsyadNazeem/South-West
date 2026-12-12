@@ -40,22 +40,26 @@ function createGatewayRouters({
 
     const sandboxEnabled = payableSandboxEnabled(env);
     const staging = requiresStagingProtection(env);
-    const customerEnabled = !staging && (testEnabled || sandboxEnabled);
+    const customerEnabled = staging
+        ? sandboxEnabled
+        : (testEnabled || sandboxEnabled);
 
     const adminEnabled = !staging &&
         env.PAYABLE_ADMIN_ENABLED === 'true';
 
     const customer = customerEnabled
         ? createGatewayApplicationRouter({
+            stagingAvailability: staging,
             enabled: true,
             customerAuth,
             application: createGatewayApplication({
                 models,
                 env,
-                fetchImpl: sandboxEnabled ? globalThis.fetch : testTransport
+                fetchImpl: testTransport ?? (sandboxEnabled ? globalThis.fetch : undefined)
             })
         })
         : createGatewayApplicationRouter({
+            stagingAvailability: staging,
             enabled: false
         });
 

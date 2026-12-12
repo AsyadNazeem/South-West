@@ -75,7 +75,7 @@ function createGatewayPaymentEvidence({
             ))
             .digest('hex');
 
-        await sequelize.query(`
+        const persist = transaction => sequelize.query(`
             INSERT INTO gateway_payment_evidence (
                 provider,
                 environment,
@@ -116,9 +116,18 @@ function createGatewayPaymentEvidence({
                 merchantKey: snapshot.merchantKey,
                 checkValue: snapshot.checkValue
             },
+            transaction,
             logging: false
         });
 
+        if (require('../config/stagingEnvironment').requiresStagingProtection(env)) {
+            await sequelize.transaction(async transaction => {
+                await require('../config/stagingDatabaseIdentity').verifyStagingDatabaseIdentity(sequelize, env, transaction);
+                await persist(transaction);
+            });
+        } else {
+            await persist();
+        }
         // No provider status is interpreted here.
         // No payment or order is marked paid.
         return {

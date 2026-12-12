@@ -114,7 +114,23 @@ function assertStagingRuntimeConfiguration(env = process.env) {
         throw new Error('STAGING_INVALID_CORS_ORIGINS');
     }
 
+    const stagingSdk = require('./payableStagingSdkGate')
+        .payableStagingSdkEnabled(env);
+
+    const sdkIntegrations = new Set([
+        'PAYABLE_STAGING_SDK_ENABLED',
+        'PAYABLE_ENABLED',
+        'PAYABLE_APPLICATION_ENABLED',
+        'PAYABLE_SDK_ENABLED',
+        'PAYABLE_SANDBOX_CHECKOUT_ENABLED'
+    ]);
+
+    if (stagingSdk) {
+        require('./payableConfig').readPayableConfig(env);
+    }
+
     const disabledIntegrations = [
+        'PAYABLE_STAGING_SDK_ENABLED',
         'PAYABLE_ENABLED',
         'PAYABLE_APPLICATION_ENABLED',
         'PAYABLE_SDK_ENABLED',
@@ -129,6 +145,13 @@ function assertStagingRuntimeConfiguration(env = process.env) {
     ];
 
     for (const name of disabledIntegrations) {
+        if (stagingSdk && (
+            sdkIntegrations.has(name) ||
+            name === 'PAYABLE_SANDBOX_SETTLEMENT_ENABLED'
+        )) {
+            continue;
+        }
+
         if (env[name] !== undefined && env[name] !== 'false') {
             throw new Error('STAGING_INTEGRATION_NOT_DISABLED_' + name);
         }
@@ -151,6 +174,11 @@ function assertStagingRuntimeConfiguration(env = process.env) {
     ];
 
     for (const name of prohibitedCredentials) {
+        if (stagingSdk &&
+            ['PAYABLE_MERCHANT_KEY', 'PAYABLE_MERCHANT_TOKEN'].includes(name)) {
+            continue;
+        }
+
         if (env[name]) {
             throw new Error('STAGING_CREDENTIAL_NOT_ALLOWED_' + name);
         }

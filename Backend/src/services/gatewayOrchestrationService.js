@@ -38,7 +38,14 @@ function createGatewayOrchestration({
         throw new Error('Explicit transport required');
     }
 
+    const staging = require('../config/stagingEnvironment')
+        .requiresStagingProtection(env);
+
     const useSdk = payableSandboxEnabled(env);
+
+    if (staging && !useSdk) {
+        throw new Error('STAGING_SDK_REQUIRED');
+    }
 
     const client = useSdk
         ? createPayableSdkService({ env, fetchImpl })
@@ -46,7 +53,9 @@ function createGatewayOrchestration({
 
     const lifecycle = gatewayLifecycle(models, {
         provider: 'payable',
-        environment: 'sandbox'
+        environment: 'sandbox',
+        verifyTransaction: staging ? transaction => require('../config/stagingDatabaseIdentity')
+            .verifyStagingDatabaseIdentity(models.sequelize, env, transaction) : undefined
     });
 
     const {
@@ -56,8 +65,10 @@ function createGatewayOrchestration({
         GatewayPaymentAttempt: Attempt
     } = models;
 
-    async function reserve(paymentId) {
+    async function reserve(paymentId, details) {
         return sequelize.transaction(async transaction => {
+            if (staging) await require('../config/stagingDatabaseIdentity')
+                .verifyStagingDatabaseIdentity(sequelize, env, transaction);
             const candidate = await Payment.findByPk(paymentId, {
                 transaction
             });
@@ -129,15 +140,15 @@ function createGatewayOrchestration({
                 String(amount / 100n) + '.' +
                 String(amount % 100n).padStart(2, '0');
 
+            const invoiceId = useSdk ? 'SW' + randomBytes(6).toString('hex') : randomUUID();
+            if (useSdk) client.buildPayload({ ...details, invoiceId, amount: expectedAmount });
             return Attempt.create({
                 provider: 'payable',
                 environment: 'sandbox',
                 provenance: useSdk ? 'payable_sdk_sandbox' : 'synthetic_test',
                 payment_id: payment.id,
                 order_id: order.id,
-                merchant_invoice_ref: useSdk
-                    ? 'SW' + randomBytes(6).toString('hex')
-                    : randomUUID(),
+                merchant_invoice_ref: invoiceId,
                 expected_amount: expectedAmount,
                 currency: 'LKR',
                 status: 'session_requested'
@@ -179,11 +190,17 @@ function createGatewayOrchestration({
 
         if (logo.protocol !== 'https:' ||
             logo.username || logo.password || logo.hash ||
-            logo.origin !== config.originDomain) {
+            logo.origin !== config.originDomain || logo.search ||
+            (staging && input.logoUrl !== env.PAYABLE_LOGO_URL)) {
             throw new Error('Invalid session logo URL');
         }
 
-        const attempt = await reserve(paymentId);
+        if (staging) {
+            await require('../config/stagingDatabaseIdentity')
+                .verifyStagingDatabaseIdentity(sequelize, env);
+        }
+
+        const attempt = await reserve(paymentId, input);
 
         try {
             const sessionInput = {
@@ -191,6 +208,11 @@ function createGatewayOrchestration({
                 invoiceId: attempt.merchant_invoice_ref,
                 amount: attempt.expected_amount
             };
+
+            if (staging) {
+                await require('../config/stagingDatabaseIdentity')
+                    .verifyStagingDatabaseIdentity(sequelize, env);
+            }
 
             const session = useSdk
                 ? await client.createSession(sessionInput)

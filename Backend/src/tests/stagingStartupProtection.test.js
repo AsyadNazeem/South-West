@@ -56,6 +56,8 @@ function runStartup(overrides = {}) {
             './config/sandboxEmailGate',
             './config/stagingEnvironment',
             './stagingEnvironment',
+            './payableStagingSdkGate',
+            './payableConfig',
             './config/stagingDatabaseIdentity'
         ]);
 
@@ -423,4 +425,130 @@ test('startup rejects duplicate authentication secrets', () => {
     assert.equal(result.status, 1);
     assert.match(result.stderr, /STAGING_DUPLICATE_AUTH_SECRET/);
     assert.doesNotMatch(result.stderr, /FILESYSTEM_VERIFICATION_REACHED/);
+});
+
+
+const stagingSdkEnv = Object.freeze({
+    PAYABLE_STAGING_SDK_ENABLED: 'true',
+    PAYABLE_SANDBOX_CALLBACK_ORIGIN: 'https://staging.southwest.lk',
+    PAYABLE_LOGO_URL: 'https://staging.southwest.lk/SWLogo.png',
+    PAYABLE_ENABLED: 'true',
+    PAYABLE_APPLICATION_ENABLED: 'true',
+    PAYABLE_SDK_ENABLED: 'true',
+    PAYABLE_SANDBOX_CHECKOUT_ENABLED: 'true',
+    PAYABLE_SANDBOX_SETTLEMENT_ENABLED: 'false',
+    PAYABLE_ENVIRONMENT: 'sandbox',
+    PAYABLE_LIVE_ENABLED: 'false',
+    PAYABLE_ADMIN_ENABLED: 'false',
+    PAYABLE_TEST_ACTUAL_SETTLEMENT: 'false',
+    LOCAL_CARD_PREVIEW: 'false',
+    PAYABLE_BASE_URL: 'https://sandboxipgpayment.payable.lk',
+    PAYABLE_CURRENCY: 'LKR',
+    PAYABLE_ORIGIN_DOMAIN: 'https://staging.southwest.lk',
+    PAYABLE_RETURN_URL:
+        'https://staging.southwest.lk/payment-result',
+    PAYABLE_WEBHOOK_URL:
+        'https://api-staging.southwest.lk/api/gateway/webhooks/payment',
+    PAYABLE_MERCHANT_KEY: 'synthetic-merchant-key',
+    PAYABLE_MERCHANT_TOKEN: 'synthetic-merchant-token'
+});
+
+test('authorized staging SDK passes initial startup protections', () => {
+    const result = runStartup(stagingSdkEnv);
+
+    assert.match(
+        result.stderr,
+        /FILESYSTEM_VERIFICATION_REACHED/
+    );
+
+    assert.match(
+        result.stderr,
+        /STARTUP_TEST_BOUNDARY_REACHED/
+    );
+});
+
+const invalidSdkConfigurations = {
+    DB_HOST: '127.0.0.1',
+    DB_PORT: undefined,
+    PAYABLE_CANCEL_URL: 'https://example.invalid/',
+    PAYABLE_LOGO_URL: 'https://staging.southwest.lk/SWLogo.png?extra=1',
+    PAYABLE_REFUND_WEBHOOK_URL: 'https://example.invalid/refund',
+    PAYABLE_SANDBOX_CALLBACK_ORIGIN: 'https://example.invalid',
+    PAYABLE_SANDBOX_SETTLEMENT_ENABLED: 'yes',
+    PAYABLE_CURRENCY: 'USD',
+    PAYABLE_STAGING_SDK_ENABLED: 'false',
+    PAYABLE_LIVE_ENABLED: 'true',
+    PAYABLE_ENVIRONMENT: 'live',
+    PAYABLE_ADMIN_ENABLED: 'true',
+    PAYABLE_TEST_ACTUAL_SETTLEMENT: 'true',
+    PAYABLE_BUSINESS_KEY: 'synthetic-business-key',
+    PAYABLE_BUSINESS_TOKEN: 'synthetic-business-token',
+    PAYABLE_MERCHANT_KEY: '',
+    PAYABLE_MERCHANT_TOKEN: '',
+    PAYABLE_BASE_URL: 'https://ipgpayment.payable.lk',
+    PAYABLE_ORIGIN_DOMAIN: 'https://southwest.lk',
+    PAYABLE_RETURN_URL: 'https://southwest.lk/payment-result',
+    PAYABLE_WEBHOOK_URL:
+        'https://api.southwest.lk/api/gateway/webhooks/payment',
+    SANDBOX_DISABLE_EMAILS: 'false',
+    DB_NAME: 'southwes_prod',
+    DB_USER: 'southwes_app',
+    MERCHANT_SYNC_ENABLED: 'true',
+    REVIEW_EMAIL_WORKER_ENABLED: 'true',
+    SMTP_PASS: 'synthetic-password',
+    GOOGLE_CLIENT_SECRET: 'synthetic-secret'
+};
+
+for (const [name, value] of Object.entries(invalidSdkConfigurations)) {
+    test('staging SDK startup rejects unsafe ' + name, () => {
+        const result = runStartup({
+            ...stagingSdkEnv,
+            [name]: value
+        });
+
+        assert.notEqual(result.status, 0);
+
+        assert.doesNotMatch(
+            result.stderr,
+            /FILESYSTEM_VERIFICATION_REACHED|STARTUP_TEST_BOUNDARY_REACHED|UNEXPECTED_MODULE_BLOCKED/
+        );
+
+        assert.match(
+            result.stderr,
+            /Error: (STAGING_|Invalid PAYable|Invalid PAYABLE_MERCHANT_(KEY|TOKEN))/
+        );
+    });
+}
+
+
+test('authorized staging SDK permits sandbox settlement', () => {
+    const result = runStartup({
+        ...stagingSdkEnv,
+        PAYABLE_SANDBOX_SETTLEMENT_ENABLED: 'true'
+    });
+
+    assert.match(
+        result.stderr,
+        /FILESYSTEM_VERIFICATION_REACHED/
+    );
+
+    assert.match(
+        result.stderr,
+        /STARTUP_TEST_BOUNDARY_REACHED/
+    );
+});
+
+test('staging settlement requires explicit SDK authorization', () => {
+    const result = runStartup({
+        ...stagingSdkEnv,
+        PAYABLE_STAGING_SDK_ENABLED: 'false',
+        PAYABLE_SANDBOX_SETTLEMENT_ENABLED: 'true'
+    });
+
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Error: STAGING_/);
+    assert.doesNotMatch(
+        result.stderr,
+        /FILESYSTEM_VERIFICATION_REACHED|STARTUP_TEST_BOUNDARY_REACHED/
+    );
 });

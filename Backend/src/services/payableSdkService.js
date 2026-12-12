@@ -1,26 +1,31 @@
 'use strict';
 
-const { createHash } = require('node:crypto');
+const { paymentSignature } = require('./payableSignatureService');
 
 const SANDBOX_ORIGIN =
     'https://sandboxipgpayment.payable.lk';
 
-function sha512(value) {
-    return createHash('sha512')
-        .update(value, 'utf8')
-        .digest('hex')
-        .toUpperCase();
-}
-
 function createPayableSdkService({
     env = process.env,
-    fetchImpl = globalThis.fetch
+    fetchImpl
 } = {}) {
 
     if (
+        typeof fetchImpl !== 'function' ||
         env.PAYABLE_SDK_ENABLED !== 'true' ||
         env.PAYABLE_ENVIRONMENT !== 'sandbox'
     ) {
+        throw new Error('PAYABLE_SDK_DISABLED');
+    }
+
+    const { requiresStagingProtection, STAGING_RUNTIME } =
+        require('../config/stagingEnvironment');
+
+    const staging = requiresStagingProtection(env);
+
+    if (staging &&
+        !require('../config/payableStagingSdkGate')
+            .payableStagingSdkEnabled(env)) {
         throw new Error('PAYABLE_SDK_DISABLED');
     }
 
@@ -46,7 +51,7 @@ function createPayableSdkService({
 
         if (
             typeof invoiceId !== 'string' ||
-            !/^[A-Za-z0-9-]{1,64}$/.test(invoiceId)
+            !/^[A-Za-z0-9-]{1,20}$/.test(invoiceId)
         ) {
             throw new Error('INVALID_INVOICE_ID');
         }
@@ -59,7 +64,9 @@ function createPayableSdkService({
             'customerMobilePhone',
             'customerEmail',
             'billingAddressStreet',
-            'billingAddressCity'
+            'billingAddressCity',
+            'billingAddressCountry',
+            'billingAddressPostcodeZip'
         ];
 
         const details = {};
@@ -69,7 +76,7 @@ function createPayableSdkService({
 
             if (
                 typeof value !== 'string' ||
-                !value.trim()
+                !value.trim() || /[\x00-\x1f\x7f]/.test(value)
             ) {
                 throw new Error(
                     'MISSING_FIELD_' + field
@@ -79,6 +86,11 @@ function createPayableSdkService({
             details[field] = value;
         }
 
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(details.customerEmail) ||
+            !/^[+0-9() -]+$/.test(details.customerMobilePhone) || !/\d/.test(details.customerMobilePhone) ||
+            !['lk','lka','sri lanka'].includes(details.billingAddressCountry.trim().toLowerCase())) {
+            throw new Error('INVALID_BILLING_DETAILS');
+        }
         const origin = new URL(
             env.PAYABLE_ORIGIN_DOMAIN
         );
@@ -108,6 +120,7 @@ function createPayableSdkService({
 
         if (
             returnUrl.origin !== origin.origin ||
+            logo.search || origin.search || (staging && details.logoUrl !== env.PAYABLE_LOGO_URL) ||
             logo.origin !== origin.origin
         ) {
             throw new Error('INVALID_MERCHANT_ORIGIN');
@@ -123,7 +136,10 @@ function createPayableSdkService({
         if (
             !env.PAYABLE_SANDBOX_CALLBACK_ORIGIN ||
             env.PAYABLE_SANDBOX_CALLBACK_ORIGIN !== returnUrl.origin ||
-            webhookUrl.origin !== returnUrl.origin ||
+            webhookUrl.origin !== (
+                staging ? STAGING_RUNTIME.apiOrigin : returnUrl.origin
+            ) ||
+            webhookUrl.search ||
             returnUrl.pathname !== '/payment-result' ||
             returnUrl.search ||
             returnUrl.hash
@@ -133,13 +149,7 @@ function createPayableSdkService({
 
         const currencyCode = 'LKR';
 
-        const checkValue = sha512([
-            merchantKey,
-            invoiceId,
-            amount,
-            currencyCode,
-            sha512(merchantToken)
-        ].join('|'));
+        const checkValue = paymentSignature({ merchantKey, invoiceId, amount, currencyCode }, merchantToken);
 
         return {
             ...details,
@@ -168,30 +178,36 @@ function createPayableSdkService({
 
         const payload = buildPayload(input);
 
-        const response = await fetchImpl(
-            SANDBOX_ORIGIN + '/ipg/sandbox',
-            {
-                method: 'POST',
-                redirect: 'error',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Accept: 'application/json'
-                },
-                body: JSON.stringify(payload),
-                signal: AbortSignal.timeout(15000)
-            }
-        );
-
+        let response;
+        try {
+            response = await fetchImpl(
+                SANDBOX_ORIGIN + '/ipg/sandbox',
+                {
+                    method: 'POST',
+                    redirect: 'error',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Accept: 'application/json'
+                    },
+                    body: JSON.stringify(payload),
+                    signal: AbortSignal.timeout(15000)
+                }
+            );
+        } catch {
+            throw new Error('PAYABLE_TRANSPORT_FAILED');
+        }
+        if (!response || response.redirected) throw new Error('PAYABLE_SESSION_RESPONSE_INVALID');
         if (!response.ok) {
             throw new Error(
                 'PAYABLE_HTTP_' + response.status
             );
         }
 
-        const data = await response.json();
+        let data;
+        try { data = await response.json(); } catch { throw new Error('PAYABLE_SESSION_RESPONSE_INVALID'); }
 
-        if (data.status !== 'PENDING' ||
-            typeof data.uid !== 'string' || !data.uid.trim() ||
+        if (!data || data.status !== 'PENDING' ||
+            typeof data.uid !== 'string' || !/^[A-Za-z0-9_.:-]{1,150}$/.test(data.uid) ||
             typeof data.statusIndicator !== 'string' ||
             !data.statusIndicator.trim() ||
             typeof data.paymentPage !== 'string') {
@@ -200,6 +216,7 @@ function createPayableSdkService({
             );
         }
 
+        if (!URL.canParse(data.paymentPage)) throw new Error('UNTRUSTED_PAYMENT_PAGE');
         const page = new URL(data.paymentPage);
 
         if (
@@ -208,7 +225,7 @@ function createPayableSdkService({
             page.username ||
             page.password ||
             page.hash ||
-            page.searchParams.getAll('uid').length !== 1 ||
+            [...page.searchParams].length !== 1 ||
             page.searchParams.get('uid') !== data.uid
         ) {
             throw new Error(

@@ -25,7 +25,7 @@ const guest = {
 }
 
 const hosted =
-  'https://sandboxipgpayment.payable.lk/ipg/sandbox/payment?uid=test-uid'
+  'https://sandboxipgpayment.payable.lk/ipg/sandbox/?uid=test-uid'
 
 function fixture() {
   const calls = []
@@ -271,5 +271,31 @@ test('refund statuses remain distinct from payment success', () => {
       orderPaymentStatus: state,
       gatewayStatus: 'confirmed'
     }), state)
+  }
+})
+
+test('staging SDK requires an opted-in production build and exact staging origins', async () => {
+  const { stagingGatewayEnabled, readCardAvailability } = await import('./gatewayPayment.js')
+  const env = { MODE:'staging', PROD:true, VITE_STAGING_SDK:'true', VITE_API_URL:'https://api-staging.southwest.lk/api' }
+  const origin = 'https://staging.southwest.lk'
+  assert.equal(stagingGatewayEnabled(env,origin),true)
+  for (const override of [{ MODE:'production' },{ PROD:false },{ VITE_STAGING_SDK:'false' },{ VITE_API_URL:'/api' }]) {
+    assert.equal(stagingGatewayEnabled({...env,...override},origin),false)
+  }
+  assert.equal(stagingGatewayEnabled(env,'https://southwest.lk'),false)
+  const availability = card => readCardAvailability({ get: async path => {
+    assert.equal(path,'/gateway/availability')
+    return {data:{card}}
+  }})
+  assert.equal(await availability(true),true)
+  for (const value of ['true',false,null]) assert.equal(await availability(value),false)
+  assert.equal(await readCardAvailability({get:async()=>{throw Error('offline')}}),false)
+})
+
+test('hosted SDK redirects accept only the sandbox page with one UID', () => {
+  const base='https://sandboxipgpayment.payable.lk/ipg/sandbox'
+  for(const path of ['', '/']) assert.equal(validateHostedPaymentUrl(base+path+'?uid=fixture'),base+path+'?uid=fixture')
+  for(const suffix of ['/other?uid=x','/?uid=x&uid=x','/?uid=x&target=y','/?uid=x#fragment','/?uid=%20']) {
+    assert.throws(()=>validateHostedPaymentUrl(base+suffix),/INVALID_PAYMENT_URL/)
   }
 })

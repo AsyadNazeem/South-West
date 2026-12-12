@@ -12,11 +12,12 @@ const publicSettings = {
   VITE_PAYABLE_SANDBOX: 'false',
 }
 
-export function stagingBuild() {
+export function stagingBuild({ customerSdk = false } = {}) {
+  const settings = { ...publicSettings, VITE_STAGING_SDK: String(customerSdk) }
   return {
     envDir: false,
     envPrefix: [],
-    define: Object.fromEntries(Object.entries(publicSettings).map(([key, value]) =>
+    define: Object.fromEntries(Object.entries(settings).map(([key, value]) =>
       ['import.meta.env.' + key, JSON.stringify(value)])),
     publicDir: 'public',
     build: { outDir: 'dist-staging', copyPublicDir: false },

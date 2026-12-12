@@ -34,4 +34,4 @@ export default defineConfig(({ isSsrBuild, mode }) => mergeConfig({
       },
     },
   },
-}, mode === 'staging' ? stagingBuild() : {}))
+}, mode === 'staging' ? stagingBuild({ customerSdk: process.env.SW_STAGING_SDK === 'true' }) : {}))

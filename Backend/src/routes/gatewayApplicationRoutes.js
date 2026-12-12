@@ -7,10 +7,17 @@ function createGatewayApplicationRouter({
     application,
     customerAuth,
     enabled = false,
+    stagingAvailability = false,
     requestLimit = 60,
     recoveryIssueLimit = 10
 } = {}) {
     const router = express.Router();
+
+    if (stagingAvailability) {
+        router.get('/availability', (_req, res) => {
+            res.set('Cache-Control', 'no-store').json({ card: enabled === true });
+        });
+    }
 
     router.use((req, res, next) => {
         res.set('Cache-Control', 'no-store');
