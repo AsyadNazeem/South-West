@@ -316,7 +316,7 @@ if (!variant.is_active) {
         const newQuantity =
             Number(stock.quantity_on_hand) + quantityChange;
 
-        if (newQuantity < 0) {
+        if (newQuantity < Number(stock.quantity_reserved)) {
             await transaction.rollback();
 
             return res.status(400).json({

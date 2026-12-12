@@ -401,6 +401,31 @@ const updateInventoryStock = async (req, res) => {
       });
     }
 
+    if (
+      req.body.quantity_reserved !== undefined ||
+      req.body.is_active === false
+    ) {
+      const [reservations] = await sequelize.query(`
+        SELECT id
+        FROM order_stock_reservations
+        WHERE stock_id = :stockId
+          AND status = 'reserved'
+        LIMIT 1
+        FOR UPDATE
+      `, {
+        replacements: { stockId: stock.id },
+        transaction
+      });
+
+      if (reservations.length > 0) {
+        await transaction.rollback();
+
+        return res.status(409).json({
+          message: "Stock has active payment reservations"
+        });
+      }
+    }
+
     const { quantity_reserved, reorder_level, reorder_quantity, is_active } =
       req.body;
 

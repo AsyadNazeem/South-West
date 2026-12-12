@@ -456,7 +456,14 @@ const canPlaceOrder = computed(() => {
 const steps = computed(() => [
   { label: directPurchase.value ? 'Buy Now' : 'Cart', state: 'done' },
   { label: 'Checkout', state: order.value ? 'done' : 'current' },
-  { label: 'Confirmation', state: order.value ? 'done' : 'upcoming' },
+  {
+    label: order.value?.payment_method === 'card'
+      ? 'Payment verification'
+      : 'Confirmation',
+    state: order.value
+      ? (order.value.payment_method === 'card' ? 'current' : 'done')
+      : 'upcoming'
+  },
 ])
 
 // --------------------------------------------------
@@ -1383,7 +1390,7 @@ onMounted(async () => {
     <header class="checkout-hero">
       <div class="checkout-container">
         <p class="eyebrow">SOUTH WEST STORE</p>
-        <h1>{{ order ? 'Order confirmed' : 'Checkout' }}</h1>
+        <h1>{{ !order ? 'Checkout' : order.payment_method === 'card' ? (error ? 'Payment incomplete' : 'Payment pending') : 'Order confirmed' }}</h1>
 
         <ol class="stepper" aria-label="Checkout progress">
           <li
@@ -1433,7 +1440,7 @@ onMounted(async () => {
   class="panel"
 >
   <p v-if="error" role="alert">{{ error }}</p>
-  <p v-else role="status">Redirecting to secure payment...</p>
+  <p v-else role="status">{{ submitting ? 'Redirecting to secure payment...' : 'Your order is awaiting payment verification.' }}</p>
   <RouterLink
     v-if="error && order?.id"
     :to="{ name: 'payment-result', query: { orderId: String(order.id) } }"

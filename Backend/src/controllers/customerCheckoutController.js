@@ -1421,6 +1421,18 @@ const stocks = stocksByVariant.get(String(entry.variantId)) || [];
         const paymentReference = generateReference('SWP');
 
         // Create the order.
+
+        if (payment_method === 'card') {
+            const customer = await db.Customer.findByPk(customerId, { transaction });
+            const error = require('../utils/cardCheckoutDetails')
+                .validateCardCheckoutDetails(
+                    useShippingAsBilling ? address : billing_address,
+                    customer?.email
+                );
+
+            if (error) throw createCheckoutError(error, 400);
+        }
+
         const order = await Order.create({
             order_number: orderNumber,
             invoice_number: invoiceNumber,
@@ -1544,6 +1556,32 @@ const stocks = stocksByVariant.get(String(entry.variantId)) || [];
                 const deduction = Math.min(available, remaining);
 
                 if (deduction <= 0) continue;
+
+                if (payment_method === 'card') {
+                    await stock.update({
+                        quantity_reserved:
+                            Number(stock.quantity_reserved) + deduction
+                    }, { transaction });
+
+                    await sequelize.query(`
+                        INSERT INTO order_stock_reservations
+                            (order_id, stock_id, quantity, status)
+                        VALUES
+                            (:orderId, :stockId, :quantity, 'reserved')
+                        ON DUPLICATE KEY UPDATE
+                            quantity = quantity + VALUES(quantity)
+                    `, {
+                        replacements: {
+                            orderId: order.id,
+                            stockId: stock.id,
+                            quantity: deduction
+                        },
+                        transaction
+                    });
+
+                    remaining -= deduction;
+                    continue;
+                }
 
                 await stock.update({
                     quantity_on_hand:

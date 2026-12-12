@@ -577,6 +577,19 @@ exports.updateOrderStatus = async (req, res) => {
             }
         }
 
+        if (
+            nextStatus === 'cancelled' &&
+            financialDecision.reason === 'PAYMENT_NOT_INITIATED'
+        ) {
+            await require(
+                '../services/gatewayStockReservationService'
+            ).releaseReservations({
+                models: require('../models'),
+                order,
+                transaction
+            });
+        }
+
         await order.update(
             { status: nextStatus },
             { transaction, fields: ['status'] }

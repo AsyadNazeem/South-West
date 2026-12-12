@@ -1677,6 +1677,17 @@ async function checkoutGuest(req, res) {
         const invoiceNumber = generateReference('SWI');
         const paymentReference = generateReference('SWP');
 
+
+        if (paymentMethod === 'card') {
+            const error = require('../utils/cardCheckoutDetails')
+                .validateCardCheckoutDetails(
+                    useShippingAsBilling ? address : billingAddress,
+                    email
+                );
+
+            if (error) throw createCheckoutError(error, 400);
+        }
+
         const order = await Order.create({
             order_number: orderNumber,
             invoice_number: invoiceNumber,
@@ -1794,6 +1805,32 @@ async function checkoutGuest(req, res) {
                 const deduction = Math.min(available, remaining);
 
                 if (deduction <= 0) continue;
+
+                if (paymentMethod === 'card') {
+                    await stock.update({
+                        quantity_reserved:
+                            Number(stock.quantity_reserved) + deduction
+                    }, { transaction });
+
+                    await sequelize.query(`
+                        INSERT INTO order_stock_reservations
+                            (order_id, stock_id, quantity, status)
+                        VALUES
+                            (:orderId, :stockId, :quantity, 'reserved')
+                        ON DUPLICATE KEY UPDATE
+                            quantity = quantity + VALUES(quantity)
+                    `, {
+                        replacements: {
+                            orderId: order.id,
+                            stockId: stock.id,
+                            quantity: deduction
+                        },
+                        transaction
+                    });
+
+                    remaining -= deduction;
+                    continue;
+                }
 
                 await stock.update({
                     quantity_on_hand:

@@ -401,6 +401,18 @@ function createGatewaySettlement({ models, env = {} }) {
 
                     const invoice = await invoiceSettlement.lockInvoice({ models, order, payment, transaction });
                     if (!invoice) return reconciliation('INVOICE_ASSOCIATION_CONFLICT');
+                    if (actualSandboxEnabled) {
+                        const reservationError = await require(
+                            './gatewayStockReservationService'
+                        ).consumeReservations({
+                            models, order, transaction
+                        });
+
+                        if (reservationError) {
+                            return reconciliation(reservationError);
+                        }
+                    }
+
                     await invoiceSettlement.recordPaid({ sequelize, invoice, payment, transaction });
 
                     await attempt.update({
