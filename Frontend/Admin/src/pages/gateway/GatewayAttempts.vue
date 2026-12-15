@@ -76,3 +76,82 @@ function changePage(nextPage) {
   />
 </section>
 </template>
+
+<style scoped>
+.gateway-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-lg);
+  width: 100%;
+  font-family: var(--font-family);
+}
+
+/* =========================
+   Page Header
+   ========================= */
+
+.page-header {
+  margin-bottom: calc(var(--spacing-2xl) - var(--spacing-lg));
+}
+
+.page-header .eyebrow {
+  margin-bottom: 6px;
+  color: var(--color-primary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.page-header h1 {
+  color: var(--color-text-primary);
+  font-size: var(--font-size-2xl);
+  font-weight: var(--font-weight-bold);
+}
+
+.page-header p:not(.eyebrow) {
+  max-width: 720px;
+  margin-top: 5px;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-md);
+  line-height: 1.6;
+}
+
+/* =========================
+   Cards and status messages
+   ========================= */
+
+.panel {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.gateway-page > p[role="status"]:not(.panel) {
+  margin: 0;
+  padding: 12px var(--spacing-lg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-hover-bg);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+}
+
+.empty-state {
+  margin: 0;
+  padding: 50px var(--spacing-xl);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  text-align: center;
+}
+
+.error {
+  margin: 0;
+  padding: var(--spacing-md) var(--spacing-lg);
+  border-color: transparent;
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  font-size: var(--font-size-sm);
+}
+</style>

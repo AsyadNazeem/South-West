@@ -46,3 +46,153 @@ const integrationLabels = {
   </template>
 </section>
 </template>
+
+<style scoped>
+.gateway-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-lg);
+  width: 100%;
+  font-family: var(--font-family);
+}
+
+/* =========================
+   Page Header
+   ========================= */
+
+.page-header {
+  margin-bottom: calc(var(--spacing-2xl) - var(--spacing-lg));
+}
+
+.page-header .eyebrow {
+  margin-bottom: 6px;
+  color: var(--color-primary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.page-header h1 {
+  color: var(--color-text-primary);
+  font-size: var(--font-size-2xl);
+  font-weight: var(--font-weight-bold);
+}
+
+.page-header p:not(.eyebrow) {
+  max-width: 720px;
+  margin-top: 5px;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-md);
+  line-height: 1.6;
+}
+
+/* =========================
+   Cards and status messages
+   ========================= */
+
+.panel {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.gateway-page > p[role="status"]:not(.panel) {
+  margin: 0;
+  padding: 12px var(--spacing-lg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-hover-bg);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+}
+
+.empty-state {
+  margin: 0;
+  padding: 50px var(--spacing-xl);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  text-align: center;
+}
+
+.error {
+  margin: 0;
+  padding: var(--spacing-md) var(--spacing-lg);
+  border-color: transparent;
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  font-size: var(--font-size-sm);
+}
+
+/* =========================
+   Settings list
+   ========================= */
+
+.panel > dl {
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) minmax(0, 1.2fr);
+  margin: 0;
+  padding: 4px var(--spacing-xl);
+}
+
+.panel > dl > dt,
+.panel > dl > dd {
+  margin: 0;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--color-border-light);
+}
+
+.panel > dl > dt {
+  padding-right: var(--spacing-lg);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.panel > dl > dd {
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.panel > dl > :nth-last-child(-n + 2) {
+  border-bottom: 0;
+}
+
+/* Read-only note */
+.panel > dl + p {
+  margin: 0;
+  padding: 14px var(--spacing-xl);
+  border-top: 1px solid var(--color-border-light);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  background: var(--color-hover-bg);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+}
+
+@media (max-width: 700px) {
+  .panel > dl {
+    grid-template-columns: 1fr;
+    padding: 4px var(--spacing-lg);
+  }
+
+  .panel > dl > dt {
+    padding: 14px 0 0;
+    border-bottom: 0;
+  }
+
+  .panel > dl > dd {
+    padding: 2px 0 14px;
+  }
+
+  .panel > dl > dd:last-of-type {
+    border-bottom: 0;
+  }
+
+  .panel > dl + p {
+    padding: 14px var(--spacing-lg);
+  }
+}
+</style>

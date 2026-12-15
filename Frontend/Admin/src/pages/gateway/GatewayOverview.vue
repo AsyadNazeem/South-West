@@ -75,3 +75,174 @@ const backlogMetrics = {
   </template>
 </section>
 </template>
+
+<style scoped>
+.gateway-page {
+  width: 100%;
+  font-family: var(--font-family);
+}
+
+/* =========================
+   Page Header
+   ========================= */
+
+.page-header {
+  margin-bottom: var(--spacing-2xl);
+}
+
+.page-header .eyebrow {
+  margin-bottom: 6px;
+  color: var(--color-primary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.page-header h1 {
+  font-size: var(--font-size-2xl);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-text-primary);
+}
+
+.page-header p:not(.eyebrow) {
+  max-width: 720px;
+  margin-top: 5px;
+  font-size: var(--font-size-md);
+  line-height: 1.6;
+  color: var(--color-text-secondary);
+}
+
+/* =========================
+   Shared card look
+   ========================= */
+
+.panel {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+/* =========================
+   Status messages
+   ========================= */
+
+.gateway-page > p[role="status"]:not(.panel) {
+  margin: var(--spacing-lg) 0;
+  padding: 12px var(--spacing-lg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-hover-bg);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+}
+
+.empty-state {
+  margin-top: var(--spacing-lg);
+  padding: 50px var(--spacing-xl);
+  text-align: center;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.error {
+  margin-top: var(--spacing-lg);
+  padding: var(--spacing-md) var(--spacing-lg);
+  border-color: transparent;
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  font-size: var(--font-size-sm);
+}
+
+/* =========================
+   Overview sections
+   ========================= */
+
+.overview {
+  display: grid;
+  gap: var(--spacing-md);
+  margin-top: var(--spacing-xl);
+}
+
+.overview h2 {
+  margin-top: var(--spacing-lg);
+  padding-left: 12px;
+  border-left: 3px solid var(--color-primary);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-bold);
+  line-height: 1.3;
+}
+
+.overview h2:first-child {
+  margin-top: 0;
+}
+
+.overview > p {
+  max-width: 760px;
+  margin-top: -6px;
+  padding-left: 15px;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+}
+
+/* =========================
+   Metric cards
+   ========================= */
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: var(--spacing-lg);
+}
+
+.metric {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  min-width: 0;
+  padding: var(--spacing-lg);
+}
+
+.metric p {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+}
+
+.metric strong {
+  color: var(--color-text-primary);
+  font-size: 22px;
+  font-weight: var(--font-weight-bold);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+/* =========================
+   Responsive
+   ========================= */
+
+@media (max-width: 700px) {
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--spacing-md);
+  }
+
+  .metric {
+    padding: var(--spacing-md);
+  }
+
+  .metric strong {
+    font-size: 19px;
+  }
+}
+
+@media (max-width: 420px) {
+  .metrics {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
