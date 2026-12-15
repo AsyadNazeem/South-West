@@ -60,7 +60,8 @@ test('gateway checkout routes through settlement on disposable MySQL', {
         '20261212143000-create-order-stock-reservations',
         '20261215100000-add-gateway-outbox-delivery-metadata',
         '20261215110000-create-gateway-refund-requests',
-        '20261215120000-add-gateway-notification-manual-retry'
+        '20261215120000-add-gateway-notification-manual-retry',
+        '20261215130000-add-payable-direct-attempt-provenance'
     ]) {
         await require('../migrations/' + migration).up(q, DataTypes);
     }
@@ -527,7 +528,7 @@ test('gateway checkout routes through settlement on disposable MySQL', {
         assert.equal(Number(stock.quantity_reserved), reserved);
     });
 
-    await t.test('fixture-signed status 1 cannot settle a disposable SDK-provenance record', async () => {
+    await t.test('fixture-signed status 1 cannot settle either genuine transport provenance', async () => {
         const { id, headers, route } = await prepare('registered');
         const { attemptId } = await request(route + '/session', { headers, body: {} });
         const attempt = await models.GatewayPaymentAttempt.findByPk(attemptId);
@@ -539,7 +540,14 @@ test('gateway checkout routes through settlement on disposable MySQL', {
         const physical = before.quantity_on_hand;
         const reserved = before.quantity_reserved;
         await callback(frame);
-        assert.equal((await settlement.settle(await digest(frame))).reason, 'UNMAPPED_PROVIDER_STATUS');
+        const key = await digest(frame);
+        assert.equal((await settlement.settle(key)).reason, 'UNMAPPED_PROVIDER_STATUS');
+        await attempt.update({ provenance: 'payable_direct_sandbox' });
+        const direct = await request('/gateway-admin/operations/attempts?provenance=payable_direct_sandbox',
+            { headers: admin });
+        assert.deepEqual(direct.rows.map(row => row.provenance), ['payable_direct_sandbox']);
+        assert.equal((await settlement.settle(key)).reason, 'UNMAPPED_PROVIDER_STATUS');
+        await attempt.update({ provenance: 'payable_sdk_sandbox' });
         assert.equal((await models.Order.findByPk(id)).payment_status, 'unpaid');
         await stock.reload();
         assert.equal(stock.quantity_on_hand, physical);

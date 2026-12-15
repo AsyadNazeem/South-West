@@ -1,5 +1,6 @@
 'use strict';
 
+const { payableTransport } = require('./payableTransport');
 const { requiresStagingProtection } = require('./stagingEnvironment');
 
 function httpsUrl(value) {
@@ -11,16 +12,17 @@ function httpsUrl(value) {
     return url;
 }
 
-function readConfig(env, sdkOnly, requireRefundWebhook = false) {
+function readConfig(env, sdkOnly, requireRefundWebhook = false, checkout = false) {
     const staging = requiresStagingProtection(env);
     if (env.PAYABLE_ENABLED !== 'true' ||
-        (staging && (!sdkOnly || !require('./payableStagingSdkGate').payableStagingSdkEnabled(env)))) {
+        (staging && !(sdkOnly ? require('./payableStagingSdkGate').payableStagingSdkEnabled(env)
+            : checkout && require('./payableStagingSdkGate').payableStagingDirectApiEnabled(env)))) {
         return Object.freeze({ enabled: false });
     }
 
     const environment = env.PAYABLE_ENVIRONMENT;
     if ((sdkOnly && (environment !== 'sandbox' || env.PAYABLE_LIVE_ENABLED !== 'false' ||
-        env.PAYABLE_SDK_ENABLED !== 'true')) || !['sandbox', 'live'].includes(environment) ||
+        payableTransport(env) !== 'jsdk')) || !['sandbox', 'live'].includes(environment) ||
         (environment === 'live' && env.PAYABLE_LIVE_ENABLED !== 'true')) {
         throw new Error('Invalid or disabled PAYable environment');
     }
@@ -44,7 +46,7 @@ function readConfig(env, sdkOnly, requireRefundWebhook = false) {
         returnUrl: httpsUrl(env.PAYABLE_RETURN_URL).href,
         cancelUrl: env.PAYABLE_CANCEL_URL ? httpsUrl(env.PAYABLE_CANCEL_URL).href : undefined,
         webhookUrl: httpsUrl(env.PAYABLE_WEBHOOK_URL).href,
-        ...(!sdkOnly && (requireRefundWebhook || env.PAYABLE_REFUND_WEBHOOK_URL)
+        ...(!sdkOnly && !checkout && (requireRefundWebhook || env.PAYABLE_REFUND_WEBHOOK_URL)
             ? { refundWebhookUrl: httpsUrl(env.PAYABLE_REFUND_WEBHOOK_URL).href } : {})
     };
     // Keep credentials out of ordinary inspection, object spread and JSON logging.
@@ -64,7 +66,7 @@ function readConfig(env, sdkOnly, requireRefundWebhook = false) {
         }
         Object.defineProperty(config, name, { value });
     }
-    if (sdkOnly) {
+    if (sdkOnly || (checkout && staging)) {
         const logo = httpsUrl(env.PAYABLE_LOGO_URL);
         const reservedLocalHosts = [
             'southwest.lk', 'www.southwest.lk', 'api.southwest.lk', 'admin.southwest.lk',
@@ -80,7 +82,7 @@ function readConfig(env, sdkOnly, requireRefundWebhook = false) {
             config.webhookUrl !== webhookOrigin + '/api/gateway/webhooks/payment' ||
             (config.cancelUrl && config.cancelUrl !== config.returnUrl) ||
             logo.origin !== callbackOrigin || /[?#]/.test(env.PAYABLE_LOGO_URL)) {
-            throw new Error('Invalid PAYable SDK callback configuration');
+            throw new Error(sdkOnly ? 'Invalid PAYable SDK callback configuration' : 'Invalid PAYable Direct API callback configuration');
         }
         config.logoUrl = logo.href;
     }
@@ -92,8 +94,8 @@ function readPayableConfig(env = process.env) {
     return readConfig(env, false, true);
 }
 
-function readPayableDirectConfig(env = process.env) {
-    return readConfig(env, false);
+function readPayableDirectConfig(env = process.env, { checkout = false } = {}) {
+    return readConfig(env, false, false, checkout);
 }
 
 function readPayableSdkConfig(env = process.env) {
@@ -101,7 +103,9 @@ function readPayableSdkConfig(env = process.env) {
 }
 
 function readGatewayPaymentConfig(env = process.env) {
-    if (env.PAYABLE_SDK_ENABLED !== 'true') return readPayableDirectConfig(env);
+    const transport = payableTransport(env);
+    if (transport === 'direct_api') return readPayableDirectConfig(env, { checkout: true });
+    if (transport !== 'jsdk') return Object.freeze({ enabled: false });
     if (!require('./payableSandboxGate').payableSandboxEnabled(env)) {
         return Object.freeze({ enabled: false });
     }

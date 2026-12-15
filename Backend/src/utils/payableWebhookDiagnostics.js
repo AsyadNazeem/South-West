@@ -1,7 +1,7 @@
 'use strict';
 
 const {
-    payableStagingSdkEnabled
+    payableStagingSdkEnabled, payableStagingDirectApiEnabled
 } = require('../config/payableStagingSdkGate');
 
 const events = new Set([
@@ -29,7 +29,7 @@ const events = new Set([
 function trace(event, env = process.env, status) {
     try {
         if (!events.has(event) ||
-            !payableStagingSdkEnabled(env)) {
+            !(payableStagingSdkEnabled(env) || payableStagingDirectApiEnabled(env))) {
             return;
         }
 

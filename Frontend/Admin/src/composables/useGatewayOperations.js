@@ -15,7 +15,7 @@ const backlogSections = ['unresolved', 'reconciliation', 'notifications', 'refun
 const filterSelects = {
   paymentStatus: ['unpaid', 'pending', 'authorized', 'partially_paid', 'paid', 'failed', 'cancelled', 'refunded', 'partially_refunded'],
   attemptStatus: ['not_started', 'created', 'session_requested', 'awaiting_payment', 'confirmed', 'unknown', 'failed', 'cancelled', 'expired'],
-  customer: ['registered', 'guest'], provenance: ['legacy_unknown', 'payable_sdk_sandbox', 'synthetic_test', 'live_provider'],
+  customer: ['registered', 'guest'], provenance: ['legacy_unknown', 'payable_sdk_sandbox', 'payable_direct_sandbox', 'synthetic_test', 'live_provider'],
   notification: ['pending', 'sent', 'processing', 'retry_scheduled', 'exhausted', 'acceptance_unknown',
     'recipient_invalid', 'recipient_changed', 'recipient_rejected', 'reconciliation_required', 'render_failed', 'document_unavailable'],
   reconciliation: ['required', 'clear']
@@ -44,7 +44,7 @@ const supportsBacklog = computed(() => backlogSections.includes(section.value))
 const sectionFilters = computed(() => section.value === 'unresolved' ? {
   ...filterSelects, environment: ['sandbox', 'unclassified'], inactivity: ['inactive', 'recent'],
   reservationState: ['none', 'reserved', 'released', 'consumed', 'mixed'], age: Object.keys(ageLabels),
-  provenance: ['payable_sdk_sandbox', 'synthetic_test', 'legacy_unknown', 'unclassified']
+  provenance: ['payable_sdk_sandbox', 'payable_direct_sandbox', 'synthetic_test', 'legacy_unknown', 'unclassified']
 } : filterSelects)
 const advanced = computed(() => !['overview', 'audit', 'integration'].includes(section.value))
 const canReview = computed(() => hasPermission('payments.update'))
@@ -82,6 +82,9 @@ function display(key, value) {
     return minutes >= 1440 ? Math.floor(minutes / 1440) + ' d ' + Math.floor(minutes % 1440 / 60) + ' h'
       : minutes >= 60 ? Math.floor(minutes / 60) + ' h ' + minutes % 60 + ' min' : minutes + ' min'
   }
+  if (key === 'transport') return ({ jsdk: 'PAYable JSDK', sdk: 'PAYable JSDK',
+    direct_api: 'PAYable Direct API', invalid: 'Invalid configuration' })[value] ?? value
+  if (key === 'provenance' && value === 'payable_direct_sandbox') return 'PAYable Direct API sandbox'
   if (key === 'notificationStatus' && value === 'sent') return 'Accepted by transport'
   if (['amount', 'expectedAmount', 'settledValue', 'syntheticSettledValue', 'unresolvedSdkValue', 'total', 'balance',
     'originalAmount', 'refundAmount', 'completedAmount',

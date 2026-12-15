@@ -118,7 +118,7 @@ test('compiled admin gateway navigation, details, filters and operational review
       hasMore: false
     },
     notifications: { rows: [payment], hasMore: false },
-    integration: { application: 'development', environment: 'sandbox', transport: 'sdk',
+    integration: { application: 'development', environment: 'sandbox', transport: 'direct_api',
       applicationEnabled: true, merchantCredentialsPresent: true, authoritativeInquiryAvailable: false }
   }
   const paths = []
@@ -401,6 +401,7 @@ test('compiled admin gateway navigation, details, filters and operational review
   await capture('gateway-audit')
   await page.getByRole('link', { name: 'Integration Status', exact: true }).click()
   await page.getByText('Authoritative provider inquiry', { exact: true }).waitFor()
+  await page.getByText('PAYable Direct API', { exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: /connection|provider status/i }).count(), 0)
   await capture('gateway-integration')
 })

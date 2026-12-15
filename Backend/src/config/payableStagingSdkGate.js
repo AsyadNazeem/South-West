@@ -5,15 +5,15 @@ const {
     STAGING_RUNTIME
 } = require('./stagingEnvironment');
 
-function payableStagingSdkEnabled(env = process.env) {
+const { payableTransport } = require('./payableTransport');
+
+function stagingPayableSandboxBase(env) {
     return (
         hasStagingDatabaseConfiguration(env) &&
         env.DB_HOST === 'localhost' &&
         env.DB_PORT === '3306' &&
-        env.PAYABLE_STAGING_SDK_ENABLED === 'true' &&
         env.PAYABLE_ENABLED === 'true' &&
         env.PAYABLE_APPLICATION_ENABLED === 'true' &&
-        env.PAYABLE_SDK_ENABLED === 'true' &&
         env.PAYABLE_SANDBOX_CHECKOUT_ENABLED === 'true' &&
         env.PAYABLE_ENVIRONMENT === 'sandbox' &&
         env.PAYABLE_LIVE_ENABLED === 'false' &&
@@ -38,10 +38,23 @@ function payableStagingSdkEnabled(env = process.env) {
         [env.PAYABLE_MERCHANT_KEY, env.PAYABLE_MERCHANT_TOKEN].every(value =>
             typeof value === 'string' && value.length > 0 && value.trim() === value &&
             !/[\x00-\x1f\x7f]/.test(value)) &&
-        !env.PAYABLE_MERCHANT_KEY.includes('|') &&
-        !env.PAYABLE_BUSINESS_KEY &&
-        !env.PAYABLE_BUSINESS_TOKEN
+        !env.PAYABLE_MERCHANT_KEY.includes('|')
     );
 }
 
-module.exports = { payableStagingSdkEnabled };
+function payableStagingSdkEnabled(env = process.env) {
+    return payableTransport(env) === 'jsdk' &&
+        env.PAYABLE_STAGING_SDK_ENABLED === 'true' && env.PAYABLE_STAGING_DIRECT_API_ENABLED !== 'true' &&
+        !env.PAYABLE_BUSINESS_KEY && !env.PAYABLE_BUSINESS_TOKEN && stagingPayableSandboxBase(env);
+}
+
+function payableStagingDirectApiEnabled(env = process.env) {
+    return env.PAYABLE_TRANSPORT === 'direct_api' && payableTransport(env) === 'direct_api' &&
+        env.PAYABLE_STAGING_DIRECT_API_ENABLED === 'true' && env.PAYABLE_STAGING_SDK_ENABLED === 'false' &&
+        env.PAYABLE_SANDBOX_SETTLEMENT_ENABLED === 'false' && stagingPayableSandboxBase(env) &&
+        [env.PAYABLE_BUSINESS_KEY, env.PAYABLE_BUSINESS_TOKEN].every(value =>
+            typeof value === 'string' && value.length > 0 && value.trim() === value &&
+            !/[\x00-\x1f\x7f]/.test(value)) && !env.PAYABLE_BUSINESS_KEY.includes(':');
+}
+
+module.exports = { payableStagingSdkEnabled, payableStagingDirectApiEnabled };

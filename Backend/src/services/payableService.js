@@ -13,8 +13,8 @@ function decimalAmount(value) {
 }
 
 function createPayableService({ env = process.env, fetchImpl,
-    now = Date.now, timeoutMs = 10000 } = {}) {
-    const config = readPayableDirectConfig(env);
+    now = Date.now, timeoutMs = 10000, checkout = false } = {}) {
+    const config = readPayableDirectConfig(env, { checkout });
     if (typeof fetchImpl !== 'function') throw new Error('Explicit PAYable transport required');
     const cache = new Map();
     const pending = new Map();
@@ -23,7 +23,7 @@ function createPayableService({ env = process.env, fetchImpl,
     }
 
     function requireEnabled() {
-        if (!config.enabled) throw new Error('PAYable gateway disabled');
+        if (!config.enabled || config.environment !== 'sandbox') throw new Error('PAYable gateway disabled');
     }
 
     function requireRefundWebhook() {
@@ -33,27 +33,38 @@ function createPayableService({ env = process.env, fetchImpl,
 
     async function post(url, authorization, payload) {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        let timer;
         let response;
+        const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+                reject(providerError('TIMEOUT'));
+                controller.abort();
+            }, timeoutMs);
+        });
         try {
-            response = await fetchImpl(url, {
-                method: 'POST', redirect: 'error', signal: controller.signal,
-                headers: { 'Content-Type': 'application/json', Authorization: authorization },
-                body: JSON.stringify(payload)
+            return await Promise.race([timeout, (async () => {
+                response = await fetchImpl(url, {
+                    method: 'POST', redirect: 'error', signal: controller.signal,
+                    headers: { 'Content-Type': 'application/json', Authorization: authorization },
+                    body: JSON.stringify(payload)
+                });
+                if (response.redirected) throw providerError('INVALID_RESPONSE');
+                if (!response.ok) {
+                    await response.body?.cancel();
+                    return { httpError: response.status };
+                }
+                return { data: await response.json() };
+            })()]).then(result => {
+                if (Object.hasOwn(result, 'httpError')) throw providerError('HTTP_ERROR', result.httpError);
+                return result.data;
             });
-            if (response.redirected) throw providerError('INVALID_RESPONSE');
-            if (!response.ok) {
-                await response.body?.cancel();
-            } else {
-                return await response.json();
-            }
         } catch (error) {
             if (controller.signal.aborted) throw providerError('TIMEOUT');
+            if (response && !response.ok) throw providerError('HTTP_ERROR', response.status);
             throw providerError(response ? 'INVALID_RESPONSE' : 'NETWORK_ERROR');
         } finally {
             clearTimeout(timer);
         }
-        throw providerError('HTTP_ERROR', response.status);
     }
 
     async function authenticate(kind) {
@@ -91,9 +102,10 @@ function createPayableService({ env = process.env, fetchImpl,
         const payload = {
             merchantKey: config.merchantKey, invoiceId: signedField(input.invoiceId),
             paymentType: 1, amount: decimalAmount(input.amount), currencyCode: config.currency,
-            logoUrl: httpsUrl(input.logoUrl).href, returnUrl: config.returnUrl, cancelUrl: config.cancelUrl,
+            logoUrl: config.logoUrl || httpsUrl(input.logoUrl).href, returnUrl: config.returnUrl, cancelUrl: config.cancelUrl,
             originDomain: config.originDomain, webhookUrl: config.webhookUrl
         };
+        if (!/^[A-Za-z0-9_.:-]{1,100}$/.test(payload.invoiceId)) throw new Error('Invalid PAYable invoice reference');
         for (const key of ['orderDescription', 'customerFirstName', 'customerLastName', 'customerMobilePhone',
             'customerEmail', 'billingAddressStreet', 'billingAddressCity', 'billingAddressCountry',
             'billingAddressPostcodeZip']) {
@@ -109,8 +121,9 @@ function createPayableService({ env = process.env, fetchImpl,
         const data = await post(config.endpoints.session, 'Bearer ' + accessToken, payload);
         try {
             const page = httpsUrl(data.paymentPage);
-            if (page.origin !== config.origin || page.pathname.replace(/\/$/, '') !== '/ipg/' + config.stage ||
-                [...page.searchParams].length !== 1 || page.searchParams.get('uid') !== signedField(data.uid) ||
+            if (typeof data.uid !== 'string' || !/^[A-Za-z0-9_.:-]{1,150}$/.test(data.uid) ||
+                page.origin !== config.origin || page.pathname.replace(/\/$/, '') !== '/ipg/' + config.stage ||
+                [...page.searchParams].length !== 1 || page.searchParams.get('uid') !== data.uid ||
                 data.status !== 'PENDING') throw new Error();
             return { paymentPage: page.href, uid: data.uid, statusIndicator: signedField(data.statusIndicator),
                 status: data.status };

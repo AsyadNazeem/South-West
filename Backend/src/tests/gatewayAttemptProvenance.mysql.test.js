@@ -57,4 +57,15 @@ test('provenance migration safely upgrades existing attempts and rolls back on d
     await provenanceMigration.up(q);
     const [afterUpgrade] = await db.query('SELECT provenance FROM gateway_payment_attempts WHERE merchant_invoice_ref = \'legacy-invoice\'');
     assert.equal(afterUpgrade[0].provenance, 'legacy_unknown');
+    const directMigration = require('../migrations/20261215130000-add-payable-direct-attempt-provenance');
+    await directMigration.up(q);
+    await directMigration.down(q);
+    await directMigration.up(q);
+    await db.query(`INSERT INTO gateway_payment_attempts (payment_id, order_id, provider, environment, provenance,
+        merchant_invoice_ref, expected_amount, currency, status, created_at, updated_at)
+        VALUES (1, 1, 'payable', 'sandbox', 'payable_direct_sandbox', 'direct-fixture', '10.00', 'LKR', 'failed', NOW(3), NOW(3))`);
+    const [provenance] = await db.query('SELECT provenance FROM gateway_payment_attempts ORDER BY id');
+    assert.deepEqual(provenance.map(row => row.provenance), ['legacy_unknown', 'payable_direct_sandbox']);
+    await assert.rejects(directMigration.down(q), /Preserve PAYable Direct API attempt provenance/);
+
 });

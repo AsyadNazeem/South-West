@@ -1,6 +1,7 @@
 'use strict';
 
 const { paymentSignature } = require('./payableSignatureService');
+const { payableTransport } = require('../config/payableTransport');
 const { readPayableSdkConfig } = require('../config/payableConfig');
 
 const SANDBOX_ORIGIN =
@@ -13,7 +14,7 @@ function createPayableSdkService({
 
     if (
         typeof fetchImpl !== 'function' ||
-        env.PAYABLE_SDK_ENABLED !== 'true' ||
+        payableTransport(env) !== 'jsdk' ||
         env.PAYABLE_ENVIRONMENT !== 'sandbox'
     ) {
         throw new Error('PAYABLE_SDK_DISABLED');

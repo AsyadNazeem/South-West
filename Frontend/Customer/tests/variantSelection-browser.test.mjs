@@ -85,8 +85,9 @@ test('built product selects connector, resets quantity and sends its SKU on all 
     assert.equal(await page.locator('.quantity-control span').innerText(), '1')
     assert.ok(await page.getByRole('button', { name: 'Increase quantity' }).isDisabled())
     assert.match(await page.locator('.stock-line').innerText(), /1 available/)
-    assert.deepEqual(await page.locator('.payment-amount').allTextContents().then(a => a.map(s => Number(s.replace(/[^0-9.]/g, '').replace(/^\./, '')))),
-      [3990])
+    assert.deepEqual(await page.locator('.payment-label').allTextContents(), ['CASH PRICE', 'CARD PRICE'])
+    const shownPrices = await page.locator('.payment-amount').allTextContents()
+    assert.deepEqual(shownPrices.map(amount => Number(amount.replace(/[^0-9.]/g, '').replace(/^\./, ''))), [3990, 4200])
     for (const [button, suffix] of [
       ['Add to Cart', signedIn ? '/customer-cart/items' : '/guest-checkout/session'],
       ['Add to Cart', signedIn ? '/customer-cart/items' : '/guest-checkout/session/items'],

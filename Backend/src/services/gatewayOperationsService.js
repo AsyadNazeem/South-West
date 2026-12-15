@@ -92,7 +92,7 @@ function parseFilters(query, now = new Date()) {
         paymentStatus: ['unpaid', 'pending', 'authorized', 'partially_paid', 'paid', 'failed', 'cancelled', 'refunded', 'partially_refunded'],
         attemptStatus: ['not_started', 'created', 'session_requested', 'awaiting_payment', 'confirmed', 'unknown', 'failed', 'cancelled', 'expired'],
         customer: ['registered', 'guest'],
-        provenance: ['legacy_unknown', 'payable_sdk_sandbox', 'synthetic_test', 'live_provider', 'unclassified'],
+        provenance: ['legacy_unknown', 'payable_sdk_sandbox', 'payable_direct_sandbox', 'synthetic_test', 'live_provider', 'unclassified'],
         notification: ['pending', 'sent', 'processing', 'retry_scheduled', 'exhausted', 'acceptance_unknown',
             'recipient_invalid', 'recipient_changed', 'recipient_rejected', 'reconciliation_required', 'render_failed', 'document_unavailable'],
         reconciliation: ['required', 'clear']
@@ -136,7 +136,7 @@ function integrationStatus(env) {
         application: ['test', 'development', 'staging', 'production'].includes(env.APP_ENV || env.NODE_ENV)
             ? env.APP_ENV || env.NODE_ENV : 'unspecified',
         environment: ['sandbox', 'live'].includes(env.PAYABLE_ENVIRONMENT) ? env.PAYABLE_ENVIRONMENT : 'unspecified',
-        transport: env.PAYABLE_SDK_ENABLED === 'true' ? 'sdk' : 'direct_api',
+        transport: require('../config/payableTransport').payableTransport(env) || 'invalid',
         applicationEnabled: env.PAYABLE_ENABLED === 'true' && env.PAYABLE_APPLICATION_ENABLED === 'true',
         sandboxCheckoutFlag: env.PAYABLE_SANDBOX_CHECKOUT_ENABLED === 'true',
         sandboxSettlementFlag: env.PAYABLE_SANDBOX_SETTLEMENT_ENABLED === 'true',

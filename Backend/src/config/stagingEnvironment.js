@@ -114,14 +114,15 @@ function assertStagingRuntimeConfiguration(env = process.env) {
         throw new Error('STAGING_INVALID_CORS_ORIGINS');
     }
 
-    const stagingSdk = require('./payableStagingSdkGate')
-        .payableStagingSdkEnabled(env);
+    const { payableStagingSdkEnabled, payableStagingDirectApiEnabled } = require('./payableStagingSdkGate');
+    const stagingSdk = payableStagingSdkEnabled(env);
+    const stagingDirect = payableStagingDirectApiEnabled(env);
 
     const readOnlyFlag = env.PAYABLE_STAGING_ADMIN_READONLY_ENABLED;
 
     if (readOnlyFlag !== undefined &&
         readOnlyFlag !== 'false' &&
-        (readOnlyFlag !== 'true' || !stagingSdk)) {
+        (readOnlyFlag !== 'true' || !(stagingSdk || stagingDirect))) {
         throw new Error('STAGING_INVALID_ADMIN_READ_ONLY_CONFIGURATION');
     }
 
@@ -133,11 +134,14 @@ function assertStagingRuntimeConfiguration(env = process.env) {
         'PAYABLE_SANDBOX_CHECKOUT_ENABLED'
     ]);
 
-    if (stagingSdk) {
-        require('./payableConfig').readPayableSdkConfig(env);
-    }
+    if (stagingSdk || stagingDirect) require('./payableConfig').readGatewayPaymentConfig(env);
 
+    const directIntegrations = new Set([
+        'PAYABLE_STAGING_DIRECT_API_ENABLED', 'PAYABLE_ENABLED', 'PAYABLE_APPLICATION_ENABLED',
+        'PAYABLE_SANDBOX_CHECKOUT_ENABLED'
+    ]);
     const disabledIntegrations = [
+        'PAYABLE_STAGING_DIRECT_API_ENABLED',
         'PAYABLE_STAGING_SDK_ENABLED',
         'PAYABLE_ENABLED',
         'PAYABLE_APPLICATION_ENABLED',
@@ -153,10 +157,8 @@ function assertStagingRuntimeConfiguration(env = process.env) {
     ];
 
     for (const name of disabledIntegrations) {
-        if (stagingSdk && (
-            sdkIntegrations.has(name) ||
-            name === 'PAYABLE_SANDBOX_SETTLEMENT_ENABLED'
-        )) {
+        if ((stagingSdk && (sdkIntegrations.has(name) || name === 'PAYABLE_SANDBOX_SETTLEMENT_ENABLED')) ||
+            (stagingDirect && directIntegrations.has(name))) {
             continue;
         }
 
@@ -182,8 +184,9 @@ function assertStagingRuntimeConfiguration(env = process.env) {
     ];
 
     for (const name of prohibitedCredentials) {
-        if (stagingSdk &&
-            ['PAYABLE_MERCHANT_KEY', 'PAYABLE_MERCHANT_TOKEN'].includes(name)) {
+        if (((stagingSdk || stagingDirect) &&
+            ['PAYABLE_MERCHANT_KEY', 'PAYABLE_MERCHANT_TOKEN'].includes(name)) ||
+            (stagingDirect && ['PAYABLE_BUSINESS_KEY', 'PAYABLE_BUSINESS_TOKEN'].includes(name))) {
             continue;
         }
 

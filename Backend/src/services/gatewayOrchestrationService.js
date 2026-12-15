@@ -4,7 +4,7 @@ const { randomUUID, randomBytes } = require('node:crypto');
 const { readGatewayPaymentConfig } = require('../config/payableConfig');
 const { createPayableService } = require('./payableService');
 const { createPayableSdkService } = require('./payableSdkService');
-const { payableSandboxEnabled } = require('../config/payableSandboxGate');
+const { payableTransport } = require('../config/payableTransport');
 const { gatewayLifecycle } = require('./gatewayLifecycleService');
 const { amountMinorUnits } = require('../utils/paymentAmount');
 const { isolatedReplacementEnabled } = require('./gatewayReplacement');
@@ -43,17 +43,19 @@ function createGatewayOrchestration({
     const staging = require('../config/stagingEnvironment')
         .requiresStagingProtection(env);
 
-    const useSdk = payableSandboxEnabled(env);
+    const useSdk = payableTransport(env) === 'jsdk';
+    const genuineDirect = !useSdk && staging &&
+        require('../config/payableStagingSdkGate').payableStagingDirectApiEnabled(env);
     const replacementEnabled = allowSyntheticReplacement && !useSdk && !staging &&
         fetchImpl !== globalThis.fetch && isolatedReplacementEnabled(env);
 
-    if (staging && !useSdk) {
+    if ((staging && !useSdk && !genuineDirect) || (!staging && !useSdk && fetchImpl === globalThis.fetch)) {
         throw new Error('STAGING_SDK_REQUIRED');
     }
 
     const client = useSdk
         ? createPayableSdkService({ env, fetchImpl })
-        : createPayableService({ env, fetchImpl });
+        : createPayableService({ env, fetchImpl, checkout: true });
 
     const lifecycle = gatewayLifecycle(models, {
         provider: 'payable',
@@ -151,7 +153,7 @@ function createGatewayOrchestration({
             return Attempt.create({
                 provider: 'payable',
                 environment: 'sandbox',
-                provenance: useSdk ? 'payable_sdk_sandbox' : 'synthetic_test',
+                provenance: useSdk ? 'payable_sdk_sandbox' : genuineDirect ? 'payable_direct_sandbox' : 'synthetic_test',
                 payment_id: payment.id,
                 order_id: order.id,
                 merchant_invoice_ref: invoiceId,

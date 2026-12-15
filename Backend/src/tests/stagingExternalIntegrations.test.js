@@ -219,6 +219,10 @@ test('local SDK checkout routes initialize without legacy Business credentials o
     });
     assert.equal(routers.customerEnabled, true);
     assert.equal(routers.adminEnabled, false);
+    delete env.PAYABLE_SDK_ENABLED;
+    const explicit = createGatewayRouters({ env: { ...env, PAYABLE_TRANSPORT: 'jsdk' },
+        models: { sequelize: {} }, customerAuth() {} });
+    assert.equal(explicit.customerEnabled, true);
 });
 
 test('local SDK cannot use the staging origin or a separate webhook origin', () => {
@@ -238,4 +242,47 @@ test('local SDK cannot use the staging origin or a separate webhook origin', () 
         ...localSandbox,
         PAYABLE_WEBHOOK_URL: 'https://another.example.invalid/api/gateway/webhooks/payment'
     }), false);
+});
+
+test('Direct API staging opt-in is mutually exclusive and holds genuine settlement disabled', () => {
+    const { payableTransport } = require('../config/payableTransport');
+    const { readGatewayPaymentConfig } = require('../config/payableConfig');
+    const { payableSandboxSettlementEnabled } = require('../config/payableSandboxSettlementGate');
+    const direct = {
+        ...validEnv, PAYABLE_TRANSPORT: 'direct_api', PAYABLE_STAGING_DIRECT_API_ENABLED: 'true',
+        PAYABLE_STAGING_SDK_ENABLED: 'false', PAYABLE_SDK_ENABLED: 'false', PAYABLE_ENABLED: 'true',
+        PAYABLE_APPLICATION_ENABLED: 'true', PAYABLE_SANDBOX_CHECKOUT_ENABLED: 'true',
+        PAYABLE_ADMIN_ENABLED: 'false', PAYABLE_TEST_ACTUAL_SETTLEMENT: 'false', LOCAL_CARD_PREVIEW: 'false',
+        PAYABLE_SANDBOX_SETTLEMENT_ENABLED: 'false', PAYABLE_ENVIRONMENT: 'sandbox', PAYABLE_CURRENCY: 'LKR',
+        PAYABLE_BASE_URL: 'https://sandboxipgpayment.payable.lk',
+        PAYABLE_ORIGIN_DOMAIN: validEnv.CUSTOMER_APP_URL, PAYABLE_SANDBOX_CALLBACK_ORIGIN: validEnv.CUSTOMER_APP_URL,
+        PAYABLE_RETURN_URL: validEnv.CUSTOMER_APP_URL + '/payment-result',
+        PAYABLE_WEBHOOK_URL: validEnv.PUBLIC_API_URL + '/api/gateway/webhooks/payment',
+        PAYABLE_LOGO_URL: validEnv.CUSTOMER_APP_URL + '/SWLogo.png',
+        PAYABLE_MERCHANT_KEY: 'fixture-key', PAYABLE_MERCHANT_TOKEN: 'fixture-merchant',
+        PAYABLE_BUSINESS_KEY: 'fixture-business', PAYABLE_BUSINESS_TOKEN: 'fixture-token'
+    };
+    assert.equal(payableTransport({}), 'direct_api');
+    assert.equal(payableTransport({ PAYABLE_SDK_ENABLED: 'malformed' }), null);
+    assert.equal(payableTransport({ PAYABLE_SDK_ENABLED: 'true' }), 'jsdk');
+    assert.equal(assertStagingRuntimeConfiguration(direct), true);
+    assert.equal(payableSandboxEnabled(direct), true);
+    assert.equal(payableSandboxSettlementEnabled(direct), false);
+    const config = readGatewayPaymentConfig(direct);
+    assert.match(config.endpoints.session, /\/ipg\/sandbox\/direct-api$/);
+    assert.equal(config.refundWebhookUrl, undefined);
+    assert.doesNotMatch(JSON.stringify(config), /fixture-(key|merchant|business|token)/);
+    for (const flags of [
+        { PAYABLE_TRANSPORT: '' }, { PAYABLE_SDK_ENABLED: 'true' }, { PAYABLE_STAGING_SDK_ENABLED: 'true' },
+        { PAYABLE_STAGING_DIRECT_API_ENABLED: 'false' }, { PAYABLE_SANDBOX_SETTLEMENT_ENABLED: 'true' },
+        { PAYABLE_WEBHOOK_URL: 'https://unrelated.invalid/api/gateway/webhooks/payment' },
+        { PAYABLE_BUSINESS_TOKEN: '' }, { SANDBOX_DISABLE_EMAILS: 'false' }, { DB_NAME: 'south_west' },
+        { PAYABLE_LIVE_ENABLED: 'true' }
+    ]) {
+        const rejected = { ...direct, ...flags };
+        assert.equal(payableSandboxEnabled(rejected), false);
+        assert.throws(() => assertStagingRuntimeConfiguration(rejected));
+    }
+    assert.equal(payableSandboxEnabled({ ...localSandbox, PAYABLE_TRANSPORT: 'direct_api',
+        PAYABLE_SDK_ENABLED: 'false', PAYABLE_STAGING_DIRECT_API_ENABLED: 'true' }), false);
 });

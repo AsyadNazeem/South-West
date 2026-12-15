@@ -4,17 +4,19 @@ const {
     requiresStagingProtection
 } = require('./stagingEnvironment');
 
+const { payableTransport } = require('./payableTransport');
+
 function payableSandboxEnabled(env = process.env) {
     if (requiresStagingProtection(env)) {
-        return require('./payableStagingSdkGate')
-            .payableStagingSdkEnabled(env);
+        const { payableStagingSdkEnabled, payableStagingDirectApiEnabled } = require('./payableStagingSdkGate');
+        return payableStagingSdkEnabled(env) || payableStagingDirectApiEnabled(env);
     }
 
     const localCheckoutRequested = (
         env.NODE_ENV === 'development' &&
         env.PAYABLE_ENABLED === 'true' &&
         env.PAYABLE_APPLICATION_ENABLED === 'true' &&
-        env.PAYABLE_SDK_ENABLED === 'true' &&
+        payableTransport(env) === 'jsdk' &&
         env.PAYABLE_ENVIRONMENT === 'sandbox' &&
         env.PAYABLE_LIVE_ENABLED === 'false' &&
         ['127.0.0.1', 'localhost'].includes(env.DB_HOST) &&

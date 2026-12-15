@@ -31,7 +31,7 @@ test('integration status exposes credential presence and stripped callback origi
         PAYABLE_BUSINESS_KEY: 'INCOMPLETE-PAIR', PAYABLE_RETURN_URL: 'https://callbacks.invalid/path/private?token=secret',
         PAYABLE_WEBHOOK_URL: 'https://credential:secret@callbacks.invalid/webhook'
     });
-    assert.equal(status.transport, 'sdk');
+    assert.equal(status.transport, 'jsdk');
     assert.equal(status.merchantCredentialsPresent, true);
     assert.equal(status.businessCredentialsPresent, false);
     assert.equal(status.returnOrigin, 'https://callbacks.invalid');

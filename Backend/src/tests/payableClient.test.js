@@ -191,3 +191,47 @@ test('refund webhook validates both signed IDs and rejects conflicting field nam
     assert.equal(verify({ ...data, payableRefundTxId: null }), false);
     assert.equal(verify({ ...data, checkValue: data.checkValue.toLowerCase() }), false);
 });
+
+test('the live endpoint configuration cannot execute a payment even if the legacy live flag is set', async () => {
+    const { service, calls } = fixture(assert.fail, { env: {
+        ...env, PAYABLE_ENVIRONMENT: 'live', PAYABLE_BASE_URL: 'https://ipgpayment.payable.lk', PAYABLE_LIVE_ENABLED: 'true'
+    } });
+    await assert.rejects(service.authenticateDirect(), /disabled/);
+    await assert.rejects(service.createHostedPaymentSession(input), /disabled/);
+    assert.equal(calls.length, 0);
+});
+
+test('Direct API checks merchant invoice references before authentication or dispatch', async () => {
+    const { service, calls } = fixture(assert.fail, { checkout: true });
+    for (const invoiceId of ['https://example.invalid', 'invoice 100', 'x'.repeat(101)]) {
+        await assert.rejects(service.createHostedPaymentSession({ ...input, invoiceId }), /invoice reference/);
+    }
+    assert.equal(calls.length, 0);
+});
+
+test('the auth deadline releases the shared token request when an adapter ignores abort', async () => {
+    const { service, calls } = fixture(n => n === 1 ? new Promise(() => {}) : Response.json(auth), { timeoutMs: 20 });
+    const results = await Promise.allSettled([service.authenticateDirect(), service.authenticateDirect()]);
+    assert.ok(results.every(result => result.status === 'rejected' && result.reason.code === 'TIMEOUT'));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].signal.aborted, true);
+    assert.equal(await service.authenticateDirect(), auth.accessToken);
+    assert.equal(calls.length, 2);
+});
+
+test('a stalled session body times out without another dispatch', async () => {
+    const { service, calls } = fixture(n => n === 1 ? Response.json(auth) : {
+        ok: true, json: () => new Promise(() => {})
+    }, { timeoutMs: 20 });
+    await assert.rejects(service.createHostedPaymentSession(input), { code: 'TIMEOUT' });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].signal.aborted, true);
+});
+
+test('hosted identifiers rejected by the browser are rejected before the attempt enters awaiting payment', async () => {
+    for (const uid of ['name with spaces', 'x'.repeat(151), 'uid/segment', 'a+b']) {
+        const paymentPage = origin + '/ipg/sandbox/?uid=' + encodeURIComponent(uid);
+        const { service } = fixture(n => Response.json(n === 1 ? auth : { ...session, paymentPage, uid }));
+        await assert.rejects(service.createHostedPaymentSession(input), { code: 'INVALID_RESPONSE' });
+    }
+});

@@ -18,7 +18,8 @@ const RESERVATION_MIGRATION = '20261212143000-create-order-stock-reservations.js
 const OUTBOX_MIGRATION = '20261215100000-add-gateway-outbox-delivery-metadata.js';
 const REFUND_REQUEST_MIGRATION = '20261215110000-create-gateway-refund-requests.js';
 const NOTIFICATION_RETRY_MIGRATION = '20261215120000-add-gateway-notification-manual-retry.js';
-const AUTHORIZED = Object.freeze([...EXPECTED, RESERVATION_MIGRATION, OUTBOX_MIGRATION, REFUND_REQUEST_MIGRATION, NOTIFICATION_RETRY_MIGRATION]);
+const DIRECT_PROVENANCE_MIGRATION = '20261215130000-add-payable-direct-attempt-provenance.js';
+const AUTHORIZED = Object.freeze([...EXPECTED, RESERVATION_MIGRATION, OUTBOX_MIGRATION, REFUND_REQUEST_MIGRATION, NOTIFICATION_RETRY_MIGRATION, DIRECT_PROVENANCE_MIGRATION]);
 
 function validateLedger(files, applied) {
     if (new Set(files).size !== files.length ||
@@ -85,7 +86,7 @@ function migrationFiles(directory) {
         }
         hash.update(name).update('\0').update(fs.readFileSync(file)).update('\0');
     }
-    if (hash.digest('hex') !== 'c58ad3f4fa623b6b5ca97083b65eaba6937980936f115125f3383ac23688688d') throw new Error('STAGING_MIGRATION_INTEGRITY_FAILURE');
+    if (hash.digest('hex') !== '1172196722861d5556c412f38a16526b5c1760067bd889b66e7709508cdadcef') throw new Error('STAGING_MIGRATION_INTEGRITY_FAILURE');
     return files;
 }
 
@@ -175,6 +176,18 @@ async function verifyNotificationRetryColumns(db) {
     }
 }
 
+async function verifyDirectProvenanceColumn(db, upgraded = true) {
+    const [column] = await db.query(`SELECT COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='gateway_payment_attempts' AND COLUMN_NAME='provenance'`,
+    { type: 'SELECT', logging: false });
+    const prior = "'synthetic_test','payable_sdk_sandbox','legacy_unknown','live_provider'";
+    const expected = `enum(${prior}${upgraded ? ",'payable_direct_sandbox'" : ''})`;
+    if (column?.COLUMN_TYPE !== expected || column.IS_NULLABLE !== 'NO' ||
+        !['legacy_unknown', "'legacy_unknown'"].includes(column.COLUMN_DEFAULT)) {
+        throw new Error('STAGING_DIRECT_PROVENANCE_COLUMN_MISMATCH');
+    }
+}
+
 async function run(db, mode, directory, verifyStagingDatabaseIdentity, Sequelize) {
     try {
         await verifyStagingDatabaseIdentity(db);
@@ -202,7 +215,7 @@ async function run(db, mode, directory, verifyStagingDatabaseIdentity, Sequelize
         // Pre-existing objects can be left by an earlier runner before a ledger insert.
         if (pending.length === AUTHORIZED.length) {
             const existing = await db.query(
-                "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND (LEFT(TABLE_NAME, 8) = 'gateway_' OR TABLE_NAME IN ('staging_gateway_release_started', 'order_stock_reservations', 'staging_reservation_release_started', 'staging_outbox_release_started', 'staging_refund_request_release_started', 'staging_notification_retry_release_started'))",
+                "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND (LEFT(TABLE_NAME, 8) = 'gateway_' OR TABLE_NAME IN ('staging_gateway_release_started', 'order_stock_reservations', 'staging_reservation_release_started', 'staging_outbox_release_started', 'staging_refund_request_release_started', 'staging_notification_retry_release_started', 'staging_direct_provenance_release_started'))",
                 { type: 'SELECT', logging: false }
             );
             if (existing.length) throw new Error('STAGING_GATEWAY_OBJECTS_ALREADY_EXIST');
@@ -239,6 +252,14 @@ async function run(db, mode, directory, verifyStagingDatabaseIdentity, Sequelize
         if (applied.includes(OUTBOX_MIGRATION)) await verifyOutboxMetadata(db);
         if (applied.includes(REFUND_REQUEST_MIGRATION)) await verifyRefundRequests(db);
         if (applied.includes(NOTIFICATION_RETRY_MIGRATION)) await verifyNotificationRetryColumns(db);
+        if (applied.includes(DIRECT_PROVENANCE_MIGRATION)) await verifyDirectProvenanceColumn(db);
+        if (pending.length === 1 && pending[0] === DIRECT_PROVENANCE_MIGRATION) {
+            const markers = await db.query(`SELECT TABLE_NAME FROM information_schema.TABLES
+                WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='staging_direct_provenance_release_started'`,
+            { type: 'SELECT', logging: false });
+            if (markers.length) throw new Error('STAGING_DIRECT_PROVENANCE_RELEASE_INTERRUPTED');
+            await verifyDirectProvenanceColumn(db, false);
+        }
         if (mode === 'inspect') {
             console.log('Inspection complete. No migrations executed.');
             return;
@@ -248,13 +269,15 @@ async function run(db, mode, directory, verifyStagingDatabaseIdentity, Sequelize
         const reservationRelease = pending[0] === RESERVATION_MIGRATION;
         const outboxRelease = pending[0] === OUTBOX_MIGRATION;
         const refundRelease = pending[0] === REFUND_REQUEST_MIGRATION;
-        const retryOnly = pending.length === 1 && pending[0] === NOTIFICATION_RETRY_MIGRATION;
-        if (!reservationRelease && !outboxRelease && !refundRelease && !retryOnly && pending.length !== AUTHORIZED.length) {
+        const retryRelease = pending[0] === NOTIFICATION_RETRY_MIGRATION;
+        const directOnly = pending.length === 1 && pending[0] === DIRECT_PROVENANCE_MIGRATION;
+        if (!reservationRelease && !outboxRelease && !refundRelease && !retryRelease && !directOnly && pending.length !== AUTHORIZED.length) {
             throw new Error('STAGING_REQUIRES_CLEAN_MIGRATION_BASELINE');
         }
 
         // Atomic one-use marker survives process failure and blocks competing runners.
-        const marker = retryOnly ? 'staging_notification_retry_release_started'
+        const marker = directOnly ? 'staging_direct_provenance_release_started'
+            : retryRelease ? 'staging_notification_retry_release_started'
             : refundRelease ? 'staging_refund_request_release_started'
             : outboxRelease ? 'staging_outbox_release_started'
             : reservationRelease ? 'staging_reservation_release_started' : 'staging_gateway_release_started';
@@ -272,7 +295,9 @@ async function run(db, mode, directory, verifyStagingDatabaseIdentity, Sequelize
 
             console.log('Applying:', name);
 
+            if (name === DIRECT_PROVENANCE_MIGRATION) await verifyDirectProvenanceColumn(db, false);
             await migration.up(queryInterface, Sequelize);
+            if (name === DIRECT_PROVENANCE_MIGRATION) await verifyDirectProvenanceColumn(db);
 
             await db.query(
                 'INSERT INTO SequelizeMeta (name) VALUES (?)',
@@ -293,13 +318,14 @@ async function run(db, mode, directory, verifyStagingDatabaseIdentity, Sequelize
         await verifyOutboxMetadata(db);
         await verifyRefundRequests(db);
         await verifyNotificationRetryColumns(db);
+        await verifyDirectProvenanceColumn(db);
         console.log('Staging migrations completed.');
     } finally {
         await db.close();
     }
 }
 
-module.exports = { EXPECTED, AUTHORIZED, RESERVATION_MIGRATION, OUTBOX_MIGRATION, REFUND_REQUEST_MIGRATION, NOTIFICATION_RETRY_MIGRATION, validateLedger, parseMode, migrationFiles, run, main };
+module.exports = { EXPECTED, AUTHORIZED, RESERVATION_MIGRATION, OUTBOX_MIGRATION, REFUND_REQUEST_MIGRATION, NOTIFICATION_RETRY_MIGRATION, DIRECT_PROVENANCE_MIGRATION, validateLedger, parseMode, migrationFiles, run, main };
 
 if (require.main === module) {
     main().catch(error => {

@@ -60,9 +60,10 @@ function fixture(options = {}) {
 
     const models = {
         sequelize: {
+            ...options.database,
             transaction(fn) {
                 const run = tail.then(() =>
-                    fn({ LOCK: { UPDATE: 'UPDATE' } })
+                    fn({ LOCK: { UPDATE: 'UPDATE' }, sequelize: this })
                 );
 
                 tail = run.catch(() => {});
@@ -99,7 +100,7 @@ function fixture(options = {}) {
 
     const service = createGatewayOrchestration({
         models,
-        env,
+        env: options.env || env,
         fetchImpl: async (url, init) => {
             calls.push({
                 url,
@@ -140,7 +141,7 @@ function fixture(options = {}) {
         attempt: () => attempt,
         run: () => service.createSession({
             paymentId: 1,
-            customerDetails
+            customerDetails: options.customerDetails || customerDetails
         })
     };
 }
@@ -313,4 +314,48 @@ test('untrusted logo URL is rejected before reservation', async () => {
 
     assert.equal(f.calls.length, 0);
     assert.equal(f.attempt(), undefined);
+});
+
+test('staging Direct dispatch checks runtime database identity and persists separate provenance', async () => {
+    const { STAGING_RUNTIME } = require('../config/stagingEnvironment');
+    const stagingEnv = {
+        ...env, APP_ENV: 'staging', NODE_ENV: 'production', DB_HOST: 'localhost', DB_PORT: '3306',
+        DB_NAME: 'southwes_staging', DB_USER: 'southwes_stgapp', PAYABLE_TRANSPORT: 'direct_api',
+        PAYABLE_SDK_ENABLED: 'false', PAYABLE_STAGING_SDK_ENABLED: 'false', PAYABLE_STAGING_DIRECT_API_ENABLED: 'true',
+        PAYABLE_APPLICATION_ENABLED: 'true', PAYABLE_SANDBOX_CHECKOUT_ENABLED: 'true',
+        PAYABLE_ADMIN_ENABLED: 'false', PAYABLE_TEST_ACTUAL_SETTLEMENT: 'false', LOCAL_CARD_PREVIEW: 'false',
+        PAYABLE_SANDBOX_SETTLEMENT_ENABLED: 'false', PAYABLE_LIVE_ENABLED: 'false', SANDBOX_DISABLE_EMAILS: 'true',
+        CUSTOMER_APP_URL: STAGING_RUNTIME.customerOrigin, PUBLIC_API_URL: STAGING_RUNTIME.apiOrigin,
+        PAYABLE_ORIGIN_DOMAIN: STAGING_RUNTIME.customerOrigin,
+        PAYABLE_SANDBOX_CALLBACK_ORIGIN: STAGING_RUNTIME.customerOrigin,
+        PAYABLE_RETURN_URL: STAGING_RUNTIME.customerOrigin + '/payment-result', PAYABLE_CANCEL_URL: '',
+        PAYABLE_WEBHOOK_URL: STAGING_RUNTIME.apiOrigin + '/api/gateway/webhooks/payment',
+        PAYABLE_LOGO_URL: STAGING_RUNTIME.customerOrigin + '/SWLogo.png', PAYABLE_REFUND_WEBHOOK_URL: ''
+    };
+    const options = {
+        env: stagingEnv, customerDetails: { ...customerDetails, logoUrl: stagingEnv.PAYABLE_LOGO_URL },
+        database: {
+            options: { host: 'localhost', port: 3306, dialect: 'mysql' },
+            config: { host: 'localhost', port: 3306, database: 'southwes_staging', username: 'southwes_stgapp' },
+            async query(sql) {
+                assert.match(sql, /CURRENT_USER/);
+                return [{ database_name: 'southwes_staging', authenticated_user: 'southwes_stgapp@localhost', server_port: 3306 }];
+            }
+        }
+    };
+    const staging = fixture(options);
+    assert.equal((await staging.run()).status, 'awaiting_payment');
+    assert.equal(staging.attempt().provenance, 'payable_direct_sandbox');
+    assert.equal(staging.payment.payment_status, 'pending');
+    assert.deepEqual(staging.calls.map(call => call.url), [
+        origin + '/ipg/auth/direct-api', origin + '/ipg/sandbox/direct-api'
+    ]);
+    await assert.rejects(staging.run());
+    assert.equal(staging.calls.length, 2);
+
+    const wrongDb = fixture({ ...options, database: { ...options.database, query: async () =>
+        [{ database_name: 'south_west', authenticated_user: 'root@localhost', server_port: 3306 }] } });
+    await assert.rejects(wrongDb.run(), /STAGING_DATABASE_IDENTITY_MISMATCH/);
+    assert.equal(wrongDb.calls.length, 0);
+    assert.equal(wrongDb.attempt(), undefined);
 });

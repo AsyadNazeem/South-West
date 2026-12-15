@@ -65,7 +65,7 @@ async function readPaymentOutcome({
             (attempt.payment_id != null && String(attempt.payment_id) !== String(payment.id)) ||
             attempt.provider !== 'payable' || attempt.environment !== 'sandbox' ||
             attempt.currency !== 'LKR' || amountMinorUnits(attempt.expected_amount) !== amount ||
-            (staging && attempt.provenance !== 'payable_sdk_sandbox')) return review;
+            (staging && !['payable_sdk_sandbox', 'payable_direct_sandbox'].includes(attempt.provenance))) return review;
     } catch {
         return review;
     }

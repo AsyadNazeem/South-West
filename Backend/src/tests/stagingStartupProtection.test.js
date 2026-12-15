@@ -57,6 +57,8 @@ function runStartup(overrides = {}) {
             './config/stagingEnvironment',
             './stagingEnvironment',
             './payableStagingSdkGate',
+            './payableTransport',
+            './payableSandboxGate',
             './payableConfig',
             './config/stagingDatabaseIdentity'
         ]);

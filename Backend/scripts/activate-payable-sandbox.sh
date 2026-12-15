@@ -37,6 +37,7 @@ export PAYABLE_REFUND_WEBHOOK_URL="$origin/api/gateway/webhooks/refund-disabled"
 export NODE_ENV=development
 export PAYABLE_ENABLED=true
 export PAYABLE_APPLICATION_ENABLED=true
+export PAYABLE_TRANSPORT=jsdk
 export PAYABLE_SDK_ENABLED=true
 export PAYABLE_ENVIRONMENT=sandbox
 export PAYABLE_ADMIN_ENABLED=true
@@ -53,7 +54,7 @@ const { sequelize } = require('./src/models');
 const { verifySandboxDatabaseIdentity } = require('./src/config/payableSandboxDatabaseIdentity');
 (async () => {
   const required = [
-    'NODE_ENV', 'PAYABLE_ENABLED', 'PAYABLE_APPLICATION_ENABLED', 'PAYABLE_SDK_ENABLED',
+    'NODE_ENV', 'PAYABLE_ENABLED', 'PAYABLE_APPLICATION_ENABLED', 'PAYABLE_TRANSPORT', 'PAYABLE_SDK_ENABLED',
     'PAYABLE_ENVIRONMENT', 'PAYABLE_ADMIN_ENABLED', 'PAYABLE_SANDBOX_CHECKOUT_ENABLED',
     'PAYABLE_SANDBOX_SETTLEMENT_ENABLED', 'SANDBOX_DISABLE_EMAILS', 'PAYABLE_BASE_URL',
     'PAYABLE_ORIGIN_DOMAIN', 'PAYABLE_SANDBOX_CALLBACK_ORIGIN',
@@ -64,7 +65,8 @@ const { verifySandboxDatabaseIdentity } = require('./src/config/payableSandboxDa
   ];
   for (const name of required) if (!process.env[name]) throw new Error('Required setting is missing: ' + name);
   if (process.env.NODE_ENV !== 'development' || process.env.PAYABLE_ENABLED !== 'true' ||
-      process.env.PAYABLE_APPLICATION_ENABLED !== 'true' || process.env.PAYABLE_SDK_ENABLED !== 'true' ||
+      process.env.PAYABLE_APPLICATION_ENABLED !== 'true' || process.env.PAYABLE_TRANSPORT !== 'jsdk' ||
+      process.env.PAYABLE_SDK_ENABLED !== 'true' ||
       process.env.PAYABLE_ENVIRONMENT !== 'sandbox' || process.env.PAYABLE_ADMIN_ENABLED !== 'true' ||
       process.env.PAYABLE_SANDBOX_CHECKOUT_ENABLED !== 'true' ||
       process.env.PAYABLE_SANDBOX_SETTLEMENT_ENABLED !== 'true' ||
@@ -116,7 +118,7 @@ const { verifySandboxDatabaseIdentity } = require('./src/config/payableSandboxDa
 NODE
 
 echo "Local services must be started manually after review:"
-echo "  Backend: (cd '$backend_dir' && NODE_ENV=development PAYABLE_ENABLED=true PAYABLE_APPLICATION_ENABLED=true PAYABLE_SDK_ENABLED=true PAYABLE_ENVIRONMENT=sandbox PAYABLE_LIVE_ENABLED=false PAYABLE_SANDBOX_CHECKOUT_ENABLED=true PAYABLE_SANDBOX_SETTLEMENT_ENABLED=true PAYABLE_ADMIN_ENABLED=true SANDBOX_DISABLE_EMAILS=true PAYABLE_ORIGIN_DOMAIN='$origin' PAYABLE_SANDBOX_CALLBACK_ORIGIN='$origin' PAYABLE_RETURN_URL='$PAYABLE_RETURN_URL' PAYABLE_WEBHOOK_URL='$PAYABLE_WEBHOOK_URL' PAYABLE_REFUND_WEBHOOK_URL='$PAYABLE_REFUND_WEBHOOK_URL' PAYABLE_LOGO_URL='$PAYABLE_LOGO_URL' npm start)"
+echo "  Backend: (cd '$backend_dir' && NODE_ENV=development PAYABLE_ENABLED=true PAYABLE_APPLICATION_ENABLED=true PAYABLE_TRANSPORT=jsdk PAYABLE_SDK_ENABLED=true PAYABLE_ENVIRONMENT=sandbox PAYABLE_LIVE_ENABLED=false PAYABLE_SANDBOX_CHECKOUT_ENABLED=true PAYABLE_SANDBOX_SETTLEMENT_ENABLED=true PAYABLE_ADMIN_ENABLED=true SANDBOX_DISABLE_EMAILS=true PAYABLE_ORIGIN_DOMAIN='$origin' PAYABLE_SANDBOX_CALLBACK_ORIGIN='$origin' PAYABLE_RETURN_URL='$PAYABLE_RETURN_URL' PAYABLE_WEBHOOK_URL='$PAYABLE_WEBHOOK_URL' PAYABLE_REFUND_WEBHOOK_URL='$PAYABLE_REFUND_WEBHOOK_URL' PAYABLE_LOGO_URL='$PAYABLE_LOGO_URL' npm start)"
 echo "  Webhook forwarder: (cd '$backend_dir' && node scripts/payable-sandbox-webhook.cjs)"
 echo "  Temporary tunnel: cloudflared tunnel --url http://127.0.0.1:5002"
 echo "  Customer: (cd '$repo_root/Frontend/Customer' && npm run dev -- --host localhost --port 5174)"

@@ -1,13 +1,13 @@
 'use strict';
 
 const {
-    payableStagingSdkEnabled
+    payableStagingSdkEnabled, payableStagingDirectApiEnabled
 } = require('./payableStagingSdkGate');
 
 function payableStagingAdminReadOnlyEnabled(env = process.env) {
     return (
         env.PAYABLE_STAGING_ADMIN_READONLY_ENABLED === 'true' &&
-        payableStagingSdkEnabled(env)
+        (payableStagingSdkEnabled(env) || payableStagingDirectApiEnabled(env))
     );
 }
 

@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { EXPECTED, AUTHORIZED, RESERVATION_MIGRATION, OUTBOX_MIGRATION, REFUND_REQUEST_MIGRATION, NOTIFICATION_RETRY_MIGRATION, validateLedger, parseMode, migrationFiles, run, main } = require('../../scripts/staging-migrate');
+const { EXPECTED, AUTHORIZED, RESERVATION_MIGRATION, OUTBOX_MIGRATION, REFUND_REQUEST_MIGRATION, NOTIFICATION_RETRY_MIGRATION, DIRECT_PROVENANCE_MIGRATION, validateLedger, parseMode, migrationFiles, run, main } = require('../../scripts/staging-migrate');
 const directory = path.resolve(__dirname, '../migrations');
 const files = migrationFiles(directory);
 const baseline = files.filter(name => !AUTHORIZED.includes(name));
@@ -33,6 +33,8 @@ test('local execution stops before connecting', async () => {
     await assert.rejects(main(['--apply-staging']), /ROOT_NOT_AUTHORIZED/);
 });
 
+const provenanceType = upgraded => `enum('synthetic_test','payable_sdk_sandbox','legacy_unknown','live_provider'${upgraded ? ",'payable_direct_sandbox'" : ''})`;
+
 function mockDb(applied) {
     return {
         queries: [], closed: false,
@@ -52,6 +54,11 @@ function mockDb(applied) {
                     { COLUMN_NAME: 'manual_retry_safe_history', DATA_TYPE: 'tinyint', IS_NULLABLE: 'NO' }
                 ] : [];
             }
+            if (sql.includes("COLUMN_NAME='provenance'")) {
+                const upgraded = this.queries.some(query => /ALTER TABLE gateway_payment_attempts/.test(query)) ||
+                    applied.includes(DIRECT_PROVENANCE_MIGRATION);
+                return [{ COLUMN_TYPE: provenanceType(upgraded), COLUMN_DEFAULT: 'legacy_unknown', IS_NULLABLE: 'NO' }];
+            }
             if (sql.includes('SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE')) {
                 return applied.includes(OUTBOX_MIGRATION)
                     ? [['last_attempt_at', 'datetime'], ['failure_category', 'varchar'], ['acceptance_reference', 'varchar']]
@@ -65,10 +72,10 @@ function mockDb(applied) {
         }
     };
 }
-for (const count of [0, 3, 8, 9, 10, 11, 12]) test('inspection with '+count+' gateway entries', async () => {
+for (const count of [0, 3, 8, 9, 10, 11, 12, 13]) test('inspection with '+count+' gateway entries', async () => {
     const db = mockDb([...baseline, ...AUTHORIZED.slice(0,count)]);
     await run(db,'inspect',directory,async () => true);
-    assert.equal(db.queries.length,count === 12 ? 5 : [0, 11].includes(count) ? 4 : [8, 10].includes(count) ? 3 : 2);
+    assert.equal(db.queries.length,count === 13 ? 6 : count === 12 ? 7 : [0, 11].includes(count) ? 4 : [8, 10].includes(count) ? 3 : 2);
     assert.ok(db.closed);
     if (count === 3) await assert.rejects(run(db,'apply',directory,async () => true), /CLEAN_MIGRATION_BASELINE/);
 });
@@ -113,6 +120,7 @@ test('applies the authorized modules and verifies their final ledger', async () 
     db.query = (sql, options) => {
         if (sql.startsWith('INSERT INTO SequelizeMeta')) applied.push(options.replacements[0]);
         else if (!/^(CREATE TABLE|ALTER TABLE)/.test(sql.trimStart())) return query(sql);
+        else db.queries.push(sql);
     };
     db.getQueryInterface = () => ({
         sequelize: db, describeTable: async () => ({}), addColumn: async () => {}
@@ -125,7 +133,7 @@ test('applies the authorized modules and verifies their final ledger', async () 
 });
 
 test('reports the reservation and outbox migrations after the original gateway release', () => {
-    assert.deepEqual(validateLedger(files, [...baseline, ...EXPECTED]), [RESERVATION_MIGRATION, OUTBOX_MIGRATION, REFUND_REQUEST_MIGRATION, NOTIFICATION_RETRY_MIGRATION]);
+    assert.deepEqual(validateLedger(files, [...baseline, ...EXPECTED]), [RESERVATION_MIGRATION, OUTBOX_MIGRATION, REFUND_REQUEST_MIGRATION, NOTIFICATION_RETRY_MIGRATION, DIRECT_PROVENANCE_MIGRATION]);
     assert.deepEqual(validateLedger(files, [...baseline, ...AUTHORIZED]), []);
 });
 
@@ -138,6 +146,7 @@ test('reservation-only apply writes the ledger once and leaves its interruption 
     db.query = (sql, options) => {
         if (/^(CREATE TABLE|ALTER TABLE)/.test(sql.trimStart())) {
             ddl.push(sql.trimStart());
+            db.queries.push(sql);
             return;
         }
         if (sql.startsWith('INSERT INTO SequelizeMeta')) {
@@ -152,7 +161,7 @@ test('reservation-only apply writes the ledger once and leaves its interruption 
     assert.match(ddl[1], /^CREATE TABLE order_stock_reservations/);
     assert.deepEqual(applied, [...baseline, ...AUTHORIZED]);
     await run(db, 'apply', directory, async () => {});
-    assert.equal(ddl.length, 5);
+    assert.equal(ddl.length, 6);
 });
 
 test('reservation-only apply rejects a table left by unrecorded DDL', async () => {
@@ -193,7 +202,7 @@ test('reservation-only apply stops before DDL with an incompatible inventory for
 });
 
 test('outbox-only release verifies the additive schema and records one ledger entry', async () => {
-    const applied = [...baseline, ...AUTHORIZED.slice(0, -3)];
+    const applied = [...baseline, ...AUTHORIZED.slice(0, -4)];
     const db = mockDb(applied);
     const query = db.query.bind(db);
     db.getQueryInterface = () => ({ sequelize: db });
@@ -220,7 +229,7 @@ test('recorded outbox migration without the metadata fails staging inspection', 
 });
 
 test('refund workflow can upgrade a complete prior ledger independently', async () => {
-    const applied = [...baseline, ...AUTHORIZED.slice(0, -2)];
+    const applied = [...baseline, ...AUTHORIZED.slice(0, -3)];
     const db = mockDb(applied);
     const query = db.query.bind(db);
     db.getQueryInterface = () => ({ sequelize: db });
@@ -236,4 +245,51 @@ test('refund workflow can upgrade a complete prior ledger independently', async 
     assert.deepEqual(applied, [...baseline, ...AUTHORIZED]);
     assert.equal(db.queries.filter(sql => sql.startsWith('CREATE TABLE staging_refund_request_release_started')).length, 1);
     assert.equal(db.queries.filter(sql => sql.startsWith('CREATE TABLE gateway_refund_requests')).length, 1);
+});
+
+test('the Direct-only release verifies the previous and upgraded schema and records one migration', async () => {
+    const applied = [...baseline, ...AUTHORIZED.slice(0, -1)];
+    const db = mockDb(applied);
+    const query = db.query.bind(db);
+    db.getQueryInterface = () => ({ sequelize: db });
+    db.query = (sql, options) => {
+        if (/^(CREATE TABLE|ALTER TABLE)/.test(sql.trimStart())) return db.queries.push(sql);
+        if (sql.startsWith('INSERT INTO SequelizeMeta')) return applied.push(options.replacements[0]);
+        return query(sql);
+    };
+    await run(db, 'apply', directory, async () => true);
+    assert.deepEqual(applied, [...baseline, ...AUTHORIZED]);
+    assert.equal(db.queries.filter(sql => sql.startsWith('CREATE TABLE staging_direct_provenance_release_started')).length, 1);
+    assert.equal(db.queries.filter(sql => /ALTER TABLE gateway_payment_attempts/.test(sql)).length, 1);
+});
+
+test('Direct migration inspection blocks interrupted or incompatible schemas', async () => {
+    for (const recorded of [false, true]) {
+        const applied = [...baseline, ...AUTHORIZED.slice(0, recorded ? undefined : -1)];
+        const db = mockDb(applied);
+        const query = db.query.bind(db);
+        db.query = sql => sql.includes("COLUMN_NAME='provenance'")
+            ? [{ COLUMN_TYPE: provenanceType(true), COLUMN_DEFAULT: 'wrong', IS_NULLABLE: 'YES' }]
+            : query(sql);
+        await assert.rejects(run(db, 'inspect', directory, async () => true), /STAGING_DIRECT_PROVENANCE_COLUMN_MISMATCH/);
+    }
+    const db = mockDb([...baseline, ...AUTHORIZED.slice(0, -1)]);
+    const query = db.query.bind(db);
+    db.query = sql => sql.includes("TABLE_NAME='staging_direct_provenance_release_started'")
+        ? [{ TABLE_NAME: 'staging_direct_provenance_release_started' }] : query(sql);
+    await assert.rejects(run(db, 'inspect', directory, async () => true), /STAGING_DIRECT_PROVENANCE_RELEASE_INTERRUPTED/);
+});
+
+test('a failed Direct schema change is never recorded in the ledger', async () => {
+    const applied = [...baseline, ...AUTHORIZED.slice(0, -1)];
+    const db = mockDb(applied);
+    const query = db.query.bind(db);
+    db.getQueryInterface = () => ({ sequelize: db });
+    db.query = (sql, options) => {
+        if (/^(CREATE TABLE|ALTER TABLE)/.test(sql.trimStart())) return;
+        if (sql.startsWith('INSERT INTO SequelizeMeta')) return applied.push(options.replacements[0]);
+        return query(sql);
+    };
+    await assert.rejects(run(db, 'apply', directory, async () => true), /STAGING_DIRECT_PROVENANCE_COLUMN_MISMATCH/);
+    assert.ok(!applied.includes(DIRECT_PROVENANCE_MIGRATION));
 });

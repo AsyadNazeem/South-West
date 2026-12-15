@@ -6,16 +6,20 @@ const assert = require('node:assert/strict');
 const gate = require('../config/payableStagingSdkGate');
 
 const originalGate = gate.payableStagingSdkEnabled;
+const originalDirectGate = gate.payableStagingDirectApiEnabled;
 
 let authorized = false;
+let directAuthorized = false;
 
 gate.payableStagingSdkEnabled = () => authorized;
+gate.payableStagingDirectApiEnabled = () => directAuthorized;
 
 const {
     trace
 } = require('../utils/payableWebhookDiagnostics');
 
 gate.payableStagingSdkEnabled = originalGate;
+gate.payableStagingDirectApiEnabled = originalDirectGate;
 
 function capture(callback, enabled = true) {
     const original = console.error;
@@ -145,5 +149,19 @@ test('actual staging gate rejects incomplete environments', () => {
         { APP_ENV: 'staging', NODE_ENV: 'production' }
     ]) {
         assert.equal(originalGate(env), false);
+    }
+});
+
+test('authorized Direct staging callbacks emit only redacted lifecycle markers', () => {
+    directAuthorized = true;
+    try {
+        const entries = capture(() => trace('WEBHOOK_RESPONSE', {
+            PAYABLE_BUSINESS_TOKEN: 'PRIVATE_SENTINEL'
+        }, 200), false);
+        assert.equal(entries.length, 1);
+        assert.equal(parse(entries[0]).httpStatus, 200);
+        assert.doesNotMatch(entries[0], /PRIVATE_SENTINEL/);
+    } finally {
+        directAuthorized = false;
     }
 });
