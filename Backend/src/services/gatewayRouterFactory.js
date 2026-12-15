@@ -2,6 +2,8 @@
 
 const { requiresStagingProtection } = require('../config/stagingEnvironment');
 const { isPaymentMethodEnabled } = require('../config/paymentAvailability');
+const { payableStagingAdminReadOnlyEnabled } =
+    require('../config/payableStagingAdminGate');
 
 const {
     createGatewayApplicationRouter
@@ -54,6 +56,9 @@ function createGatewayRouters({
     const adminEnabled = !staging &&
         env.PAYABLE_ADMIN_ENABLED === 'true';
 
+    const stagingAdminReadOnly = staging &&
+        payableStagingAdminReadOnlyEnabled(env);
+
     const customer = customerEnabled
         ? createGatewayApplicationRouter({
             stagingAvailability: exposeAvailability,
@@ -71,13 +76,15 @@ function createGatewayRouters({
             enabled: false
         });
 
-    const admin = (adminEnabled || (staging && terminalRecoveryEnabled))
+    const admin = (adminEnabled || stagingAdminReadOnly ||
+        (staging && terminalRecoveryEnabled))
         ? createGatewayAdminRouter({
             enabled: true,
             authenticate,
             requirePermission,
             terminalRecoveryEnabled,
             terminalRecoveryOnly: staging,
+            stagingReadOnly: stagingAdminReadOnly,
             service: createGatewayAdmin({ models, env, verifyTerminalFailure })
         })
         : createGatewayAdminRouter({

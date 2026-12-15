@@ -117,6 +117,14 @@ function assertStagingRuntimeConfiguration(env = process.env) {
     const stagingSdk = require('./payableStagingSdkGate')
         .payableStagingSdkEnabled(env);
 
+    const readOnlyFlag = env.PAYABLE_STAGING_ADMIN_READONLY_ENABLED;
+
+    if (readOnlyFlag !== undefined &&
+        readOnlyFlag !== 'false' &&
+        (readOnlyFlag !== 'true' || !stagingSdk)) {
+        throw new Error('STAGING_INVALID_ADMIN_READ_ONLY_CONFIGURATION');
+    }
+
     const sdkIntegrations = new Set([
         'PAYABLE_STAGING_SDK_ENABLED',
         'PAYABLE_ENABLED',

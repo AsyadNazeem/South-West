@@ -8,7 +8,8 @@ function createGatewayAdminRouter({
     requirePermission,
     enabled = false,
     terminalRecoveryEnabled = false,
-    terminalRecoveryOnly = false
+    terminalRecoveryOnly = false,
+    stagingReadOnly = false
 } = {}) {
     const router = express.Router();
 
@@ -93,6 +94,52 @@ function createGatewayAdminRouter({
                 }
             }
         );
+    }
+
+    if (stagingReadOnly) {
+        const sections = new Set([
+            'overview',
+            'transactions',
+            'attempts',
+            'unresolved',
+            'reconciliation',
+            'refunds',
+            'notifications',
+            'audit',
+            'integration'
+        ]);
+
+        router.get('/operations/payment/:paymentId', async (req, res) => {
+            try {
+                return res.json(await service.operations.detail(
+                    req.params.paymentId
+                ));
+            } catch (error) {
+                return handleError(res, error);
+            }
+        });
+
+        router.get('/operations/:section', async (req, res) => {
+            if (!sections.has(req.params.section)) {
+                return res.status(404).json({
+                    code: 'GATEWAY_ADMIN_OPERATION_UNAVAILABLE'
+                });
+            }
+
+            try {
+                return res.json(await service.operations.list(
+                    req.params.section, req.query
+                ));
+            } catch (error) {
+                return handleError(res, error);
+            }
+        });
+
+        router.use((_req, res) => res.status(403).json({
+            code: 'GATEWAY_STAGING_READ_ONLY'
+        }));
+
+        return router;
     }
 
     if (terminalRecoveryOnly) return router;
