@@ -6,7 +6,9 @@ function createGatewayAdminRouter({
     service,
     authenticate,
     requirePermission,
-    enabled = false
+    enabled = false,
+    terminalRecoveryEnabled = false,
+    terminalRecoveryOnly = false
 } = {}) {
     const router = express.Router();
 
@@ -45,6 +47,14 @@ function createGatewayAdminRouter({
             INVALID_FILTER: 400,
             PAYMENT_UNAVAILABLE: 404,
             FINANCIAL_REVIEW_REQUIRED: 409,
+            INVALID_REFUND_REQUEST: 400,
+            REFUND_EXCEEDS_BALANCE: 409,
+            REFUND_IDEMPOTENCY_CONFLICT: 409,
+            REFUND_STATE_CONFLICT: 409,
+            REFUND_OPERATOR_CONFLICT: 403,
+            INVALID_NOTIFICATION_RETRY: 400,
+            NOTIFICATION_RETRY_BLOCKED: 409,
+            NOTIFICATION_RETRY_CONFLICT: 409,
             INVALID_EVIDENCE: 400,
             EVIDENCE_UNAVAILABLE: 409,
             RECOVERY_RATE_LIMITED: 429,
@@ -58,13 +68,85 @@ function createGatewayAdminRouter({
             Object.hasOwn(statuses, code)
         ) {
             return res.status(statuses[code]).json({
-                code
+                code,
+                ...(code === 'NOTIFICATION_RETRY_BLOCKED' ? { reason: error.reason } : {})
             });
         }
 
         return res.status(503).json({
             code: 'GATEWAY_ADMIN_REQUEST_UNAVAILABLE'
         });
+    }
+
+    if (terminalRecoveryEnabled) {
+        router.post(
+            '/payment-evidence/:digest/release-terminal-failure',
+            requirePermission('payments.update'),
+            async (req, res) => {
+                try {
+                    return res.json(await service.releaseTerminalFailure({
+                        digest: req.params.digest,
+                        adminId: req.user?.id
+                    }));
+                } catch (error) {
+                    return handleError(res, error);
+                }
+            }
+        );
+    }
+
+    if (terminalRecoveryOnly) return router;
+
+    if (service.notificationRetry) {
+        const handle = action => async (req, res) => {
+            try {
+                return res.json(await service.notificationRetry[action]({
+                    paymentId: req.params.paymentId, operatorId: req.user?.id, input: req.body
+                }));
+            } catch (error) {
+                return handleError(res, error);
+            }
+        };
+        router.get('/notification-retries/:paymentId', handle('context'));
+        router.post('/notification-retries/:paymentId', requirePermission('payments.update'), handle('schedule'));
+    }
+
+    if (service.refundWorkflow) {
+        const handle = (method, action) => async (req, res) => {
+            try {
+                return res.json(await service.refundWorkflow[method]({
+                    paymentId: req.params.paymentId, refundId: req.params.refundId, operatorId: req.user?.id,
+                    input: req.body, action, confirmed: req.body?.confirmed
+                }));
+            } catch (error) {
+                return handleError(res, error);
+            }
+        };
+        router.get('/refund-workflow/payments/:paymentId', handle('context'));
+        router.post('/refund-workflow/payments/:paymentId', requirePermission('payments.create'), handle('request'));
+        const approve = requirePermission('payments.update');
+        for (const action of ['approve', 'reject', 'prepare']) {
+            router.post('/refund-workflow/requests/:refundId/' + action, approve, handle('decide', action));
+        }
+        router.post('/refund-workflow/requests/:refundId/withdraw',
+            requirePermission('payments.create'), handle('decide', 'withdraw'));
+    }
+
+    if (service.operations) {
+        const operation = handler => async (req, res) => {
+            try {
+                return res.json(await handler(req));
+            } catch (error) {
+                return handleError(res, error);
+            }
+        };
+
+        router.get('/operations/payment/:paymentId', operation(req =>
+            service.operations.detail(req.params.paymentId)));
+        router.get('/operations/:section', operation(req =>
+            service.operations.list(req.params.section, req.query)));
+        router.post('/operations/reconciliation/:caseId/review', requirePermission('payments.update'),
+            operation(req => service.operations.review(req.params.caseId, req.user?.id, req.body)));
     }
 
     router.get('/payments/:paymentId', async (req, res) => {

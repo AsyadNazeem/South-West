@@ -9,8 +9,12 @@ const migration = require(
     '../migrations/20261211010000-create-gateway-invoice-records'
 );
 
+const deliveryMigration = require('../migrations/20261215100000-add-gateway-outbox-delivery-metadata');
+const manualRetryMigration = require('../migrations/20261215120000-add-gateway-notification-manual-retry');
+
 const {
     deliverNext,
+    DeliveryFailure,
     MAX_ATTEMPTS
 } = require('../services/gatewayPaymentOutbox');
 
@@ -79,6 +83,8 @@ test('isolated MySQL notification lifecycle', async t => {
         const q = db.getQueryInterface();
 
         await migration.up(q);
+        await deliveryMigration.up(q);
+        await manualRetryMigration.up(q);
 
         async function seed(id, attempts = 0) {
             await db.query(
@@ -131,7 +137,7 @@ test('isolated MySQL notification lifecycle', async t => {
         }
 
         const rejectTransport = async () => {
-            throw new Error('Synthetic transport failure');
+            throw new DeliveryFailure('not_accepted');
         };
 
         await t.test(
@@ -163,6 +169,7 @@ test('isolated MySQL notification lifecycle', async t => {
                         payload.idempotencyKey,
                         'gateway-payment-confirmed:1'
                     );
+                    return { accepted: true, reference: 'fixture-accepted-1' };
                 };
 
                 assert.equal(await deliverNext({
@@ -170,6 +177,8 @@ test('isolated MySQL notification lifecycle', async t => {
                 }), 'sent');
 
                 assert.equal((await row(1)).status, 'sent');
+                assert.equal((await row(1)).acceptance_reference, 'fixture-accepted-1');
+                assert.ok((await row(1)).last_attempt_at);
 
                 assert.equal(await deliverNext({
                     sequelize: db, transport
@@ -240,11 +249,12 @@ test('isolated MySQL notification lifecycle', async t => {
                     sequelize: db,
                     transport: async () =>
                         assert.fail('Unexpected delivery')
-                }), 'idle');
+                }), 'failed');
 
                 const result = await row(3);
 
                 assert.equal(result.status, 'failed');
+                assert.equal(result.failure_category, 'acceptance_unknown');
                 assert.equal(result.claim_token, null);
 
                 await clear();
@@ -274,6 +284,7 @@ test('isolated MySQL notification lifecycle', async t => {
                         sends++;
                         started();
                         await hold;
+                        return { accepted: true };
                     }
                 });
 
@@ -320,12 +331,13 @@ test('isolated MySQL notification lifecycle', async t => {
                 await expire(5);
 
                 assert.equal(await deliverNext({
-                    sequelize: db,
+                    sequelize: db, deduplicates: true,
                     transport: async payload => {
                         assert.equal(
                             payload.idempotencyKey,
                             'gateway-payment-confirmed:5'
                         );
+                        return { accepted: true };
                     }
                 }), 'sent');
 
@@ -359,6 +371,7 @@ test('isolated MySQL notification lifecycle', async t => {
                     transport: async () => {
                         started();
                         await hold;
+                        return { accepted: true };
                     }
                 });
 
@@ -377,8 +390,8 @@ test('isolated MySQL notification lifecycle', async t => {
                     await expire(6);
 
                     assert.equal(await deliverNext({
-                        sequelize: db,
-                        transport: async () => {}
+                        sequelize: db, deduplicates: true,
+                        transport: async () => ({ accepted: true })
                     }), 'sent');
 
                 } finally {
@@ -392,6 +405,79 @@ test('isolated MySQL notification lifecycle', async t => {
                 await clear();
             }
         );
+
+        await t.test('non-deduplicating restart and ambiguous timeout require review', async () => {
+            await seed(8, 1);
+            await db.query(`UPDATE gateway_payment_outbox SET status='processing',
+                claim_token='crashed-worker' WHERE payment_id=8`);
+            await expire(8);
+            assert.equal(await deliverNext({ sequelize: db, transport: assert.fail }), 'failed');
+            assert.equal((await row(8)).failure_category, 'acceptance_unknown');
+            assert.equal(Number((await row(8)).attempts), 1);
+            await clear();
+
+            await seed(9);
+            assert.equal(await deliverNext({ sequelize: db, policy: { timeoutMs: 5 },
+                transport: (_, { signal }) => new Promise(resolve =>
+                    signal.addEventListener('abort', resolve, { once: true }))
+            }), 'failed');
+            assert.equal((await row(9)).failure_category, 'acceptance_unknown');
+            assert.equal(Number((await row(9)).manual_retry_safe_history), 0);
+            assert.equal(await deliverNext({ sequelize: db, transport: assert.fail }), 'idle');
+            await clear();
+        });
+
+        await t.test('known rejection backs off, preserves the audit and retries once due', async () => {
+            await seed(10);
+            assert.equal(await deliverNext({ sequelize: db, transport: rejectTransport,
+                policy: { baseDelaySeconds: 93 } }), 'retry');
+            const pending = await row(10);
+            assert.ok(pending.available_at - pending.last_attempt_at >= 93000);
+            assert.equal(pending.failure_category, 'not_accepted');
+            assert.equal(Number(pending.manual_retry_safe_history), 1);
+            assert.equal(await deliverNext({ sequelize: db, transport: assert.fail }), 'idle');
+            await expire(10);
+            assert.equal(await deliverNext({ sequelize: db, transport: async () => ({
+                accepted: true, reference: 'captured-10'
+            }) }), 'sent');
+            assert.equal(Number((await row(10)).attempts), 2);
+            await assert.rejects(deliveryMigration.down(q), /Preserve gateway notification delivery audit/);
+            await clear();
+        });
+
+        await t.test('acceptance followed by an unacknowledged claim recovers using the same transport key', async () => {
+            await seed(11);
+            const accepted = new Set();
+            let acceptances = 0;
+            const transport = async event => {
+                if (!accepted.has(event.idempotencyKey)) {
+                    accepted.add(event.idempotencyKey);
+                    acceptances++;
+                    throw new DeliveryFailure('acceptance_unknown');
+                }
+                return { accepted: true, reference: 'capture-11' };
+            };
+            assert.equal(await deliverNext({ sequelize: db, transport, deduplicates: true }), 'retry');
+            await db.query(`UPDATE gateway_payment_outbox SET status='processing',
+                claim_token='crashed-worker' WHERE payment_id=11`);
+            await expire(11);
+            assert.equal(await deliverNext({ sequelize: db, transport, deduplicates: true }), 'sent');
+            assert.equal(acceptances, 1);
+            assert.equal((await row(11)).acceptance_reference, 'capture-11');
+            assert.equal(Number((await row(11)).manual_retry_safe_history), 0);
+            await clear();
+        });
+
+        await t.test('the granted sixth attempt remains final after another known refusal', async () => {
+            await seed(12, 5);
+            await db.query('UPDATE gateway_payment_outbox SET manual_retry_attempt=6 WHERE payment_id=12');
+            assert.equal(await deliverNext({ sequelize: db, transport: rejectTransport }), 'failed');
+            const exhausted = await row(12);
+            assert.equal(Number(exhausted.attempts), 6);
+            assert.equal(exhausted.failure_category, 'not_accepted');
+            assert.equal(await deliverNext({ sequelize: db, transport: assert.fail }), 'idle');
+            await clear();
+        });
 
         await t.test(
             'outbox insert rolls back with transaction',
@@ -424,6 +510,8 @@ test('isolated MySQL notification lifecycle', async t => {
         await t.test(
             'migration rollback and reapplication',
             async () => {
+                await manualRetryMigration.down(q);
+                await deliveryMigration.down(q);
                 await migration.down(q);
 
                 const tables = await q.showAllTables();

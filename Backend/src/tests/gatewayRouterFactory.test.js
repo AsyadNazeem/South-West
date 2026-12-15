@@ -107,6 +107,11 @@ test('admin router uses existing payment permission', () => {
     assert.equal(result.customerEnabled, false);
     assert.deepEqual(permissions, [
         'payments.view',
+        'payments.update',
+        'payments.create',
+        'payments.update',
+        'payments.create',
+        'payments.update',
         'payments.update'
     ]);
 });

@@ -491,7 +491,8 @@ const payment_method =
 
 if (!isPaymentQuoteEnabled(payment_method)) {
     return res.status(400).json({
-        message: 'Invalid payment method.'
+        message: 'Invalid payment method.',
+        code: payment_method === 'card' ? 'CARD_CHECKOUT_UNAVAILABLE' : 'INVALID_PAYMENT_METHOD'
     });
 }
 
@@ -966,7 +967,8 @@ if (directPurchase) {
 
 if (!isPaymentMethodEnabled(payment_method)) {
     return res.status(400).json({
-        message: 'Invalid payment method.'
+        message: 'Invalid payment method.',
+        code: payment_method === 'card' ? 'CARD_CHECKOUT_UNAVAILABLE' : 'INVALID_PAYMENT_METHOD'
     });
 }
 
@@ -1342,7 +1344,8 @@ const onlineLocations = await InventoryLocation.findAll({
         is_active: true
     },
     order: [['id', 'ASC']],
-    transaction
+    transaction,
+    ...(payment_method === 'card' ? { lock: transaction.LOCK.SHARE } : {})
 });
 
         if (!onlineLocations.length) {
@@ -1422,6 +1425,7 @@ const stocks = stocksByVariant.get(String(entry.variantId)) || [];
 
         // Create the order.
 
+        let cardEmail = null;
         if (payment_method === 'card') {
             const customer = await db.Customer.findByPk(customerId, { transaction });
             const error = require('../utils/cardCheckoutDetails')
@@ -1431,12 +1435,14 @@ const stocks = stocksByVariant.get(String(entry.variantId)) || [];
                 );
 
             if (error) throw createCheckoutError(error, 400);
+            cardEmail = customer.email.trim().toLowerCase();
         }
 
         const order = await Order.create({
             order_number: orderNumber,
             invoice_number: invoiceNumber,
             customer_id: customerId,
+            customer_email: cardEmail,
             order_date: new Date(),
             order_type: 'online',
             status: 'pending',

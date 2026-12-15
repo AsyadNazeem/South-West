@@ -14,6 +14,12 @@ const EXPECTED = Object.freeze([
     '20261211130000-create-gateway-recovery-audit.js'
 ]);
 
+const RESERVATION_MIGRATION = '20261212143000-create-order-stock-reservations.js';
+const OUTBOX_MIGRATION = '20261215100000-add-gateway-outbox-delivery-metadata.js';
+const REFUND_REQUEST_MIGRATION = '20261215110000-create-gateway-refund-requests.js';
+const NOTIFICATION_RETRY_MIGRATION = '20261215120000-add-gateway-notification-manual-retry.js';
+const AUTHORIZED = Object.freeze([...EXPECTED, RESERVATION_MIGRATION, OUTBOX_MIGRATION, REFUND_REQUEST_MIGRATION, NOTIFICATION_RETRY_MIGRATION]);
+
 function validateLedger(files, applied) {
     if (new Set(files).size !== files.length ||
         new Set(applied).size !== applied.length) {
@@ -28,27 +34,27 @@ function validateLedger(files, applied) {
 
     const pending = files.filter(name => !applied.includes(name));
 
-    if (pending.some(name => !EXPECTED.includes(name))) {
+    if (pending.some(name => !AUTHORIZED.includes(name))) {
         throw new Error('STAGING_UNEXPECTED_PENDING_MIGRATION');
     }
 
-    if (EXPECTED.some(name => !files.includes(name))) {
+    if (AUTHORIZED.some(name => !files.includes(name))) {
         throw new Error('STAGING_EXPECTED_MIGRATION_MISSING');
     }
 
-    const baseline = files.filter(name => !EXPECTED.includes(name));
+    const baseline = files.filter(name => !AUTHORIZED.includes(name));
 
     if (baseline.length !== 155) {
         throw new Error('STAGING_BASELINE_COUNT_MISMATCH');
     }
 
-    const completed = EXPECTED.filter(name => applied.includes(name));
+    const completed = AUTHORIZED.filter(name => applied.includes(name));
 
-    if (completed.some((name, index) => name !== EXPECTED[index])) {
+    if (completed.some((name, index) => name !== AUTHORIZED[index])) {
         throw new Error('STAGING_MIGRATION_ORDER_MISMATCH');
     }
 
-    if (files.filter(name => EXPECTED.includes(name)).some((name, index) => name !== EXPECTED[index])) {
+    if (files.filter(name => AUTHORIZED.includes(name)).some((name, index) => name !== AUTHORIZED[index])) {
         throw new Error('STAGING_MIGRATION_ORDER_MISMATCH');
     }
     return pending.sort();
@@ -79,7 +85,7 @@ function migrationFiles(directory) {
         }
         hash.update(name).update('\0').update(fs.readFileSync(file)).update('\0');
     }
-    if (hash.digest('hex') !== '9def3348606fc1615d4274a217283308d68e0e1140f73c5744ebc9d0e4b2981e') throw new Error('STAGING_MIGRATION_INTEGRITY_FAILURE');
+    if (hash.digest('hex') !== 'c58ad3f4fa623b6b5ca97083b65eaba6937980936f115125f3383ac23688688d') throw new Error('STAGING_MIGRATION_INTEGRITY_FAILURE');
     return files;
 }
 
@@ -124,6 +130,51 @@ async function main(args = process.argv.slice(2)) {
     return run(db, mode, path.join(root, 'src/migrations'), verifyStagingDatabaseIdentity, Sequelize);
 }
 
+async function verifyReservationTable(db) {
+    const tables = await db.query(
+        "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'order_stock_reservations' AND TABLE_TYPE = 'BASE TABLE' AND ENGINE = 'InnoDB'",
+        { type: 'SELECT', logging: false }
+    );
+    if (tables.length !== 1) throw new Error('STAGING_RESERVATION_TABLE_MISMATCH');
+}
+
+async function verifyOutboxMetadata(db) {
+    const fields = await db.query(`
+        SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'gateway_payment_outbox'
+          AND COLUMN_NAME IN ('last_attempt_at','failure_category','acceptance_reference')`,
+    { type: 'SELECT', logging: false });
+    const types = { last_attempt_at: 'datetime', failure_category: 'varchar', acceptance_reference: 'varchar' };
+    if (fields.length !== Object.keys(types).length ||
+        fields.some(field => field.IS_NULLABLE !== 'YES' || field.DATA_TYPE !== types[field.COLUMN_NAME])) {
+        throw new Error('STAGING_OUTBOX_METADATA_MISMATCH');
+    }
+}
+
+async function verifyRefundRequests(db) {
+    const tables = await db.query(
+        "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='gateway_refund_requests' AND ENGINE='InnoDB'",
+        { type: 'SELECT', logging: false }
+    );
+    if (tables.length !== 1) throw new Error('STAGING_REFUND_REQUEST_SCHEMA_MISMATCH');
+}
+
+async function verifyNotificationRetryColumns(db) {
+    const columns = await db.query(`
+        SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='gateway_payment_outbox'
+          AND COLUMN_NAME IN ('manual_retry_attempt','manual_retry_safe_history')`, {
+        type: 'SELECT', logging: false
+    });
+    const fields = new Map(columns.map(field => [field.COLUMN_NAME, field]));
+    if (fields.get('manual_retry_attempt')?.DATA_TYPE !== 'int' ||
+        fields.get('manual_retry_attempt')?.IS_NULLABLE !== 'YES' ||
+        fields.get('manual_retry_safe_history')?.DATA_TYPE !== 'tinyint' ||
+        fields.get('manual_retry_safe_history')?.IS_NULLABLE !== 'NO') {
+        throw new Error('STAGING_NOTIFICATION_RETRY_SCHEMA_MISMATCH');
+    }
+}
+
 async function run(db, mode, directory, verifyStagingDatabaseIdentity, Sequelize) {
     try {
         await verifyStagingDatabaseIdentity(db);
@@ -149,9 +200,9 @@ async function run(db, mode, directory, verifyStagingDatabaseIdentity, Sequelize
         }
 
         // Pre-existing objects can be left by an earlier runner before a ledger insert.
-        if (pending.length === EXPECTED.length) {
+        if (pending.length === AUTHORIZED.length) {
             const existing = await db.query(
-                "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND (LEFT(TABLE_NAME, 8) = 'gateway_' OR TABLE_NAME = 'staging_gateway_release_started')",
+                "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND (LEFT(TABLE_NAME, 8) = 'gateway_' OR TABLE_NAME IN ('staging_gateway_release_started', 'order_stock_reservations', 'staging_reservation_release_started', 'staging_outbox_release_started', 'staging_refund_request_release_started', 'staging_notification_retry_release_started'))",
                 { type: 'SELECT', logging: false }
             );
             if (existing.length) throw new Error('STAGING_GATEWAY_OBJECTS_ALREADY_EXIST');
@@ -165,15 +216,49 @@ async function run(db, mode, directory, verifyStagingDatabaseIdentity, Sequelize
             );
             if (parents.length !== 3) throw new Error('STAGING_MIGRATION_PARENT_SCHEMA_MISMATCH');
         }
+        if (applied.includes(RESERVATION_MIGRATION)) {
+            await verifyReservationTable(db);
+        } else {
+            const parents = await db.query(
+                `SELECT c.TABLE_NAME FROM information_schema.COLUMNS c
+                 JOIN information_schema.TABLES t USING (TABLE_SCHEMA, TABLE_NAME)
+                 WHERE c.TABLE_SCHEMA = DATABASE() AND c.TABLE_NAME IN ('orders','inventory_stock')
+                   AND c.COLUMN_NAME = 'id' AND c.DATA_TYPE = 'bigint'
+                   AND c.COLUMN_TYPE LIKE '%unsigned%' AND c.COLUMN_KEY = 'PRI' AND t.ENGINE = 'InnoDB'`,
+                { type: 'SELECT', logging: false }
+            );
+            if (parents.length !== 2) throw new Error('STAGING_RESERVATION_PARENT_SCHEMA_MISMATCH');
+        }
+        if (pending[0] === RESERVATION_MIGRATION) {
+            const existing = await db.query(
+                "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('order_stock_reservations', 'staging_reservation_release_started')",
+                { type: 'SELECT', logging: false }
+            );
+            if (existing.length) throw new Error('STAGING_RESERVATION_OBJECTS_ALREADY_EXIST');
+        }
+        if (applied.includes(OUTBOX_MIGRATION)) await verifyOutboxMetadata(db);
+        if (applied.includes(REFUND_REQUEST_MIGRATION)) await verifyRefundRequests(db);
+        if (applied.includes(NOTIFICATION_RETRY_MIGRATION)) await verifyNotificationRetryColumns(db);
         if (mode === 'inspect') {
             console.log('Inspection complete. No migrations executed.');
             return;
         }
         if (mode !== 'apply') throw new Error('STAGING_INVALID_MIGRATION_COMMAND');
-        if (pending.length !== EXPECTED.length) throw new Error('STAGING_REQUIRES_CLEAN_MIGRATION_BASELINE');
+        if (pending.length === 0) return;
+        const reservationRelease = pending[0] === RESERVATION_MIGRATION;
+        const outboxRelease = pending[0] === OUTBOX_MIGRATION;
+        const refundRelease = pending[0] === REFUND_REQUEST_MIGRATION;
+        const retryOnly = pending.length === 1 && pending[0] === NOTIFICATION_RETRY_MIGRATION;
+        if (!reservationRelease && !outboxRelease && !refundRelease && !retryOnly && pending.length !== AUTHORIZED.length) {
+            throw new Error('STAGING_REQUIRES_CLEAN_MIGRATION_BASELINE');
+        }
 
         // Atomic one-use marker survives process failure and blocks competing runners.
-        await db.query('CREATE TABLE staging_gateway_release_started (id INT PRIMARY KEY) ENGINE=InnoDB');
+        const marker = retryOnly ? 'staging_notification_retry_release_started'
+            : refundRelease ? 'staging_refund_request_release_started'
+            : outboxRelease ? 'staging_outbox_release_started'
+            : reservationRelease ? 'staging_reservation_release_started' : 'staging_gateway_release_started';
+        await db.query('CREATE TABLE ' + marker + ' (id INT PRIMARY KEY) ENGINE=InnoDB');
         const queryInterface = db.getQueryInterface();
 
         for (const name of pending) {
@@ -204,13 +289,17 @@ async function run(db, mode, directory, verifyStagingDatabaseIdentity, Sequelize
         if (validateLedger(files, finalLedger.map(row => row.name)).length) {
             throw new Error('STAGING_MIGRATION_LEDGER_INCOMPLETE');
         }
+        await verifyReservationTable(db);
+        await verifyOutboxMetadata(db);
+        await verifyRefundRequests(db);
+        await verifyNotificationRetryColumns(db);
         console.log('Staging migrations completed.');
     } finally {
         await db.close();
     }
 }
 
-module.exports = { EXPECTED, validateLedger, parseMode, migrationFiles, run, main };
+module.exports = { EXPECTED, AUTHORIZED, RESERVATION_MIGRATION, OUTBOX_MIGRATION, REFUND_REQUEST_MIGRATION, NOTIFICATION_RETRY_MIGRATION, validateLedger, parseMode, migrationFiles, run, main };
 
 if (require.main === module) {
     main().catch(error => {

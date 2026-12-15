@@ -15,11 +15,11 @@ const PAYMENT_AVAILABILITY = Object.freeze({
     mintpay: false
 });
 
-function isPaymentMethodEnabled(method) {
+function isPaymentMethodEnabled(method, env = process.env) {
     const normalized = method === 'cod' ? 'cash' : method;
 
     if (normalized === 'card') {
-        return payableSandboxEnabled();
+        return payableSandboxEnabled(env);
     }
 
     return typeof normalized === 'string' &&
@@ -30,15 +30,21 @@ function isPaymentMethodEnabled(method) {
         PAYMENT_AVAILABILITY[normalized] === true;
 }
 
-function isPaymentQuoteEnabled(method) {
-    const localPreview =
-        !requiresStagingProtection() &&
-        process.env.NODE_ENV === 'development' &&
-        process.env.LOCAL_CARD_PREVIEW === 'true' &&
-        ['127.0.0.1', 'localhost'].includes(process.env.DB_HOST);
+function isPaymentQuoteEnabled(method, env = process.env) {
+    const localQuote =
+        !requiresStagingProtection(env) &&
+        env.NODE_ENV === 'development' &&
+        ['127.0.0.1', 'localhost'].includes(env.DB_HOST) &&
+        (
+            env.LOCAL_CARD_PREVIEW === 'true' ||
+            (env.APP_ENV === 'development' &&
+                env.DB_NAME === 'south_west' &&
+                Number(env.DB_PORT || 3306) === 3306 &&
+                env.LOCAL_CARD_QUOTATIONS_ENABLED === 'true')
+        );
 
-    return isPaymentMethodEnabled(method) ||
-        (localPreview && method === 'card');
+    return isPaymentMethodEnabled(method, env) ||
+        (localQuote && method === 'card');
 }
 
 module.exports = {

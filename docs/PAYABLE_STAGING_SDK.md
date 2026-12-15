@@ -1,11 +1,11 @@
 # PAYable SDK on existing South West staging
 
-Deploy only after the dependency and SDK changes have passed release review. Use the existing staging sites, database, media and private Passenger configuration. The base paths, environment, backup and static publishing procedures are in [Permanent staging](PERMANENT_STAGING.md). This release adds no migration. Keep the previous backend and both published SPAs available together.
+Deploy only after the dependency and SDK changes have passed release review. Use the existing staging sites, database, media and private Passenger configuration. The base paths, environment, backup and static publishing procedures are in [Permanent staging](PERMANENT_STAGING.md). Keep the previous backend and both published SPAs available together.
 
 ## Prepare and verify
 
 1. Record the approved commit and the currently installed backend and frontend releases. Back up the protected cPanel environment, document-root configuration, current assets, staging database and storage to private storage. Verify the restore point. Stop staging writers while taking the coordinated database snapshot.
-2. In the existing staging application environment confirm the following. Enter the staging password only at the prompt. Expect exactly `southwes_staging`, `southwes_stgapp@localhost` and `3306`. Stop on a mismatch. The migration inspector must show zero pending for the already prepared database.
+2. In the existing staging application environment confirm the following. Enter the staging password only at the prompt. Expect exactly `southwes_staging`, `southwes_stgapp@localhost` and `3306`. Stop on a mismatch. For the payment lifecycle branch, review the migration inspector's 155 baseline entries and twelve authorized gateway migrations, including order stock reservations, paid-invoice delivery metadata the refund request workflow, and manual notification retry history. Confirm zero pending before enabling sandbox checkout. Rehearse approved pending migrations on a disposable copy with the same MariaDB version before applying them in a separately authorized staging window.
 
 ```sh
 mysql --protocol=TCP --host=localhost --port=3306 --user=southwes_stgapp -p southwes_staging \
@@ -86,7 +86,7 @@ Publish each verified `dist-staging` into its own staging document root, assets 
 
 ## Roll back
 
-Stop new payment attempts and staging writers. Record and reconcile outstanding sandbox sessions and late callbacks with the operator before reopening checkout. Restore the prior cPanel environment with all payment enablement flags false and remove the merchant credentials. Restore the previous backend and both SPA releases with their protected site configuration, then restart staging Passenger. Verify API health, card unavailability, COD checkout, worker suppression and order consistency. This release has no schema migration. Restore the matching database and storage backup only under an approved recovery plan after preserving intervening orders and evidence.
+Stop new payment attempts and staging writers. Record and reconcile outstanding sandbox sessions and late callbacks with the operator before reopening checkout. Restore the prior cPanel environment with all payment enablement flags false and remove the merchant credentials. Restore the previous backend and both SPA releases with their protected site configuration, then restart staging Passenger. Verify API health, card unavailability, COD checkout, worker suppression and order consistency. Preserve the reservation and payment ledger when rolling back application code. Restore the matching database and storage backup only under an approved recovery plan after preserving intervening orders and evidence.
 
 ## Changed files
 

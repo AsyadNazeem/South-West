@@ -1,10 +1,19 @@
 
 const { Op } = require('sequelize');
-const { InventoryLocation, sequelize } = require('../models');
+const { InventoryLocation, InventoryStock, sequelize } = require('../models');
 const { recordAuditLog } = require('../services/auditLogService');
 
 const VALID_LOCATION_TYPES = ['store', 'warehouse', 'online', 'service'];
 const ALLOWED_FIELDS = ['code', 'name', 'location_type', 'address', 'is_active'];
+
+async function hasReservedStock(locationId, transaction) {
+    return Boolean(await InventoryStock.findOne({
+        where: { location_id: locationId, quantity_reserved: { [Op.gt]: 0 } },
+        attributes: ['id'],
+        transaction,
+        lock: transaction.LOCK.UPDATE
+    }));
+}
 
 const isValidId = id =>
     /^[1-9]\d*$/.test(String(id));
@@ -351,6 +360,13 @@ const updateInventoryLocation = async (req, res) => {
             }
         }
 
+        if (location.is_active && (changes.is_active === false ||
+            (changes.location_type && changes.location_type !== location.location_type)) &&
+            await hasReservedStock(location.id, transaction)) {
+            await transaction.rollback();
+            return res.status(409).json({ message: 'Inventory location has reserved stock' });
+        }
+
         const oldValues = getLocationValues(location);
 
         await location.update(changes, { transaction });
@@ -435,6 +451,11 @@ const deleteInventoryLocation = async (req, res) => {
             return res.status(200).json({
                 message: 'Inventory location is already inactive'
             });
+        }
+
+        if (await hasReservedStock(location.id, transaction)) {
+            await transaction.rollback();
+            return res.status(409).json({ message: 'Inventory location has reserved stock' });
         }
 
         const oldValues = getLocationValues(location);

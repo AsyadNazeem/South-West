@@ -5,16 +5,19 @@ const {
 } = require('./gatewaySettlementConflict');
 
 const invoiceSettlement = require('./gatewayInvoiceSettlement');
-const { QueryTypes } = require('sequelize');
+const { Op, QueryTypes } = require('sequelize');
 const {
     createGatewayReconciliation
 } = require('./gatewayReconciliationService');
 const { createHash } = require('node:crypto');
-const { readPayableConfig } = require('../config/payableConfig');
+const { readGatewayPaymentConfig } = require('../config/payableConfig');
 const { verifyPaymentWebhook } = require('./payableSignatureService');
 const { amountMinorUnits } = require('../utils/paymentAmount');
 const { payableSandboxSettlementEnabled } = require('../config/payableSandboxSettlementGate');
 const { verifySandboxDatabaseIdentity } = require('../config/payableSandboxDatabaseIdentity');
+
+const { classifySignedPayment } = require('./gatewayPaymentOutcome');
+const { isolatedReplacementEnabled, readTerminalHistory } = require('./gatewayReplacement');
 
 const scope = Object.freeze({
     provider: 'payable',
@@ -93,8 +96,8 @@ function matchesReference(existing, incoming) {
     return existing == null || existing === incoming;
 }
 
-function createGatewaySettlement({ models, env = {} }) {
-    const config = readPayableConfig(env);
+function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simulateDirectApi = false }) {
+    const config = readGatewayPaymentConfig(env);
 
     if (!config.enabled || config.environment !== 'sandbox') {
         throw new Error('Sandbox settlement required');
@@ -111,6 +114,12 @@ function createGatewaySettlement({ models, env = {} }) {
         env.PAYABLE_TEST_ACTUAL_SETTLEMENT === 'true';
     const actualSdkSettlementMode =
         actualSandboxEnabled || disposableActualSandboxTest;
+    const syntheticReplacement = simulateDirectApi && isolatedReplacementEnabled(env);
+    if (simulateDirectApi && (env.NODE_ENV !== 'test' || actualSdkSettlementMode ||
+        process.env.NODE_ENV !== 'test' || process.env.GATEWAY_DISPOSABLE_TEST_RUNNER !== 'true' ||
+        require('../config/stagingEnvironment').requiresStagingProtection(env))) {
+        throw new Error('Direct API simulation requires isolated test mode');
+    }
 
     const {
         sequelize,
@@ -186,7 +195,36 @@ function createGatewaySettlement({ models, env = {} }) {
         return rows[0] || null;
     }
 
-    async function settle(digest) {
+    async function recoverTerminalFailure(digest, adminId) {
+        if ((!actualSdkSettlementMode && !syntheticReplacement) || typeof verifyTerminalFailure !== 'function' ||
+            !/^[1-9][0-9]{0,19}$/.test(String(adminId)) ||
+            typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) {
+            throw new Error('TERMINAL_RECOVERY_UNAVAILABLE');
+        }
+        // This dependency must authenticate independent provider finality.
+        // The HTTP caller supplies neither the outcome nor its reference.
+        if (actualSandboxEnabled) await verifySandboxDatabaseIdentity(sequelize, env);
+        else await assertDisposableDatabase(sequelize);
+        const proof = await verifyTerminalFailure(digest);
+        const expiry = syntheticReplacement && proof?.outcome === 'irreversible_expiry';
+        if (proof?.digest !== digest ||
+            (!expiry && !['irreversible_failure', 'irreversible_cancellation'].includes(proof.outcome)) ||
+            typeof proof.reference !== 'string' ||
+            !/^[A-Za-z0-9_.:-]{1,128}$/.test(proof.reference)) {
+            throw new Error('TERMINAL_RECOVERY_UNAVAILABLE');
+        }
+        const cancelled = proof.outcome === 'irreversible_cancellation';
+        return settleEvidence(digest, {
+            adminId: String(adminId),
+            status: expiry ? 'expired' : cancelled ? 'cancelled' : 'failed',
+            paymentStatus: cancelled ? 'cancelled' : 'failed',
+            errorCode: expiry ? 'VERIFIED_TERMINAL_EXPIRY' :
+                cancelled ? 'VERIFIED_TERMINAL_CANCELLATION' : 'VERIFIED_TERMINAL_FAILURE',
+            referenceHash: createHash('sha256').update(proof.reference).digest('hex')
+        });
+    }
+
+    async function settleEvidence(digest, terminalRecovery) {
         if (
             typeof digest !== 'string' ||
             !/^[a-f0-9]{64}$/.test(digest)
@@ -283,10 +321,11 @@ function createGatewaySettlement({ models, env = {} }) {
                     }
 
                     const actualSdkAttempt = attempt.provenance === 'payable_sdk_sandbox';
-                    const syntheticAttempt = attempt.provenance === 'synthetic_test' || attempt.provenance == null;
-                    if ((actualSdkSettlementMode && (!actualSdkAttempt || data.statusCode !== '1')) ||
-                        (!actualSdkSettlementMode && (actualSdkAttempt || (!syntheticAttempt || data.statusCode !== '9001'))) ||
-                        (!actualSdkAttempt && !syntheticAttempt)) {
+                    const syntheticAttempt = attempt.provenance === 'synthetic_test' ||
+                        (!simulateDirectApi && attempt.provenance == null);
+                    const outcome = classifySignedPayment(data.statusCode, { sdk: actualSdkSettlementMode || simulateDirectApi });
+                    const provenanceMatches = actualSdkSettlementMode ? actualSdkAttempt : syntheticAttempt;
+                    if (!provenanceMatches) {
                         return reconciliation('UNMAPPED_PROVIDER_STATUS');
                     }
 
@@ -319,6 +358,7 @@ function createGatewaySettlement({ models, env = {} }) {
                         amount = amountMinorUnits(data.payableAmount);
 
                         if (
+                            amount <= 0n ||
                             amount !== amountMinorUnits(attempt.expected_amount) ||
                             amount !== amountMinorUnits(payment.amount) ||
                             amount !== amountMinorUnits(order.total_amount)
@@ -344,6 +384,37 @@ function createGatewaySettlement({ models, env = {} }) {
                         )
                     ) {
                         return reconciliation('REFERENCE_CONFLICT');
+                    }
+
+                    if (!terminalRecovery && outcome === 'non_success' &&
+                        ['session_requested', 'awaiting_payment', 'unknown'].includes(attempt.status) &&
+                        order.status === 'pending' && order.payment_status === 'unpaid' &&
+                        payment.payment_status === 'pending') {
+                        // Signed evidence is already durable. A card failure is
+                        // an observation and does not terminate its checkout.
+                        return { status: 'provider_attempt_failed' };
+                    }
+
+                    if (outcome !== (terminalRecovery ? 'non_success' : 'success_candidate')) {
+                        return reconciliation('UNMAPPED_PROVIDER_STATUS');
+                    }
+
+                    if (terminalRecovery && ['failed', 'cancelled', 'expired'].includes(attempt.status)) {
+                        const audit = await sequelize.query(`
+                            SELECT id FROM gateway_payment_recovery_audit
+                            WHERE provider = 'payable' AND environment = 'sandbox'
+                              AND event_digest = :digest AND result_code = :referenceHash
+                              AND status = 'settled'
+                            LIMIT 1 FOR UPDATE
+                        `, {
+                            replacements: { digest, referenceHash: terminalRecovery.referenceHash },
+                            type: QueryTypes.SELECT, transaction, logging: false
+                        });
+                        return audit.length && attempt.status === terminalRecovery.status &&
+                            attempt.error_code === terminalRecovery.errorCode &&
+                            payment.payment_status === terminalRecovery.paymentStatus
+                            ? { status: 'released', alreadyReleased: true }
+                            : reconciliation('TERMINAL_FAILURE_CONFLICT');
                     }
 
                     if (evidence.status === 'settled') {
@@ -385,23 +456,64 @@ function createGatewaySettlement({ models, env = {} }) {
                     }
 
                     const attempts = await Attempt.findAll({
-                        where: { order_id: order.id },
+                        where: syntheticReplacement ? {
+                            [Op.or]: [{ order_id: order.id }, { payment_id: payment.id }]
+                        } : { order_id: order.id },
                         transaction,
-                        lock
+                        lock,
+                        ...(syntheticReplacement ? { order: [['id', 'ASC']] } : {})
                     });
 
-                    if (
-                        attempts.length !== 1 ||
-                        !sameId(attempts[0].id, attempt.id)
-                    ) {
+                    if (!attempts.length || !sameId(attempts.at(-1).id, attempt.id)) {
                         return reconciliation('MULTIPLE_GATEWAY_ATTEMPTS');
+                    }
+                    if (attempts.length > 1) {
+                        const history = syntheticReplacement && await readTerminalHistory({
+                            sequelize, attempts: attempts.slice(0, -1), order, payment, transaction, lock: true
+                        });
+                        if (!history || history.blocked) return reconciliation('MULTIPLE_GATEWAY_ATTEMPTS');
                     }
 
                     const now = new Date();
 
                     const invoice = await invoiceSettlement.lockInvoice({ models, order, payment, transaction });
                     if (!invoice) return reconciliation('INVOICE_ASSOCIATION_CONFLICT');
-                    if (actualSandboxEnabled) {
+                    if (terminalRecovery) {
+                        const successes = await sequelize.query(`
+                            SELECT id FROM gateway_payment_evidence
+                            WHERE provider = 'payable' AND environment = 'sandbox'
+                              AND merchant_invoice_ref = :invoice AND signed_status_code IN ('1','9001')
+                            LIMIT 1 FOR UPDATE
+                        `, {
+                            replacements: { invoice: data.invoiceNo },
+                            type: QueryTypes.SELECT, transaction, logging: false
+                        });
+                        if (successes.length) return reconciliation('TERMINAL_FAILURE_CONFLICT');
+
+                        await require('./gatewayStockReservationService').releaseReservations({
+                            models, order, transaction, requireComplete: true
+                        });
+                        await attempt.update({
+                            status: terminalRecovery.status,
+                            error_code: terminalRecovery.errorCode,
+                            ...(syntheticReplacement ? {
+                                provider_order_id: data.payableOrderId,
+                                provider_transaction_id: data.payableTransactionId
+                            } : {}),
+                            last_reconciled_at: now
+                        }, { transaction });
+                        await payment.update({ payment_status: terminalRecovery.paymentStatus }, { transaction });
+                        await sequelize.query(`
+                            INSERT INTO gateway_payment_recovery_audit
+                                (provider, environment, event_digest, admin_id, status, result_code, created_at, updated_at)
+                            VALUES ('payable', 'sandbox', :digest, :adminId, 'settled', :referenceHash, NOW(3), NOW(3))
+                        `, {
+                            replacements: { digest, ...terminalRecovery },
+                            transaction, logging: false
+                        });
+                        return { status: 'released', alreadyReleased: false };
+                    }
+                    if (actualSdkSettlementMode || simulateDirectApi) {
                         const reservationError = await require(
                             './gatewayStockReservationService'
                         ).consumeReservations({
@@ -462,7 +574,10 @@ function createGatewaySettlement({ models, env = {} }) {
         });
     }
 
-    return Object.freeze({ settle });
+    return Object.freeze({
+        settle: digest => settleEvidence(digest),
+        recoverTerminalFailure
+    });
 }
 
 module.exports = { createGatewaySettlement, assertDisposableDatabase };

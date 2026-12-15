@@ -1,5 +1,4 @@
 <script setup>
-import { GATEWAY_CUSTOMER_ENABLED } from '../services/gatewayPayment.js'
 import { codOffer, priceCents } from '../utils/codOffer.js'
 import { addGuestCartItem } from '../utils/guestCartSession.js'
 
@@ -837,8 +836,7 @@ const paymentPrices = computed(() => {
     selectedVariant.value?.payment_prices?.card
   )
 
-  const localPreview = import.meta.env.DEV && ['localhost', '127.0.0.1', '[::1]'].includes(globalThis.location?.hostname)
-  if ((GATEWAY_CUSTOMER_ENABLED || localPreview) && cardCents !== null && cardCents > 0) {
+  if (cardCents !== null && cardCents > 0) {
     options.push({
       id: 'card',
       label: 'CARD PRICE',

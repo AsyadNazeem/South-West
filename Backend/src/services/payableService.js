@@ -1,6 +1,6 @@
 'use strict';
 
-const { readPayableConfig, httpsUrl } = require('../config/payableConfig');
+const { readPayableDirectConfig, httpsUrl } = require('../config/payableConfig');
 const { amountMinorUnits, paymentSignature, signedField } = require('./payableSignatureService');
 
 function providerError(code, status) {
@@ -12,9 +12,10 @@ function decimalAmount(value) {
     return String(minor / 100n) + '.' + String(minor % 100n).padStart(2, '0');
 }
 
-function createPayableService({ env = process.env, fetchImpl = globalThis.fetch,
+function createPayableService({ env = process.env, fetchImpl,
     now = Date.now, timeoutMs = 10000 } = {}) {
-    const config = readPayableConfig(env);
+    const config = readPayableDirectConfig(env);
+    if (typeof fetchImpl !== 'function') throw new Error('Explicit PAYable transport required');
     const cache = new Map();
     const pending = new Map();
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) {
@@ -23,6 +24,11 @@ function createPayableService({ env = process.env, fetchImpl = globalThis.fetch,
 
     function requireEnabled() {
         if (!config.enabled) throw new Error('PAYable gateway disabled');
+    }
+
+    function requireRefundWebhook() {
+        requireEnabled();
+        if (!config.refundWebhookUrl) throw new Error('PAYable refund webhook is not configured');
     }
 
     async function post(url, authorization, payload) {
@@ -35,6 +41,7 @@ function createPayableService({ env = process.env, fetchImpl = globalThis.fetch,
                 headers: { 'Content-Type': 'application/json', Authorization: authorization },
                 body: JSON.stringify(payload)
             });
+            if (response.redirected) throw providerError('INVALID_RESPONSE');
             if (!response.ok) {
                 await response.body?.cancel();
             } else {
@@ -93,6 +100,9 @@ function createPayableService({ env = process.env, fetchImpl = globalThis.fetch,
             if (typeof input[key] !== 'string' || !input[key].trim()) throw new Error('Missing PAYable ' + key);
             payload[key] = input[key];
         }
+        if (['lk', 'lka', 'sri lanka'].includes(payload.billingAddressCountry.trim().toLowerCase())) {
+            payload.billingAddressCountry = 'LK';
+        }
         payload.checkValue = paymentSignature(payload, config.merchantToken);
         const accessToken = await token('directAuth');
         // Exactly one POST. A timeout, bad response or disconnect can follow a successful creation.
@@ -100,7 +110,7 @@ function createPayableService({ env = process.env, fetchImpl = globalThis.fetch,
         try {
             const page = httpsUrl(data.paymentPage);
             if (page.origin !== config.origin || page.pathname.replace(/\/$/, '') !== '/ipg/' + config.stage ||
-                page.searchParams.getAll('uid').length !== 1 || page.searchParams.get('uid') !== signedField(data.uid) ||
+                [...page.searchParams].length !== 1 || page.searchParams.get('uid') !== signedField(data.uid) ||
                 data.status !== 'PENDING') throw new Error();
             return { paymentPage: page.href, uid: data.uid, statusIndicator: signedField(data.statusIndicator),
                 status: data.status };
@@ -110,7 +120,7 @@ function createPayableService({ env = process.env, fetchImpl = globalThis.fetch,
     }
 
     function prepareRefundPayload({ orderId, refundAmount, originalAmount }) {
-        requireEnabled();
+        requireRefundWebhook();
         if (amountMinorUnits(refundAmount) > amountMinorUnits(originalAmount)) {
             throw new Error('PAYable refund exceeds original amount');
         }
@@ -119,7 +129,10 @@ function createPayableService({ env = process.env, fetchImpl = globalThis.fetch,
     }
 
     return Object.freeze({
-        authenticateDirect: () => token('directAuth'), authenticateRefund: () => token('refundAuth'),
+        authenticateDirect: () => token('directAuth'), authenticateRefund: async () => {
+            requireRefundWebhook();
+            return token('refundAuth');
+        },
         createHostedPaymentSession, prepareRefundPayload
     });
 }

@@ -188,7 +188,7 @@ function createHarness(options = {}) {
             async findOne(query) {
                 assert.equal(query.transaction, transaction);
                 assert.deepEqual(query.where, { item_id: 4, variant_id: 9,
-                    payment_method: 'cash', currency: 'LKR', is_active: true });
+                    payment_method: options.method ?? 'cash', currency: 'LKR', is_active: true });
                 assert.deepEqual(query.order, [['id', 'DESC']]);
                 return options.paymentPrice ?? null;
             }
@@ -340,6 +340,12 @@ function createHarness(options = {}) {
         '../controllers/customerCheckoutController',
         {
             '../models': models,
+            '../services/prepaidDeliveryPricingService': proxyquire('../services/prepaidDeliveryPricingService', {
+                '../models': { PrepaidDeliverySetting: { findByPk: async () => ({
+                    colombo_first_kg_charge: 220, outside_colombo_first_kg_charge: 240, additional_kg_charge: 80
+                }) } }
+            }),
+            ...(options.paymentAvailability ? { '../config/paymentAvailability': options.paymentAvailability } : {}),
             '../services/stockConfirmationService': proxyquire('../services/stockConfirmationService', {
                 '../models': models,
             }),
@@ -756,5 +762,38 @@ test('a changed registered quote or missing signature rolls back before an order
         assert.equal(changed.res.body.code,'QUOTE_RECONFIRMATION_REQUIRED');
         assert.equal(changed.calls.orderCreated,false);
         assert.equal(changed.transaction.finished,'rollback');
+    }
+});
+
+test('registered card quote prices the selected saved address only when sandbox checkout is authorized', async () => {
+    const availability = require('../config/paymentAvailability');
+    const sandbox = {
+    ...require('./fixtures/localPayableSandbox'),
+        NODE_ENV: 'development', DB_HOST: 'localhost', DB_PORT: '3306', DB_NAME: 'south_west',
+        PAYABLE_ENABLED: 'true', PAYABLE_APPLICATION_ENABLED: 'true', PAYABLE_SDK_ENABLED: 'true',
+        PAYABLE_ENVIRONMENT: 'sandbox', PAYABLE_SANDBOX_CHECKOUT_ENABLED: 'true'
+    };
+    for (const enabled of [false, true]) {
+        const env = { ...sandbox, PAYABLE_SANDBOX_CHECKOUT_ENABLED: String(enabled) };
+        const h = createHarness({
+            method: 'card',
+            paymentPrice: { id: 92, price: '1250.00' },
+            paymentAvailability: {
+                isPaymentMethodEnabled: method => availability.isPaymentMethodEnabled(method, env),
+                isPaymentQuoteEnabled: method => availability.isPaymentQuoteEnabled(method, env)
+            }
+        });
+        h.req.body.payment_method = 'card';
+        await h.quote(h.req, h.res);
+        assert.equal(h.res.statusCode, enabled ? 200 : 400, JSON.stringify(h.res.body));
+        if (enabled) {
+            assert.equal(h.res.body.quote.address_id, 7);
+            assert.equal(h.res.body.quote.items[0].unit_price, 1250);
+        } else {
+            assert.equal(h.res.body.code, 'CARD_CHECKOUT_UNAVAILABLE');
+            await h.checkout(h.req, h.res);
+            assert.equal(h.res.statusCode, 400);
+            assert.equal(h.res.body.code, 'CARD_CHECKOUT_UNAVAILABLE');
+        }
     }
 });

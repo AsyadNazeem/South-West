@@ -179,8 +179,23 @@ test('settlement on disposable MySQL', {
     await invoiceMigration.up(q);
     await invoiceMigration.down(q);
     await invoiceMigration.up(q);
+    await require('../migrations/20261215100000-add-gateway-outbox-delivery-metadata').up(q);
+    await require('../migrations/20261215120000-add-gateway-notification-manual-retry').up(q);
+
+    const InventoryStock = require('../models/InventoryStock')(db, D);
+    const InventoryStockMovement = require('../models/InventoryStockMovement')(db, D);
+    const OrderItem = require('../models/OrderItem')(db, D);
+
+    await InventoryStock.sync();
+    await InventoryStockMovement.sync();
+    await OrderItem.sync();
+
+    await require('../migrations/20261212143000-create-order-stock-reservations').up(q);
 
     const models = {
+        InventoryStock,
+        InventoryStockMovement,
+        OrderItem,
         Invoice,
         sequelize: db,
         Order,
@@ -240,7 +255,39 @@ test('settlement on disposable MySQL', {
 
         const { digest } = await ingestion.ingest(data);
 
-        return { order, payment, attempt, data, digest, invoice };
+        let stock = null;
+
+        if (attempt.provenance === 'payable_sdk_sandbox') {
+            stock = await InventoryStock.create({
+                item_id: order.id,
+                variant_id: order.id,
+                location_id: 1,
+                quantity_on_hand: '10.000',
+                quantity_reserved: '2.000'
+            });
+
+            await OrderItem.create({
+                order_id: order.id,
+                item_id: order.id,
+                variant_id: order.id,
+                quantity: '2.000',
+                unit_price: '5.00',
+                line_total: '10.00'
+            });
+
+            await db.query(`
+                INSERT INTO order_stock_reservations
+                    (order_id, stock_id, quantity, status)
+                VALUES (:orderId, :stockId, '2.000', 'reserved')
+            `, {
+                replacements: {
+                    orderId: order.id,
+                    stockId: stock.id
+                }
+            });
+        }
+
+        return { order, payment, attempt, data, digest, invoice, stock };
     }
 
     async function evidenceStatus(digest) {
@@ -325,6 +372,13 @@ test('settlement on disposable MySQL', {
         );
     });
 
+    await t.test('synthetic success cannot settle an SDK-provenance attempt', async () => {
+        const f = await fixture({ attempt: { provenance: 'payable_sdk_sandbox' } });
+        const result = await settlement.settle(f.digest);
+        assert.equal(result.reason, 'UNMAPPED_PROVIDER_STATUS');
+        await unchanged(f);
+    });
+
     await t.test('invoice and durable notification survive replay, delivery failure and expired claims', async () => {
         const f = await fixture();
         await settlement.settle(f.digest);
@@ -333,19 +387,19 @@ test('settlement on disposable MySQL', {
         assert.equal(f.invoice.paid_amount, '10.00');
         assert.equal(f.invoice.balance_amount, '0.00');
         assert.equal(f.invoice.status, 'paid');
-        const { deliverNext } = require('../services/gatewayPaymentOutbox');
+        const { deliverNext, DeliveryFailure } = require('../services/gatewayPaymentOutbox');
         const keys = [];
         // Isolate this worker from events scheduled by earlier cases.
         await db.query("UPDATE gateway_payment_outbox SET available_at=NOW()+INTERVAL 1 DAY WHERE payment_id <> ?", {
             replacements: [f.payment.id]
         });
-        const run = transport => deliverNext({ sequelize: db, transport });
+        const run = transport => deliverNext({ sequelize: db, transport, deduplicates: true });
         assert.equal(await run(), 'disabled');
-        assert.equal(await run(async event => { keys.push(event.idempotencyKey); throw Error('offline'); }), 'retry');
+        assert.equal(await run(async event => { keys.push(event.idempotencyKey); throw new DeliveryFailure('not_accepted'); }), 'retry');
         await db.query("UPDATE gateway_payment_outbox SET status='processing', claim_token=UUID(), available_at=NOW()-INTERVAL 1 SECOND WHERE payment_id=?", {
             replacements: [f.payment.id]
         });
-        assert.equal(await run(async event => keys.push(event.idempotencyKey)), 'sent');
+        assert.equal(await run(async event => { keys.push(event.idempotencyKey); return { accepted: true }; }), 'sent');
         assert.equal(await run(async () => assert.fail()), 'idle');
         assert.deepEqual(keys, Array(2).fill('gateway-payment-confirmed:' + f.payment.id));
         await assert.rejects(invoiceMigration.down(q), /Preserve gateway invoice history/);
@@ -469,7 +523,48 @@ test('settlement on disposable MySQL', {
             webhook: { statusCode: '1' }
         });
 
-        const result = await isolatedActualSettlement.settle(f.digest);
+        const results = await Promise.all([
+            isolatedActualSettlement.settle(f.digest),
+            isolatedActualSettlement.settle(f.digest)
+        ]);
+        assert.deepEqual(results.map(entry => entry.status), ['settled', 'settled']);
+        assert.equal(results.filter(entry => entry.alreadySettled === true).length, 1);
+        const result = results.find(entry => entry.alreadySettled !== true);
+
+        await f.stock.reload();
+        assert.equal(f.stock.quantity_on_hand, '8.000');
+        assert.equal(f.stock.quantity_reserved, '0.000');
+
+        const [reservations] = await db.query(`
+            SELECT status FROM order_stock_reservations
+            WHERE order_id = :orderId
+        `, { replacements: { orderId: f.order.id } });
+
+        assert.equal(reservations.length, 1);
+        assert.equal(reservations[0].status, 'consumed');
+
+        const movementWhere = {
+            reference_type: 'order',
+            reference_id: f.order.id,
+            movement_type: 'sale'
+        };
+
+        assert.equal(await InventoryStockMovement.count({
+            where: movementWhere
+        }), 1);
+
+        const replay = await isolatedActualSettlement.settle(f.digest);
+        assert.equal(replay.status, 'settled');
+        assert.equal(replay.alreadySettled, true);
+
+        await f.stock.reload();
+        assert.equal(f.stock.quantity_on_hand, '8.000');
+        assert.equal(f.stock.quantity_reserved, '0.000');
+
+        assert.equal(await InventoryStockMovement.count({
+            where: movementWhere
+        }), 1);
+
 
         assert.equal(result.status, 'settled');
         await f.order.reload();
@@ -526,6 +621,132 @@ test('settlement on disposable MySQL', {
             { replacements: { digest: f.digest } }
         );
         assert.equal(auditRows.length, 1);
+    });
+
+    function terminalService(verifyTerminalFailure) {
+        return createGatewaySettlement({
+            models,
+            env: { ...env, NODE_ENV: 'test', PAYABLE_TEST_ACTUAL_SETTLEMENT: 'true' },
+            verifyTerminalFailure
+        });
+    }
+
+    const proof = async digest => ({
+        digest, outcome: 'irreversible_failure', reference: 'fixture-confirmation'
+    });
+
+    async function terminalFixture() {
+        return fixture({
+            attempt: { provenance: 'payable_sdk_sandbox' },
+            webhook: { statusCode: '2' }
+        });
+    }
+
+    await t.test('signed failure alone and unverified recovery leave stock reserved', async () => {
+        const f = await terminalFixture();
+        const service = terminalService();
+        assert.deepEqual(await service.settle(f.digest), { status: 'provider_attempt_failed' });
+        await assert.rejects(service.recoverTerminalFailure(f.digest, '42'), /TERMINAL_RECOVERY_UNAVAILABLE/);
+        await assert.rejects(terminalService(proof).recoverTerminalFailure(f.digest, null), /TERMINAL_RECOVERY_UNAVAILABLE/);
+        await f.stock.reload();
+        assert.equal(f.stock.quantity_reserved, '2.000');
+    });
+
+    await t.test('a locked fractional reservation prevents lowering the inventory floor', async () => {
+        const f = await terminalFixture();
+        await db.query('UPDATE order_stock_reservations SET quantity = ? WHERE stock_id = ?', {
+            replacements: ['1.750', f.stock.id]
+        });
+        const { validateReservedBalance } = require('../services/gatewayStockReservationService');
+        await db.transaction(async transaction => {
+            const stock = await InventoryStock.findByPk(f.stock.id, { transaction, lock: transaction.LOCK.UPDATE });
+            assert.equal(await validateReservedBalance({ sequelize: db, stock, transaction, floor: '1.749' }), false);
+            assert.equal(await validateReservedBalance({ sequelize: db, stock, transaction, floor: '1.750' }), true);
+            assert.equal(await validateReservedBalance({ sequelize: db, stock, transaction, floor: '0' }), false);
+        });
+        await assert.rejects(terminalService(proof).recoverTerminalFailure(f.digest, '42'), /STOCK_RESERVATION_QUANTITY_MISMATCH/);
+        await f.stock.reload();
+        assert.equal(f.stock.quantity_reserved, '2.000');
+    });
+
+    await t.test('concurrent verified recovery releases once and late success reconciles', async () => {
+        const f = await terminalFixture();
+        const service = terminalService(proof);
+        const results = await Promise.all([
+            service.recoverTerminalFailure(f.digest, '42'),
+            service.recoverTerminalFailure(f.digest, '42')
+        ]);
+        assert.deepEqual(results.map(result => result.alreadyReleased).sort(), [false, true]);
+        const [audit] = await db.query(
+            'SELECT admin_id FROM gateway_payment_recovery_audit WHERE event_digest = ?',
+            { replacements: [f.digest] }
+        );
+        assert.deepEqual(audit.map(row => String(row.admin_id)), ['42']);
+        await f.stock.reload();
+        await f.payment.reload();
+        assert.equal(f.stock.quantity_on_hand, '10.000');
+        assert.equal(f.stock.quantity_reserved, '0.000');
+        assert.equal(f.payment.payment_status, 'failed');
+        const success = await ingestion.ingest(notification(f.attempt.merchant_invoice_ref, { ...f.data, statusCode: '1' }));
+        assert.equal((await service.settle(success.digest)).reason, 'LATE_PAYMENT_SUCCESS');
+        await f.stock.reload();
+        assert.equal(f.stock.quantity_on_hand, '10.000');
+        const [outbox] = await db.query('SELECT payment_id FROM gateway_payment_outbox WHERE payment_id=?',
+            { replacements: [f.payment.id] });
+        assert.equal(outbox.length, 0);
+    });
+
+    await t.test('fixture-confirmed cancellation releases the hold without recording a payment', async () => {
+        const f = await terminalFixture();
+        const { finalityVerifier } = require('./fixtures/gatewayCheckoutScenario');
+        const service = terminalService(finalityVerifier('cancelled', f.digest));
+        assert.equal((await service.recoverTerminalFailure(f.digest, '42')).status, 'released');
+        assert.equal((await service.recoverTerminalFailure(f.digest, '42')).alreadyReleased, true);
+        assert.equal((await f.order.reload()).payment_status, 'unpaid');
+        assert.equal((await f.payment.reload()).payment_status, 'cancelled');
+        const { readPaymentOutcome } = require('../services/gatewayPaymentOutcome');
+        const outcome = await readPaymentOutcome({
+            sequelize: db, order: f.order, payment: f.payment, attempts: [await f.attempt.reload()]
+        });
+        assert.equal(outcome.gatewayStatus, 'terminal_cancellation');
+        assert.equal((await f.stock.reload()).quantity_on_hand, '10.000');
+        assert.equal(f.stock.quantity_reserved, '0.000');
+        const [[outbox]] = await db.query('SELECT COUNT(*) AS total FROM gateway_payment_outbox WHERE payment_id=?',
+            { replacements: [f.payment.id] });
+        assert.equal(Number(outbox.total), 0);
+        const success = await ingestion.ingest(notification(f.attempt.merchant_invoice_ref, { ...f.data, statusCode: '1' }));
+        assert.equal((await service.settle(success.digest)).reason, 'LATE_PAYMENT_SUCCESS');
+        assert.equal((await f.payment.reload()).payment_status, 'cancelled');
+    });
+
+    await t.test('stored success wins over concurrent terminal release', async () => {
+        const f = await terminalFixture();
+        const service = terminalService(proof);
+        const success = await ingestion.ingest(notification(f.attempt.merchant_invoice_ref, { ...f.data, statusCode: '1' }));
+        const [release, settled] = await Promise.all([
+            service.recoverTerminalFailure(f.digest, '42'), service.settle(success.digest)
+        ]);
+        assert.equal(release.status, 'needs_reconciliation');
+        assert.equal(settled.status, 'settled');
+        await f.stock.reload();
+        assert.equal(f.stock.quantity_on_hand, '8.000');
+    });
+
+    await t.test('terminal recovery rolls back stock and financial state when audit persistence fails', async () => {
+        const f = await terminalFixture();
+        await db.query(`CREATE TRIGGER fixture_fail_recovery_audit BEFORE INSERT ON gateway_payment_recovery_audit
+            FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fixture audit failure'`);
+        try {
+            await assert.rejects(terminalService(proof).recoverTerminalFailure(f.digest, '42'), /fixture audit failure/);
+        } finally {
+            await db.query('DROP TRIGGER fixture_fail_recovery_audit');
+        }
+        await f.stock.reload();
+        await f.payment.reload();
+        await f.attempt.reload();
+        assert.equal(f.stock.quantity_reserved, '2.000');
+        assert.equal(f.payment.payment_status, 'pending');
+        assert.equal(f.attempt.status, 'awaiting_payment');
     });
 
     await t.test('unknown status cannot settle', async () => {

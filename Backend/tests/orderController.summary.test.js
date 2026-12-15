@@ -8,6 +8,7 @@ const sequelizeLibrary = require('sequelize');
 function createHarness({ count = 0, rows = [], detail = null, matchingAddress = null } = {}) {
     const calls = { summary: null, legacy: null, detail: null, matchingAddress: null };
     const models = {
+        sequelize: { transaction: async (options, run) => run({}) },
         Order: {
             findAndCountAll: async options => {
                 calls.summary = options;

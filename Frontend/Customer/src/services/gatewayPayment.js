@@ -8,6 +8,21 @@ export function localGatewayEnabled(env, hostname) {
     ['127.0.0.1', 'localhost', '[::1]'].includes(hostname)
 }
 
+export function localSandboxGatewayEnabled(env, origin) {
+  if (env?.DEV !== true || env.MODE !== 'development' ||
+      env.VITE_PAYABLE_SANDBOX !== 'true') return false
+  try {
+    const loopback = ['127.0.0.1', 'localhost', '[::1]']
+    const page = new URL(origin)
+    const api = new URL(env.VITE_API_URL, page)
+    return page.protocol === 'http:' && api.protocol === 'http:' &&
+      loopback.includes(page.hostname) && loopback.includes(api.hostname) &&
+      api.pathname === '/api' && !api.username && !api.password && !api.search && !api.hash
+  } catch {
+    return false
+  }
+}
+
 export function stagingGatewayEnabled(env, origin) {
   return env?.MODE === 'staging' && env.PROD === true &&
     env.VITE_STAGING_SDK === 'true' && env.VITE_API_URL === 'https://api-staging.southwest.lk/api' &&
@@ -22,7 +37,8 @@ export async function readCardAvailability(api) {
 }
 
 export const STAGING_GATEWAY = stagingGatewayEnabled(import.meta.env, globalThis.location?.origin)
-export const GATEWAY_CUSTOMER_ENABLED = STAGING_GATEWAY || localGatewayEnabled(
+export const LOCAL_SANDBOX_GATEWAY = localSandboxGatewayEnabled(import.meta.env, globalThis.location?.origin)
+export const GATEWAY_CUSTOMER_ENABLED = STAGING_GATEWAY || LOCAL_SANDBOX_GATEWAY || localGatewayEnabled(
   import.meta.env, globalThis.location?.hostname
 )
 
@@ -167,7 +183,7 @@ export function createGatewayPaymentApi(
     })
   }
 
-  async function createSession(orderId, principal) {
+  async function createSession(orderId, principal, replacementAttemptId) {
     if (principal?.type === 'recovery') {
       throw gatewayError('RECOVERY_READ_ONLY')
     }
@@ -178,7 +194,7 @@ export function createGatewayPaymentApi(
     // Do not retry this POST after an uncertain result.
     const response = await api.post(
       `${path}/session`,
-      {},
+      replacementAttemptId === undefined ? {} : { replacementAttemptId: validateOrderId(replacementAttemptId) },
       config
     )
 
@@ -190,6 +206,8 @@ export function createGatewayPaymentApi(
 
     return {
       status: data.status,
+      ...(principal.type === 'guest' && data.retainGuestCheckoutContext === true
+        ? { retainGuestCheckoutContext: true } : {}),
       paymentPage: validateHostedPaymentUrl(
         data.paymentPage
       )
@@ -214,13 +232,36 @@ export function createGatewayPaymentApi(
       throw gatewayError('INVALID_PAYMENT_STATUS')
     }
 
-    return {
+    const status = {
       orderId: String(data.orderId),
       orderStatus: data.orderStatus,
       paymentStatus: data.paymentStatus,
       orderPaymentStatus: data.orderPaymentStatus,
       gatewayStatus: data.gatewayStatus
     }
+    const receipt = data.receipt
+    const continuation = data.continuation
+    if (continuation && typeof continuation.reason === 'string' &&
+        (['dispatch_first', 'none'].includes(continuation.action) ||
+            (continuation.action === 'dispatch_replacement' && continuation.reason === 'REPLACEMENT_AVAILABLE' &&
+                typeof continuation.attemptId === 'string' && /^[1-9][0-9]{0,19}$/.test(continuation.attemptId)))) {
+      status.continuation = continuation
+    }
+    if (data.checkoutActivity === 'inactive' && status.paymentStatus === 'pending' &&
+        status.orderPaymentStatus === 'unpaid') status.checkoutActivity = 'inactive'
+    if (data.reconciliationRequired === true) status.reconciliationRequired = true
+    if (paymentDisplayState(status) === 'confirmed' &&
+        typeof receipt?.orderReference === 'string' && /^[A-Za-z0-9_.:-]{1,100}$/.test(receipt.orderReference) &&
+        typeof receipt.amount === 'string' && /^\d{1,13}\.\d{2}$/.test(receipt.amount) &&
+        Number(receipt.amount) > 0 && receipt.currency === 'LKR') {
+      status.receipt = {
+        orderReference: receipt.orderReference,
+        amount: receipt.amount,
+        currency: receipt.currency,
+        canViewOrder: principal.type === 'customer' && receipt.canViewOrder === true
+      }
+    }
+    return status
   }
 
   return Object.freeze({
@@ -231,6 +272,15 @@ export function createGatewayPaymentApi(
 }
 
 export function paymentDisplayState(status) {
+  if (status?.gatewayStatus === 'terminal_failure' &&
+      status?.paymentStatus === 'failed' && status?.orderPaymentStatus === 'unpaid') {
+    return 'failed'
+  }
+  if (status?.gatewayStatus === 'terminal_cancellation' &&
+      status?.paymentStatus === 'cancelled' && status?.orderPaymentStatus === 'unpaid') {
+    return 'cancelled'
+  }
+
   if (
     status?.paymentStatus === 'paid' &&
     status?.orderPaymentStatus === 'paid' &&
@@ -265,9 +315,9 @@ export function paymentDisplayState(status) {
   if (
     status?.paymentStatus === 'pending' &&
     status?.orderPaymentStatus === 'unpaid' &&
-    status?.gatewayStatus === 'awaiting_payment'
+    ['awaiting_payment', 'pending_verification', 'provider_attempt_failed'].includes(status?.gatewayStatus)
   ) {
-    return 'awaiting_payment'
+    return status.gatewayStatus
   }
 
   if (

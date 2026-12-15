@@ -27,6 +27,21 @@ const env = {
 
 const token = 'a'.repeat(64);
 
+test('checkout inactivity uses the local threshold and never changes the gateway status', async () => {
+    const { readPaymentOutcome } = require('../services/gatewayPaymentOutcome');
+    const order = { id: 1, order_type: 'online', status: 'pending', payment_status: 'unpaid',
+        total_amount: '10.00', created_at: new Date('2026-01-01T00:00:00Z') };
+    const payment = { order_id: 1, payment_method: 'card', payment_status: 'pending', amount: '10.00' };
+    const threshold = order.created_at.getTime() + 60_000;
+    const options = { order, payment, attempts: [], env: { PAYABLE_CHECKOUT_INACTIVITY_MINUTES: '1' } };
+    assert.deepEqual(await readPaymentOutcome({ ...options, now: () => threshold - 1 }),
+        { gatewayStatus: 'not_started', reconciliationRequired: false });
+    assert.deepEqual(await readPaymentOutcome({ ...options, now: () => threshold }),
+        { gatewayStatus: 'not_started', reconciliationRequired: false, checkoutActivity: 'inactive' });
+    assert.equal((await readPaymentOutcome({ ...options, order: { ...order, payment_status: 'paid' },
+        now: () => threshold })).checkoutActivity, undefined);
+});
+
 function fixture() {
     const order = {
         id: '10',
@@ -81,6 +96,7 @@ function fixture() {
             },
             query: async () => {
                 calls.query++;
+                return [];
             }
         },
         Order: {
@@ -447,7 +463,7 @@ test('status reads use one transaction snapshot', async () => {
         observed.push(options.transaction);
 
         assert.deepEqual(options.where, {
-            payment_id: f.payment.id
+            [require('sequelize').Op.or]: [{ payment_id: f.payment.id }, { order_id: f.order.id }]
         });
 
         return [];

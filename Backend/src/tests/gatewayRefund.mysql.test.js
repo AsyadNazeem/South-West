@@ -126,6 +126,7 @@ test('settlement on disposable MySQL', {
     const Order = db.define('Order', {
         id: id(),
         invoice_number: D.STRING,
+        order_number: D.STRING,
         customer_id: D.BIGINT.UNSIGNED,
         order_type: D.STRING,
         status: D.STRING,
@@ -139,6 +140,7 @@ test('settlement on disposable MySQL', {
     const Payment = db.define('Payment', {
         id: id(),
         order_id: D.BIGINT.UNSIGNED,
+        payment_reference: D.STRING,
         payment_method: D.STRING,
         payment_status: D.STRING,
         amount: D.DECIMAL(15, 2),
@@ -288,6 +290,7 @@ test('settlement on disposable MySQL', {
     const Refund = require('../models/GatewayRefund')(db, D);
 
     await refundMigration.up(q);
+    await require('../migrations/20261215110000-create-gateway-refund-requests').up(q);
 
     const refundModels = {
         ...models,
@@ -414,6 +417,534 @@ test('settlement on disposable MySQL', {
 
     await t.test('refund migration is repeatable', async () => {
         await refundMigration.up(q);
+    });
+
+    await t.test('refund operations listing and balances', async () => {
+        const f = await refundFixture();
+        await settleRefund(f);
+
+        const operations = require(
+            '../services/gatewayOperationsService'
+        ).createGatewayOperations({
+            models: refundModels,
+            env
+        });
+
+        const reference = f.reservation.refundRef;
+
+        const result = await operations.list('refunds', {
+            reference,
+            refundStatus: 'completed'
+        });
+
+        assert.equal(result.rows.length, 1);
+
+        const row = result.rows[0];
+
+        assert.equal(row.refundReference, reference);
+        assert.equal(row.refundStatus, 'completed');
+        assert.equal(Number(row.originalAmount), 10);
+        assert.equal(
+            Number(row.completedAmount),
+            Number(f.outcome.amount)
+        );
+        assert.equal(Number(row.reservedAmount), 0);
+        assert.equal(
+            Number(row.remainingAmount),
+            10 - Number(f.outcome.amount)
+        );
+
+        const excluded = await operations.list('refunds', {
+            reference,
+            refundStatus: 'pending'
+        });
+
+        assert.equal(excluded.rows.length, 0);
+
+        const pendingFixture = await paidFixture();
+        const pending = await reserve(pendingFixture, '4.00');
+
+        const pendingResult = await operations.list('refunds', {
+            reference: pending.refundRef,
+            refundStatus: 'pending'
+        });
+
+        assert.equal(pendingResult.rows.length, 1);
+        assert.equal(Number(pendingResult.rows[0].reservedAmount), 4);
+        assert.equal(Number(pendingResult.rows[0].completedAmount), 0);
+        assert.equal(Number(pendingResult.rows[0].remainingAmount), 6);
+
+        await assert.rejects(
+            operations.list('refunds', {
+                refundStatus: 'invalid'
+            }),
+            /INVALID_FILTER/
+        );
+
+        const paginated = await operations.list('refunds', {
+            limit: '1'
+        });
+
+        assert.equal(paginated.rows.length, 1);
+        assert.equal(paginated.hasMore, true);
+    });
+
+    await t.test('refund listing suppresses inconsistent balances', async (subtest) => {
+        const operations = require(
+            '../services/gatewayOperationsService'
+        ).createGatewayOperations({
+            models: refundModels,
+            env
+        });
+
+        async function readBalance(reservation) {
+            const result = await operations.list('refunds', {
+                reference: reservation.refundRef
+            });
+
+            assert.equal(result.rows.length, 1);
+            return result.rows[0];
+        }
+
+        await subtest.test('unknown refunds remain reserved', async () => {
+            const f = await paidFixture();
+            const r = await reserve(f, '4.00');
+
+            await Refund.update(
+                { status: 'unknown' },
+                { where: { id: r.refundId } }
+            );
+
+            const row = await readBalance(r);
+
+            assert.equal(row.refundStatus, 'unknown');
+            assert.equal(Number(row.reservedAmount), 4);
+            assert.equal(Number(row.completedAmount), 0);
+            assert.notEqual(row.remainingAmount, null);
+            assert.equal(Number(row.remainingAmount), 6);
+        });
+
+        await subtest.test('excess refunds suppress remaining balance', async () => {
+            const f = await paidFixture();
+            const r = await reserve(f, '4.00');
+
+            await Refund.update(
+                { amount: '11.00' },
+                { where: { id: r.refundId } }
+            );
+
+            const row = await readBalance(r);
+
+            assert.equal(row.remainingAmount, null);
+        });
+
+        await subtest.test('inconsistent payment status suppresses balance', async () => {
+            const f = await refundFixture();
+            await settleRefund(f);
+
+            await f.payment.reload();
+            await f.order.reload();
+
+            assert.equal(
+                f.payment.payment_status,
+                'partially_refunded'
+            );
+            assert.equal(
+                f.order.payment_status,
+                'partially_refunded'
+            );
+
+            await f.payment.update({ payment_status: 'paid' });
+            await f.order.update({ payment_status: 'paid' });
+
+            await f.payment.reload();
+            await f.order.reload();
+
+            assert.equal(f.payment.payment_status, 'paid');
+            assert.equal(f.order.payment_status, 'paid');
+
+            assert.equal(
+                (await refundRow(f)).status,
+                'completed'
+            );
+
+            const row = await readBalance(f.reservation);
+
+            assert.equal(row.remainingAmount, null);
+        });
+
+        await subtest.test('missing completed refund reference suppresses balance', async () => {
+            const f = await refundFixture();
+            await settleRefund(f);
+
+            await Refund.update(
+                { provider_refund_transaction_id: null },
+                { where: { id: f.reservation.refundId } }
+            );
+
+            const row = await readBalance(f.reservation);
+
+            assert.equal(row.remainingAmount, null);
+        });
+
+        await subtest.test('multiple attempts suppress remaining balance', async () => {
+            const f = await paidFixture();
+            const r = await reserve(f, '4.00');
+
+            const before = await readBalance(r);
+
+            assert.notEqual(before.remainingAmount, null);
+            assert.equal(Number(before.remainingAmount), 6);
+
+            await Attempt.create({
+                payment_id: f.payment.id,
+                order_id: f.order.id,
+                provider: f.attempt.provider,
+                environment: f.attempt.environment,
+                merchant_invoice_ref: randomUUID(),
+                expected_amount: '10.00',
+                currency: 'LKR',
+                status: 'failed'
+            });
+
+            const count = await Attempt.count({
+                where: { payment_id: f.payment.id }
+            });
+
+            assert.equal(count, 2);
+
+            const row = await readBalance(r);
+
+            assert.equal(row.remainingAmount, null);
+            assert.equal(Number(row.reservedAmount), 4);
+        });
+
+        await subtest.test('cross-environment refund is rejected', async () => {
+            const f = await paidFixture();
+            const r = await reserve(f, '4.00');
+
+            assert.equal(f.attempt.environment, 'sandbox');
+
+            const foreignRef = randomUUID();
+
+            await assert.rejects(
+                Refund.create({
+                    attempt_id: f.attempt.id,
+                    provider: f.attempt.provider,
+                    environment: 'live',
+                    refund_ref: foreignRef,
+                    amount: '2.00',
+                    status: 'pending'
+                }),
+                error => error.name ===
+                    'SequelizeForeignKeyConstraintError'
+            );
+
+            assert.equal(
+                await Refund.count({
+                    where: { refund_ref: foreignRef }
+                }),
+                0
+            );
+
+            const row = await readBalance(r);
+
+            assert.notEqual(row.remainingAmount, null);
+            assert.equal(Number(row.remainingAmount), 6);
+            assert.equal(Number(row.reservedAmount), 4);
+        });
+
+        await subtest.test('full verified refund has zero remaining balance', async () => {
+            const f = await refundFixture('10.00');
+            await settleRefund(f);
+
+            const row = await readBalance(f.reservation);
+
+            assert.equal(row.refundStatus, 'completed');
+            assert.equal(Number(row.completedAmount), 10);
+            assert.equal(Number(row.reservedAmount), 0);
+            assert.notEqual(row.remainingAmount, null);
+            assert.equal(Number(row.remainingAmount), 0);
+        });
+    });
+
+    await t.test('verified financial reporting', async (subtest) => {
+        const { getVerifiedCollections } = require(
+            '../services/gatewayFinancialReportService'
+        );
+
+        let day = 0;
+
+        async function reportFor(f) {
+            day += 1;
+
+            const date = new Date(Date.UTC(2020, 0, day));
+            const start = date.toISOString().slice(0, 10);
+
+            date.setUTCDate(date.getUTCDate() + 1);
+            const end = date.toISOString().slice(0, 10);
+
+            await f.payment.reload();
+            await f.payment.update({
+                payment_date: new Date(start + 'T12:00:00Z')
+            });
+
+            return getVerifiedCollections({
+                sequelize: db,
+                scope: 'synthetic',
+                range: {
+                    start: start + ' 00:00:00',
+                    endExclusive: end + ' 00:00:00'
+                }
+            });
+        }
+
+        function check(report, gross, completed, reserved, net,
+                       verified = 1, reconciliation = 0) {
+            assert.equal(report.verifiedPaymentCount, verified);
+            assert.equal(report.reconciliationCount, reconciliation);
+
+            for (const [key, expected] of Object.entries({
+                grossCollectedAmount: gross,
+                completedRefundAmount: completed,
+                reservedRefundAmount: reserved,
+                netCollectedAmount: net
+            })) {
+                assert.notEqual(report[key], null);
+                assert.equal(Number(report[key]), expected, key);
+            }
+        }
+
+        await subtest.test('invalid reporting scopes are rejected', async () => {
+            for (const scope of [undefined, null, '', 'all', 'production']) {
+                await assert.rejects(
+                    () => getVerifiedCollections({
+                        sequelize: db,
+                        scope,
+                        range: {
+                            start: '2010-01-01 00:00:00',
+                            endExclusive: '2010-01-02 00:00:00'
+                        }
+                    }),
+                    /INVALID_FINANCIAL_REPORT_SCOPE/
+                );
+            }
+        });
+
+        await subtest.test('synthetic collections never enter genuine scopes', async () => {
+            const f = await paidFixture();
+
+            await f.payment.reload();
+            await f.payment.update({
+                payment_date: new Date('2018-01-01T12:00:00Z')
+            });
+
+            const range = {
+                start: '2018-01-01 00:00:00',
+                endExclusive: '2018-01-02 00:00:00'
+            };
+
+            for (const scope of ['synthetic', 'sandbox', 'live']) {
+                const report = await getVerifiedCollections({
+                    sequelize: db,
+                    scope,
+                    range
+                });
+
+                assert.equal(report.reportingScope, scope);
+
+                if (scope === 'synthetic') {
+                    check(report, 10, 0, 0, 10);
+                } else {
+                    check(report, 0, 0, 0, 0, 0, 0);
+                }
+            }
+        });
+
+        await subtest.test('legacy provenance is excluded from all scopes', async () => {
+            const f = await paidFixture();
+
+            await f.payment.reload();
+            await f.payment.update({
+                payment_date: new Date('2018-02-01T12:00:00Z')
+            });
+
+            await f.attempt.reload();
+            await f.attempt.update({
+                provenance: 'legacy_unknown'
+            });
+
+            for (const scope of ['synthetic', 'sandbox', 'live']) {
+                const report = await getVerifiedCollections({
+                    sequelize: db,
+                    scope,
+                    range: {
+                        start: '2018-02-01 00:00:00',
+                        endExclusive: '2018-02-02 00:00:00'
+                    }
+                });
+
+                check(report, 0, 0, 0, 0, 0, 0);
+            }
+        });
+
+        await subtest.test('a scoped attempt behind an earlier legacy attempt is counted as inconsistent', async () => {
+            const f = await paidFixture();
+            await f.attempt.update({ provenance: 'legacy_unknown' });
+            await Attempt.create({
+                payment_id: f.payment.id, order_id: f.order.id, provider: 'payable', environment: 'sandbox',
+                provenance: 'synthetic_test', merchant_invoice_ref: randomUUID(), expected_amount: '10.00',
+                currency: 'LKR', status: 'failed'
+            });
+            check(await reportFor(f), 0, 0, 0, 0, 0, 1);
+        });
+
+        await subtest.test('SDK sandbox and live scopes count their own eligible records only', async () => {
+            for (const [environment, provenance] of [['sandbox', 'payable_sdk_sandbox'], ['live', 'live_provider']]) {
+                const f = await paidFixture();
+                await f.attempt.update({ environment, provenance });
+                await f.payment.update({ payment_date: new Date('2018-04-01T12:00:00Z') });
+            }
+            const range = { start: '2018-04-01 00:00:00', endExclusive: '2018-04-02 00:00:00' };
+            for (const scope of ['synthetic', 'sandbox', 'live']) {
+                const report = await getVerifiedCollections({ sequelize: db, scope, range });
+                if (scope === 'synthetic') check(report, 0, 0, 0, 0, 0, 0);
+                else check(report, 10, 0, 0, 10);
+            }
+        });
+
+        await subtest.test('failed and cancelled refunds do not reserve or deduct amounts', async () => {
+            const f = await paidFixture();
+            for (const status of ['failed', 'cancelled']) {
+                const refund = await reserve(f, '4.00');
+                await Refund.update({ status }, { where: { id: refund.refundId } });
+            }
+            check(await reportFor(f), 10, 0, 0, 10);
+        });
+
+        await subtest.test('reporting period uses inclusive start and exclusive end', async () => {
+            const f = await paidFixture();
+
+            await db.query(
+                'UPDATE payments SET payment_date = ? WHERE id = ?',
+                {
+                    replacements: [
+                        '2018-03-01 00:00:00',
+                        f.payment.id
+                    ]
+                }
+            );
+
+            const range = {
+                start: '2018-03-01 00:00:00',
+                endExclusive: '2018-03-02 00:00:00'
+            };
+
+            const report = () => getVerifiedCollections({
+                sequelize: db,
+                scope: 'synthetic',
+                range
+            });
+
+            check(await report(), 10, 0, 0, 10);
+
+            await db.query(
+                'UPDATE payments SET payment_date = ? WHERE id = ?',
+                {
+                    replacements: [
+                        '2018-03-02 00:00:00',
+                        f.payment.id
+                    ]
+                }
+            );
+
+            check(await report(), 0, 0, 0, 0, 0, 0);
+        });
+
+        await subtest.test('empty reporting period', async () => {
+            const report = await getVerifiedCollections({
+                sequelize: db,
+                scope: 'synthetic',
+                range: {
+                    start: '2010-01-01 00:00:00',
+                    endExclusive: '2010-01-02 00:00:00'
+                }
+            });
+
+            check(report, 0, 0, 0, 0, 0, 0);
+        });
+
+        await subtest.test('confirmed payment without refunds', async () => {
+            const f = await paidFixture();
+
+            check(await reportFor(f), 10, 0, 0, 10);
+        });
+
+        await subtest.test('later conflicting evidence does not reverse an internally consistent settlement', async () => {
+            const f = await paidFixture();
+            const conflicting = notification(f.attempt.merchant_invoice_ref, {
+                ...f.data, payableAmount: '11.00'
+            });
+            const { digest } = await ingestion.ingest(conflicting);
+            assert.equal((await settlement.settle(digest)).reason, 'AMOUNT_MISMATCH');
+            assert.equal(await evidenceStatus(digest), 'needs_reconciliation');
+            check(await reportFor(f), 10, 0, 0, 10);
+        });
+
+        await subtest.test('pending refund does not reduce net collections', async () => {
+            const f = await paidFixture();
+
+            await reserve(f, '4.00');
+
+            check(await reportFor(f), 10, 0, 4, 10);
+        });
+
+        await subtest.test('unknown refund remains reserved', async () => {
+            const f = await paidFixture();
+            const r = await reserve(f, '4.00');
+
+            await Refund.update(
+                { status: 'unknown' },
+                { where: { id: r.refundId } }
+            );
+
+            check(await reportFor(f), 10, 0, 4, 10);
+        });
+
+        await subtest.test('completed partial refund reduces net collections', async () => {
+            const f = await refundFixture('4.00');
+
+            await settleRefund(f);
+
+            assert.equal((await refundRow(f)).status, 'completed');
+
+            check(await reportFor(f), 10, 4, 0, 6);
+        });
+
+        await subtest.test('completed full refund preserves gross collections', async () => {
+            const f = await refundFixture('10.00');
+
+            await settleRefund(f);
+
+            assert.equal((await refundRow(f)).status, 'completed');
+
+            check(await reportFor(f), 10, 10, 0, 0);
+        });
+
+        await subtest.test('missing invoice adjustment excludes inconsistent payment', async () => {
+            const f = await refundFixture('4.00');
+
+            await settleRefund(f);
+
+            assert.equal((await refundRow(f)).status, 'completed');
+
+            await db.query(
+                'DELETE FROM gateway_invoice_refund_adjustments WHERE refund_id=?',
+                { replacements: [f.reservation.refundId] }
+            );
+
+            check(await reportFor(f), 0, 0, 0, 0, 0, 1);
+        });
     });
 
     await t.test('full refund reservation on MySQL', async () => {

@@ -14,6 +14,7 @@ import {
   Warehouse,
   ShoppingCart,
   Banknote,
+  CreditCard,
   BarChart3,
   Megaphone,
   LayoutTemplate,
@@ -96,6 +97,22 @@ const menuDefinitions = [
       { label: 'Deliveries', to: '/admin/sales/deliveries', permissions: ['deliveries.view'] },
       { label: 'Warranty Claims', to: '/admin/sales/warranty-claims', permissions: ['warranty_claims.view'] },
       { label: 'Delivery Charges', to: '/admin/sales/delivery-chargers', permissions: ['delivery_charges.view'] }
+    ]
+  },
+  {
+    key: 'gateway',
+    label: 'Payment Gateway',
+    icon: CreditCard,
+    children: [
+      { label: 'Overview', to: '/admin/gateway/overview', permissions: ['payments.view'] },
+      { label: 'Transactions', to: '/admin/gateway/transactions', permissions: ['payments.view'] },
+      { label: 'Payment Attempts', to: '/admin/gateway/attempts', permissions: ['payments.view'] },
+      { label: 'Unresolved Payments', to: '/admin/gateway/unresolved', permissions: ['payments.view'] },
+      { label: 'Reconciliation', to: '/admin/gateway/reconciliation', permissions: ['payments.view'] },
+      { label: 'Refund Management', to: '/admin/gateway/refunds', permissions: ['payments.view'] },
+      { label: 'Notifications', to: '/admin/gateway/notifications', permissions: ['payments.view'] },
+      { label: 'Audit Log', to: '/admin/gateway/audit', permissions: ['payments.view'] },
+      { label: 'Integration Status', to: '/admin/gateway/integration', permissions: ['payments.view'] }
     ]
   },
   {

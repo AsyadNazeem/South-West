@@ -5,7 +5,7 @@ const {
 } = require('./gatewaySettlementConflict');
 
 const invoiceSettlement = require('./gatewayInvoiceSettlement');
-const { QueryTypes } = require('sequelize');
+const { Op, QueryTypes } = require('sequelize');
 const {
     createGatewayReconciliation
 } = require('./gatewayReconciliationService');
@@ -155,7 +155,7 @@ function createGatewayRefundSettlement({
         if (
             !outcome ||
             outcome.source !== 'synthetic_test' ||
-            outcome.status !== 'completed' ||
+            !['completed', 'failed', 'cancelled'].includes(outcome.status) ||
             outcome.currency !== 'LKR'
         ) {
             return sequelize.transaction(transaction =>
@@ -243,6 +243,7 @@ function createGatewayRefundSettlement({
                         !sameId(payment.order_id, order.id) ||
                         order.order_type !== 'online' ||
                         payment.payment_method !== 'card' ||
+                        attempt.provenance !== 'synthetic_test' ||
                         attempt.status !== 'confirmed' ||
                         attempt.currency !== 'LKR' ||
                         !attempt.provider_order_id ||
@@ -251,6 +252,13 @@ function createGatewayRefundSettlement({
                             attempt.provider_transaction_id
                     ) {
                         return reconciliation('INELIGIBLE_REFUND_PAYMENT');
+                    }
+                    const attempts = await Attempt.findAll({
+                        where: { [Op.or]: [{ order_id: order.id }, { payment_id: payment.id }] },
+                        limit: 2, transaction, lock
+                    });
+                    if (attempts.length !== 1 || !sameId(attempts[0].id, attempt.id)) {
+                        return reconciliation('MULTIPLE_GATEWAY_ATTEMPTS');
                     }
 
                     const refunds = await Refund.findAll({
@@ -269,6 +277,11 @@ function createGatewayRefundSettlement({
                     if (!refund) {
                         return reconciliation('UNKNOWN_REFUND');
                     }
+                    const [workflow] = await sequelize.query(
+                        'SELECT state FROM gateway_refund_requests WHERE refund_id=? FOR UPDATE', {
+                            replacements: [refund.id], transaction, type: QueryTypes.SELECT, logging: false
+                        });
+                    if (workflow && workflow.state !== 'submitted') return reconciliation('REFUND_EXECUTION_NOT_SUBMITTED');
 
                     const [evidence] = await sequelize.query(`
                         SELECT *
@@ -369,6 +382,32 @@ function createGatewayRefundSettlement({
                         return reconciliation('REFUND_BALANCE_CONFLICT');
                     }
 
+                    if (outcome.status !== 'completed') {
+                        if (refund.status === outcome.status &&
+                            refund.provider_refund_transaction_id === signed.refundTransactionId &&
+                            evidence.status === 'reviewed') {
+                            return { status: outcome.status, alreadySettled: true };
+                        }
+                        if (!['pending','unknown'].includes(refund.status) || evidence.status !== 'needs_reconciliation' ||
+                            (refund.provider_refund_transaction_id != null &&
+                                refund.provider_refund_transaction_id !== signed.refundTransactionId)) {
+                            return reconciliation('REFUND_OUTCOME_CONFLICT');
+                        }
+                        const invoice = await invoiceSettlement.lockInvoice({ models, order, payment, transaction, refunded: true });
+                        if (!invoice || !await invoiceSettlement.matchesRefundAdjustments({
+                            sequelize, invoice, refunds, transaction
+                        })) return reconciliation('INVOICE_REFUND_HISTORY_CONFLICT');
+                        await refund.update({ status: outcome.status, provider_refund_transaction_id: signed.refundTransactionId }, { transaction });
+                        if (workflow) await sequelize.query('UPDATE gateway_refund_requests SET failure_category=NULL WHERE refund_id=?', {
+                            replacements: [refund.id], transaction, logging: false
+                        });
+                        await sequelize.query(`UPDATE gateway_refund_evidence SET status='reviewed'
+                            WHERE provider='payable' AND environment='sandbox' AND event_digest=?`, {
+                            replacements: [digest], transaction, logging: false
+                        });
+                        return { status: outcome.status, alreadySettled: false };
+                    }
+
                     if (refund.status === 'completed') {
                         if (
                             refund.provider_refund_transaction_id ===
@@ -417,6 +456,9 @@ function createGatewayRefundSettlement({
                         provider_refund_transaction_id:
                             signed.refundTransactionId
                     }, { transaction });
+                    if (workflow) await sequelize.query('UPDATE gateway_refund_requests SET failure_category=NULL WHERE refund_id=?', {
+                        replacements: [refund.id], transaction, logging: false
+                    });
 
                     const nextStatus = statusFor(nextTotal);
 

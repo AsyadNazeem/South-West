@@ -575,6 +575,12 @@ const routes = [
             },
 
 
+            {
+                path: 'gateway/:section(overview|transactions|attempts|unresolved|reconciliation|notifications|refunds|audit|integration)?',
+                name: 'gateway-operations',
+                component: () => import('@/pages/sales/PaymentGateway.vue'),
+                meta: { permission: 'payments.view' }
+            },
             //Sales Management Routes
             {
                 path: 'sales/orders',

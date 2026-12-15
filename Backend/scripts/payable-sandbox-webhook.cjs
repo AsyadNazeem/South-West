@@ -33,8 +33,12 @@ function createServer() {
         res.end(JSON.stringify({ message }));
     }
 
-    if (req.url === '/payment-result' &&
-        req.method === 'GET') {
+    const localOrigin = `http://${HOST}:${PORT}`;
+    const returnUrl = req.method === 'GET' && req.url?.startsWith('/') &&
+        URL.canParse(req.url, localOrigin) && new URL(req.url, localOrigin);
+
+    if (returnUrl && returnUrl.origin === localOrigin &&
+        returnUrl.pathname === '/payment-result') {
         res.writeHead(303, {
             'Location': 'http://localhost:5174/payment-result',
             'Cache-Control': 'no-store',

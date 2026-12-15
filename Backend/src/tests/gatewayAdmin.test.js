@@ -434,6 +434,10 @@ async function httpFixture(t, enabled = true) {
         async recoverPaymentEvidence(input) {
             calls.push(['recover', input]);
             return { status: 'settled' };
+        },
+        async releaseTerminalFailure(input) {
+            calls.push(['terminal', input]);
+            return { status: 'released' };
         }
     };
 
@@ -441,6 +445,7 @@ async function httpFixture(t, enabled = true) {
 
     app.use(createGatewayAdminRouter({
         enabled,
+        terminalRecoveryEnabled: true,
         service,
         authenticate(req, res, next) {
             if (!req.get('Authorization')) {
@@ -630,6 +635,7 @@ test('admin recovery fails closed unless sandbox settlement is explicitly active
 test('admin recovery reuses settlement and audits a bounded evidence retry', async () => {
     const statements = [];
     const env = {
+        ...require('./fixtures/localPayableSandbox'),
         NODE_ENV: 'development', PAYABLE_ENABLED: 'true',
         PAYABLE_APPLICATION_ENABLED: 'true', PAYABLE_SDK_ENABLED: 'true',
         PAYABLE_ENVIRONMENT: 'sandbox', PAYABLE_LIVE_ENABLED: 'false',
@@ -674,7 +680,8 @@ test('admin recovery rejects malformed digest and conflicts without settlement',
     const service = createGatewayAdmin({
         models: { sequelize: { async query() { return [[{ id: 1, status: 'needs_reconciliation' }]]; } } },
         env: {
-            NODE_ENV: 'development', PAYABLE_ENABLED: 'true', PAYABLE_APPLICATION_ENABLED: 'true',
+            ...require('./fixtures/localPayableSandbox'),
+        NODE_ENV: 'development', PAYABLE_ENABLED: 'true', PAYABLE_APPLICATION_ENABLED: 'true',
             PAYABLE_SDK_ENABLED: 'true', PAYABLE_ENVIRONMENT: 'sandbox', PAYABLE_LIVE_ENABLED: 'false',
             PAYABLE_SANDBOX_CHECKOUT_ENABLED: 'true', PAYABLE_SANDBOX_SETTLEMENT_ENABLED: 'true',
             DB_HOST: 'localhost', DB_PORT: '3306', DB_NAME: 'south_west', SANDBOX_DISABLE_EMAILS: 'true'
@@ -688,6 +695,7 @@ test('admin recovery rejects malformed digest and conflicts without settlement',
 
 test('admin recovery preserves recorded conflicts and enforces its retry limit', async () => {
     const env = {
+        ...require('./fixtures/localPayableSandbox'),
         NODE_ENV: 'development', PAYABLE_ENABLED: 'true', PAYABLE_APPLICATION_ENABLED: 'true',
         PAYABLE_SDK_ENABLED: 'true', PAYABLE_ENVIRONMENT: 'sandbox', PAYABLE_LIVE_ENABLED: 'false',
         PAYABLE_SANDBOX_CHECKOUT_ENABLED: 'true', PAYABLE_SANDBOX_SETTLEMENT_ENABLED: 'true',
@@ -900,4 +908,18 @@ test('journal query failure cannot appear as an empty queue', async () => {
         service.getReconciliationQueue(),
         /Synthetic journal failure/
     );
+});
+
+test('terminal release authorizes only payment operators and takes identity from auth', async t => {
+    const f = await httpFixture(t);
+    const digest = 'a'.repeat(64);
+    const path = `/payment-evidence/${digest}/release-terminal-failure`;
+    assert.equal((await f.request(path, { method: 'POST' })).status, 401);
+    assert.equal((await f.request(path, {
+        method: 'POST', headers: { Authorization: 'viewer' }
+    })).status, 403);
+    assert.equal((await f.request(path, {
+        method: 'POST', headers: { Authorization: 'admin' }, body: '{"adminId":99,"outcome":"irreversible_failure"}'
+    })).status, 200);
+    assert.deepEqual(f.calls, [['terminal', { digest, adminId: 17 }]]);
 });

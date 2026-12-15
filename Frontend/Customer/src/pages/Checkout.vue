@@ -5,7 +5,7 @@ import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/services/api'
 import { createPaymentFlow } from '@/services/gatewayPaymentFlow.js'
-import { GATEWAY_CUSTOMER_ENABLED, STAGING_GATEWAY, readCardAvailability } from '@/services/gatewayPayment.js'
+import { GATEWAY_CUSTOMER_ENABLED, STAGING_GATEWAY, LOCAL_SANDBOX_GATEWAY, readCardAvailability } from '@/services/gatewayPayment.js'
 import { analyticsItem, trackEventOncePerSession, trackPurchaseOnce } from '@/services/analytics'
 import CheckoutAddressForm from '@/components/CheckoutAddressForm.vue'
 import StockConfirmationDialog from '@/components/StockConfirmationDialog.vue'
@@ -128,11 +128,7 @@ const promoBusy = ref(false)
 // Logos live in public/images/payments/
 // --------------------------------------------------
 
-const LOCAL_CARD_PREVIEW =
-  import.meta.env.DEV &&
-  ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
-
-const cardAvailable = ref(!STAGING_GATEWAY && GATEWAY_CUSTOMER_ENABLED)
+const cardAvailable = ref(GATEWAY_CUSTOMER_ENABLED && !STAGING_GATEWAY)
 const PAYMENT_METHODS = computed(() => [
   {
     id: 'cod',
@@ -174,9 +170,9 @@ const PAYMENT_METHODS = computed(() => [
     logo: '/mintpay-logo.png',
     available: true,
   },
-].filter(method => method.value === 'card'
-  ? (cardAvailable.value || LOCAL_CARD_PREVIEW)
-  : isPaymentMethodEnabled(method.value)))
+].filter(method => isPaymentMethodEnabled(method.value, {
+  cardAvailable: cardAvailable.value
+})))
 
 const paymentGroups = computed(() => [...new Set(PAYMENT_METHODS.value.map(method => method.group))]
   .map(title => ({
@@ -185,49 +181,6 @@ const paymentGroups = computed(() => [...new Set(PAYMENT_METHODS.value.map(metho
   })))
 
 const selectedPaymentId = ref('cod')
-const showCardPayment = ref(false)
-let previousCardFocus = null
-
-watch(showCardPayment, (opened) => {
-  if (opened) {
-    previousCardFocus = document.activeElement
-    document.querySelector('.sw-card-modal')?.focus()
-  } else {
-    previousCardFocus?.focus()
-    previousCardFocus = null
-  }
-}, { flush: 'post' })
-
-function handleCardPreviewTab(event) {
-  const dialog = event.currentTarget
-  const controls = [...dialog.querySelectorAll(
-    'button:not([disabled]), input:not([disabled]), [tabindex="0"]'
-  )]
-
-  if (!controls.length) {
-    event.preventDefault()
-    dialog.focus()
-    return
-  }
-
-  const first = controls[0]
-  const last = controls[controls.length - 1]
-
-  if (event.shiftKey &&
-      (document.activeElement === first ||
-       document.activeElement === dialog)) {
-    event.preventDefault()
-    last.focus()
-  } else if (!event.shiftKey &&
-             document.activeElement === last) {
-    event.preventDefault()
-    first.focus()
-  }
-}
-
-watch(selectedPaymentId, () => {
-  showCardPayment.value = false
-})
 const failedLogos = reactive({})
 
 // The chosen method, only if it can currently be used.
@@ -641,7 +594,11 @@ if (!cartReady.value) return
     }
   }
 
-  payload.payment_method = paymentMethod.value?.value || 'cash'
+  if (!paymentMethod.value) {
+    quoteLoading.value = false
+    return
+  }
+  payload.payment_method = paymentMethod.value.value
   if (appliedPromoCode.value) {
     payload.promo_code = appliedPromoCode.value
   }
@@ -931,13 +888,6 @@ async function loadCheckout() {
 
 async function placeOrder(confirmedStockKey = '') {
   if (order.value) return
-  if (selectedPaymentId.value === 'card' && !GATEWAY_CUSTOMER_ENABLED) {
-    if (!canPlaceOrder.value) return
-    error.value = ''
-    showCardPayment.value = true
-    return
-  }
-
   error.value = ''
   notice.value = ''
 
@@ -1058,6 +1008,13 @@ async function placeOrder(confirmedStockKey = '') {
   }
 
   try {
+    const isCard = paymentMethod.value.value === 'card'
+    if (isCard && (!GATEWAY_CUSTOMER_ENABLED ||
+        ((LOCAL_SANDBOX_GATEWAY || STAGING_GATEWAY) && !await readCardAvailability(api)))) {
+      error.value = 'Card payment cannot start. The PAYable sandbox is not configured or available.'
+      return
+    }
+
     let response
 
     if (isGuest.value) {
@@ -1921,6 +1878,8 @@ onMounted(async () => {
     <dt>Estimated total</dt>
     <dd>
       <span v-if="quote">{{ formatPrice(quote.total_amount) }}</span>
+      <span v-else-if="quoteLoading">Calculating…</span>
+      <span v-else-if="quoteError">Total unavailable</span>
       <span v-else>Enter delivery details</span>
     </dd>
   </div>
@@ -1935,77 +1894,7 @@ onMounted(async () => {
 </p>
 
 
-<Teleport to="body">
-  <div
-    v-if="showCardPayment && selectedPaymentId === 'card' && LOCAL_CARD_PREVIEW && !GATEWAY_CUSTOMER_ENABLED"
-    class="sw-card-overlay"
-    @click.self="showCardPayment = false"
-    @keydown.esc="showCardPayment = false"
-  >
-    <section
-      class="sw-card-modal"
-      tabindex="-1"
-      role="dialog"
-      aria-modal="true"
-      @keydown.tab="handleCardPreviewTab"
-      aria-label="Secure card payment preview"
-    >
-      <header class="sw-card-header">
-        <h2>Secure card payment</h2>
-        <button
-          type="button"
-          aria-label="Close payment"
-          @click="showCardPayment = false"
-        >×</button>
-      </header>
 
-      <div class="sw-card-brand">
-        <strong>South West</strong>
-        <span>VISA 🔴🟠</span>
-      </div>
-
-      <p class="sw-card-notice">
-        Local payment preview only.
-        Do not enter real card details.
-      </p>
-
-      <label>Cardholder name
-        <input disabled placeholder="Name on card" />
-      </label>
-
-      <label>Card number
-        <input disabled placeholder="0000 0000 0000 0000" />
-      </label>
-
-      <div class="sw-card-fields">
-        <label>Expiry date
-          <input disabled placeholder="MM / YY" />
-        </label>
-        <label>CVV
-          <input disabled placeholder="000" />
-        </label>
-      </div>
-
-      <button
-        type="button"
-        class="sw-card-pay"
-        disabled
-      >
-        Pay {{ quote ? formatPrice(quote.total_amount) : "" }}
-      </button>
-
-      <button
-        type="button"
-        class="sw-card-cancel"
-        @click="showCardPayment = false"
-      >Cancel</button>
-
-      <p class="sw-card-footer">
-        PAYable payment preview
-      </p>
-    </section>
-  </div>
-</Teleport>
 
 
           <button
@@ -3347,106 +3236,5 @@ button:disabled {
   .checkout-confirmed .checkout-hero .checkout-container { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
   .checkout-confirmed .checkout-hero h1, .checkout-confirmed .checkout-hero .stepper { margin: 0; }
   .checkout-confirmed .checkout-hero .stepper { margin-left: auto; }
-}
-</style>
-
-<style>
-.sw-card-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 99999;
-  background: rgba(15, 23, 42, .65);
-  backdrop-filter: blur(3px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  overflow-y: auto;
-}
-.sw-card-modal {
-  width: 100%;
-  max-width: 430px;
-  max-height: 90vh;
-  overflow-y: auto;
-  background: #fff;
-  color: #1f2937;
-  border-radius: 16px;
-  padding: 26px;
-  box-shadow: 0 24px 80px rgba(0,0,0,.25);
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-.sw-card-header,
-.sw-card-brand {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.sw-card-header h2 {
-  font-size: 20px;
-  margin: 0;
-}
-.sw-card-header button {
-  background: transparent;
-  border: 0;
-  font-size: 28px;
-  cursor: pointer;
-}
-.sw-card-brand {
-  color: #a51d36;
-  padding-bottom: 14px;
-  border-bottom: 1px solid #e5e7eb;
-}
-.sw-card-notice {
-  background: #f8fafc;
-  border-radius: 8px;
-  padding: 12px;
-  font-size: 13px;
-}
-.sw-card-modal label {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  font-size: 13px;
-  font-weight: 600;
-}
-.sw-card-modal input {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  height: 46px;
-  border: 1px solid #d1d5db;
-  border-radius: 8px;
-  padding: 0 12px;
-  background: #f9fafb;
-  font-size: 15px;
-}
-.sw-card-fields {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
-}
-.sw-card-pay,
-.sw-card-cancel {
-  min-height: 46px;
-  border-radius: 8px;
-  font-weight: 600;
-}
-.sw-card-pay {
-  background: #a51d36;
-  color: white;
-  border: 0;
-  opacity: .7;
-}
-.sw-card-cancel {
-  background: white;
-  border: 1px solid #d1d5db;
-  cursor: pointer;
-}
-.sw-card-footer {
-  text-align: center;
-  color: #64748b;
-  font-size: 12px;
 }
 </style>

@@ -98,6 +98,7 @@ for (const name of credentials) {
 }
 
 const localSandbox = Object.freeze({
+    ...require('./fixtures/localPayableSandbox'),
     NODE_ENV: 'development',
     PAYABLE_ENABLED: 'true',
     PAYABLE_APPLICATION_ENABLED: 'true',
@@ -187,4 +188,54 @@ test('provider configuration and both routers stay disabled with conflicting tes
     });
     assert.equal(routers.customerEnabled, false);
     assert.equal(routers.adminEnabled, false);
+});
+
+test('local sandbox rejects empty credentials and production callback configuration', () => {
+    assert.equal(payableSandboxEnabled({ ...localSandbox, PAYABLE_MERCHANT_TOKEN: '' }), false);
+    assert.equal(payableSandboxEnabled({
+        ...localSandbox, PAYABLE_WEBHOOK_URL: 'https://api.southwest.lk/api/gateway/webhooks/payment'
+    }), false);
+    assert.equal(payableSandboxEnabled({ ...localSandbox, PAYABLE_LOGO_URL: 'https://user@payable-fixture.example.invalid/logo.png' }), false);
+});
+
+test('local SDK checkout routes initialize without legacy Business credentials or refund URL', () => {
+    const { readPayableConfig, readPayableSdkConfig } = require('../config/payableConfig');
+    const { createGatewayRouters } = require('../services/gatewayRouterFactory');
+    const env = { ...localSandbox, PAYABLE_REFUND_WEBHOOK_URL: '' };
+    delete env.PAYABLE_BUSINESS_KEY;
+    delete env.PAYABLE_BUSINESS_TOKEN;
+
+    const config = readPayableSdkConfig(env);
+    assert.equal(config.enabled, true);
+    assert.deepEqual(config.endpoints, {});
+    assert.equal(config.businessKey, undefined);
+    assert.equal(config.businessToken, undefined);
+    assert.equal(config.refundWebhookUrl, undefined);
+    assert.throws(() => readPayableConfig(env), /Invalid PAYable HTTPS URL/);
+
+    const routers = createGatewayRouters({
+        env, models: { sequelize: {} }, customerAuth() {},
+        testTransport() { assert.fail('Initializing SDK checkout must not contact PAYable'); }
+    });
+    assert.equal(routers.customerEnabled, true);
+    assert.equal(routers.adminEnabled, false);
+});
+
+test('local SDK cannot use the staging origin or a separate webhook origin', () => {
+    const { readPayableSdkConfig, readGatewayPaymentConfig } = require('../config/payableConfig');
+    const origin = 'https://staging.southwest.lk';
+    const stagingCallbacks = {
+        ...localSandbox,
+        PAYABLE_ORIGIN_DOMAIN: origin,
+        PAYABLE_SANDBOX_CALLBACK_ORIGIN: origin,
+        PAYABLE_RETURN_URL: origin + '/payment-result',
+        PAYABLE_WEBHOOK_URL: origin + '/api/gateway/webhooks/payment',
+        PAYABLE_LOGO_URL: origin + '/SWLogo.png'
+    };
+    assert.throws(() => readPayableSdkConfig(stagingCallbacks), /Invalid PAYable SDK callback/);
+    assert.deepEqual(readGatewayPaymentConfig(stagingCallbacks), { enabled: false });
+    assert.equal(payableSandboxEnabled({
+        ...localSandbox,
+        PAYABLE_WEBHOOK_URL: 'https://another.example.invalid/api/gateway/webhooks/payment'
+    }), false);
 });

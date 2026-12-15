@@ -504,7 +504,7 @@ const formatType = (type) => {
             <td class="nowrap">{{ formatDate(order.order_date) }}</td>
 
             <!-- Customer -->
-            <td>{{ order.customer?.name || 'Walk-in Customer' }}</td>
+            <td>{{ order.customer?.name || order.customer_name || (order.customer_id ? 'Registered Customer' : 'Guest Customer') }}</td>
 
             <!-- Type -->
             <td>

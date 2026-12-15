@@ -1,6 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const { Op } = require('sequelize');
 const { readPayableConfig } = require('../config/payableConfig');
 const { createPayableService } = require('./payableService');
 const { verifyRefundWebhook } = require('./payableSignatureService');
@@ -36,6 +37,11 @@ function money(value) {
 
 function sameId(a, b) {
     return String(a) === String(b);
+}
+
+function createRefundReservation({ Refund, attempt, refundRef, amount, transaction }) {
+    return Refund.create({ ...scope, attempt_id: attempt.id, refund_ref: refundRef, amount,
+        status: 'pending' }, { transaction });
 }
 
 function createGatewayRefund({ models, env = {} }) {
@@ -118,6 +124,13 @@ function createGatewayRefund({ models, env = {} }) {
                 attempt.currency !== 'LKR'
             ) {
                 throw new Error('Ineligible refund payment');
+            }
+            const attempts = await Attempt.findAll({
+                where: { [Op.or]: [{ order_id: order.id }, { payment_id: payment.id }] },
+                limit: 2, transaction, lock
+            });
+            if (attempts.length !== 1 || !sameId(attempts[0].id, attempt.id)) {
+                throw new Error('Refund requires attempt reconciliation');
             }
 
             const providerOrderId =
@@ -218,13 +231,9 @@ function createGatewayRefund({ models, env = {} }) {
                 originalAmount: attempt.expected_amount
             });
 
-            const refund = await Refund.create({
-                ...scope,
-                attempt_id: attempt.id,
-                refund_ref: ref,
-                amount: requested,
-                status: 'pending'
-            }, { transaction });
+            const refund = await createRefundReservation({
+                Refund, attempt, refundRef: ref, amount: requested, transaction
+            });
 
             return {
                 refundId: String(refund.id),
@@ -323,4 +332,4 @@ function createGatewayRefund({ models, env = {} }) {
     return Object.freeze({ reserve, ingest });
 }
 
-module.exports = { createGatewayRefund };
+module.exports = { createGatewayRefund, createRefundReservation };

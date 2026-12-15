@@ -79,11 +79,26 @@ const statusClass = (status) =>
 const paymentMethodLabel = (method) =>
   PAYMENT_METHOD_LABELS[String(method || '').toLowerCase()] || formatStatus(method)
 
+function orderPaymentLabel(payment, gatewayStatus) {
+  const method = String(payment?.payment_method || '').toLowerCase()
+  const status = String(payment?.payment_status || '').toLowerCase()
+  if (method === 'card') {
+    if (gatewayStatus === 'terminal_failure') return 'Payment failed'
+    if (gatewayStatus === 'terminal_cancellation') return 'Payment cancelled'
+    if (gatewayStatus === 'provider_attempt_failed') return 'Card attempt unsuccessful · payment unconfirmed'
+    if (gatewayStatus === 'pending_verification') return 'Pending verification'
+    if (['unknown', 'needs_reconciliation', 'expired'].includes(gatewayStatus)) return 'Payment under review'
+  }
+  if (method === 'card' && ['pending', 'unpaid'].includes(status)) return 'Awaiting payment'
+  if (method === 'card' && ['failed', 'cancelled'].includes(status)) return 'Check payment status'
+  return formatStatus(status)
+}
+
 function canCheckCardPayment(order) {
   const payment = firstPayment(order.id)
   return GATEWAY_CUSTOMER_ENABLED &&
     ['card', 'online'].includes(String(payment?.payment_method || '').toLowerCase()) &&
-    ['pending', 'unpaid'].includes(String(payment?.payment_status || '').toLowerCase()) &&
+    ['pending', 'unpaid', 'failed', 'cancelled'].includes(String(payment?.payment_status || '').toLowerCase()) &&
     String(order.status).toLowerCase() === 'pending'
 }
 
@@ -375,14 +390,25 @@ onMounted(async () => {
               <dl class="rows">
                 <div v-if="firstPayment(order.id)">
                   <dt>Payment</dt>
-                  <dd>
+                  <dd class="payment-status">
                     {{ paymentMethodLabel(firstPayment(order.id).payment_method) }}
-                    <span class="dot-status" :class="`tone-${tone(firstPayment(order.id).payment_status)}`">{{ formatStatus(firstPayment(order.id).payment_status) }}</span>
+                    <span class="dot-status" :class="`tone-${tone(firstPayment(order.id).payment_status)}`">{{ orderPaymentLabel(firstPayment(order.id), orderDetails[order.id].cardPaymentStatus) }}</span>
+                    <small v-if="orderDetails[order.id].cardCheckoutActivity === 'inactive'">
+                      Checkout appears inactive. Check payment status before paying again.
+                    </small>
                     <RouterLink
                       v-if="canCheckCardPayment(order)"
                       :to="{ name: 'payment-result', query: { orderId: String(order.id) } }"
                       class="link-button"
-                    >Check payment status</RouterLink>
+                    >{{ orderDetails[order.id].cardPaymentContinuation?.action === 'dispatch_first' ? 'Continue Checkout' : 'Check payment status' }}</RouterLink>
+                  </dd>
+                </div>
+                <div v-if="orderDetails[order.id].cardInvoice">
+                  <dt>Invoice</dt>
+                  <dd>
+                    {{ orderDetails[order.id].cardInvoice.invoice_number }}
+                    · {{ formatStatus(orderDetails[order.id].cardInvoice.status) }}
+                    <small>LKR {{ formatAmount(orderDetails[order.id].cardInvoice.balance_amount) }} outstanding</small>
                   </dd>
                 </div>
                 <div v-else>
@@ -525,6 +551,7 @@ a.item-name:hover { color: var(--color-primary); text-decoration: underline; }
 .rows > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px; font-size: 13px; }
 .rows dt { color: var(--color-text-muted); }
 .rows dd { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
+.rows .payment-status { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .rows dd small { display: block; margin-top: 1px; color: var(--color-text-muted); font-size: 12px; font-weight: 400; line-height: 1.4; }
 .rows .muted-dd { color: var(--color-text-muted); font-weight: 400; }
 .dot-status { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; font-size: 12px; font-weight: 600; }

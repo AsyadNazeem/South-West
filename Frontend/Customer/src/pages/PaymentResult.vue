@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import api from '../services/api.js'
 import {
@@ -9,8 +9,17 @@ import {
 const state = ref('loading')
 const checking = ref(false)
 const resumable = ref(false)
+const replacement = ref(false)
+const continuationReason = ref(null)
+const receipt = ref(null)
+const orderId = ref(null)
+const checkoutInactive = ref(false)
+const reconciliationRequired = ref(false)
 const route = useRoute()
 const router = useRouter()
+const cancellationReturn = computed(() =>
+  ['cancelled', 'canceled'].includes(String(route.query.status || '').toLowerCase())
+)
 
 const completedStates = [
   'confirmed',
@@ -20,18 +29,27 @@ const completedStates = [
 
 const messages = {
   loading: 'Checking your payment status.',
-  cancelled: 'Payment was cancelled. Contact support before paying again.',
   failed: 'Payment failed. Contact support before paying again.',
-  expired: 'The payment session expired. Contact support before paying again.',
+  cancelled: 'The payment session was verified as cancelled. Contact support before paying again.',
+  provider_attempt_failed: 'The provider reported an unsuccessful card attempt. The payment session may still be open. Check this page again before trying to pay.',
   authorization_required: 'Your payment authorization has expired or is unavailable. Please sign in again if you have an account, or contact support before making another payment.',
   unavailable: 'Online card payments are currently unavailable.',
   context_missing: 'Your payment session could not be recovered. Please contact support before attempting another payment.',
   confirmed: 'Your payment has been verified.',
   awaiting_payment: 'Your payment has not yet been confirmed.',
+  pending_verification: 'Your payment is being verified. Check this page again before attempting another payment.',
   not_started: 'No payment session has been confirmed.',
   under_review: 'Your payment could not be confirmed. Please contact support before making another payment.',
   refunded: 'Your payment has been refunded.',
   partially_refunded: 'Part of your payment has been refunded.'
+}
+const continuationMessages = {
+  EARLIER_ATTEMPT_UNRESOLVED: 'An earlier payment session may still succeed. Check its status before paying again.',
+  TERMINAL_RETRY_UNAVAILABLE: 'This session has ended. A replacement payment is currently unavailable. Contact support.',
+  ORDER_TERMS_REVIEW_REQUIRED: 'The order and invoice need review before payment can continue. Contact support.',
+  RESERVED_STOCK_UNAVAILABLE: 'The stock reserved for this order is unavailable. Contact support before paying.',
+  REQUOTE_REQUIRED: 'Checkout terms have changed. Return to the shop and review a new checkout quote before paying.',
+  RECOVERY_READ_ONLY: 'This recovery link can check payment status. To continue an unstarted payment, use the original guest checkout session.'
 }
 
 async function refresh() {
@@ -53,18 +71,28 @@ async function refresh() {
     const result = requestedOrderId
       ? await flow.checkCustomerOrder(requestedOrderId)
       : await flow.refresh()
-    state.value = result.reason || result.state
-    resumable.value = !requestedOrderId && result.state === 'not_started' &&
-      flow.canResumeUnstarted()
+    state.value = result.state
+    receipt.value = result.receipt ?? null
+    orderId.value = result.orderId ?? null
+    checkoutInactive.value = result.checkoutActivity === 'inactive'
+    reconciliationRequired.value = result.reconciliationRequired === true
+    continuationReason.value = result.continuation?.reason ?? null
+    replacement.value = result.continuation?.action === 'dispatch_replacement'
+    resumable.value = replacement.value || (!cancellationReturn.value && result.continuation?.action === 'dispatch_first')
   } catch {
     state.value = 'under_review'
+    checkoutInactive.value = false
+    reconciliationRequired.value = false
+    continuationReason.value = null
+    replacement.value = false
+    resumable.value = false
   } finally {
     checking.value = false
   }
 }
 
 async function resumePayment() {
-  if (checking.value) return
+  if (checking.value || !resumable.value) return
 
   checking.value = true
   resumable.value = false
@@ -77,10 +105,12 @@ async function resumePayment() {
       navigate: url => window.location.assign(url)
     })
 
-    const result = await flow.resumeUnstarted()
+    const requestedOrderId = typeof route.query.orderId === 'string' ? route.query.orderId : null
+    const result = await flow.resumeUnstarted(requestedOrderId)
     state.value = result.state
-  } catch {
+  } catch (error) {
     state.value = 'under_review'
+    continuationReason.value = error?.response?.data?.code ?? null
   } finally {
     checking.value = false
   }
@@ -126,23 +156,47 @@ onMounted(refresh)
       <h1>Payment status</h1>
 
       <p role="status" aria-live="polite">
-        {{ messages[state] || messages.under_review }}
+        {{ replacement && resumable ? 'The previous payment attempt has ended. You can start a replacement for this order.' : messages[state] || messages.under_review }}
+      </p>
+      <p v-if="checkoutInactive">
+        This checkout started a while ago and payment is still unconfirmed. Check the latest status before trying to pay again.
+      </p>
+      <p v-if="!completedStates.includes(state) && continuationMessages[continuationReason]">
+        {{ continuationMessages[continuationReason] }}
       </p>
 
       <p v-if="state === 'confirmed'">
-        Your order will continue through the normal
-        fulfillment process.
+        Check your order for its fulfilment status.
+      </p>
+      <p v-if="state === 'confirmed' && reconciliationRequired">
+        Later payment activity requires review. Contact support before making another payment.
+      </p>
+      <p v-if="cancellationReturn && orderId && ['awaiting_payment', 'pending_verification', 'provider_attempt_failed', 'under_review', 'not_started'].includes(state)">
+        You returned from checkout with a cancellation message. A browser message alone cannot confirm that the payment session has ended.
+      </p>
+      <p v-if="state === 'confirmed' && receipt">
+        Order <strong>{{ receipt.orderReference }}</strong>
+        · {{ receipt.currency }} {{ receipt.amount }} paid
       </p>
 
       <div class="payment-actions">
+        <RouterLink
+          v-if="state === 'confirmed' && receipt?.canViewOrder"
+          :to="{ path: '/account/orders', query: { orderId } }"
+        >
+          View order
+        </RouterLink>
         <button
-          v-if="state === 'not_started' && resumable"
+          v-if="resumable && (replacement || state === 'not_started')"
           type="button"
           :disabled="checking"
           @click="resumePayment"
         >
-          {{ checking ? 'Preparing payment...' : 'Continue to secure payment' }}
+          {{ checking ? 'Preparing payment...' : replacement ? 'Start replacement payment' : 'Continue Checkout' }}
         </button>
+        <RouterLink v-if="continuationReason === 'REQUOTE_REQUIRED'" to="/shop">
+          Review products for a new checkout
+        </RouterLink>
 
         <button
           v-if="!completedStates.includes(state) && state !== 'unavailable'"

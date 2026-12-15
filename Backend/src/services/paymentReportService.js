@@ -2,6 +2,37 @@
 
 const { QueryTypes } = require('sequelize');
 const { Payment } = require('../models');
+const {
+    getVerifiedCollections
+} = require('./gatewayFinancialReportService');
+
+async function gatewayCollections(range) {
+    try {
+        const result = await getVerifiedCollections({
+            sequelize: Payment.sequelize,
+            range,
+            scope: 'sandbox'
+        });
+
+        return {
+            available: true,
+            ...result,
+            verificationBasis: 'internal_record_consistency',
+            note: 'SDK sandbox records only. Internal consistency is not bank settlement. Review provider evidence discrepancies separately.'
+        };
+    } catch (error) {
+        if (error.original?.code !== 'ER_NO_SUCH_TABLE' &&
+            error.original?.code !== 'ER_BAD_FIELD_ERROR') {
+            throw error;
+        }
+
+        return {
+            available: false,
+            reportingScope: 'sandbox',
+            reason: 'REPORTING_SCHEMA_UNAVAILABLE'
+        };
+    }
+}
 
 const TIMEZONE = 'Asia/Colombo';
 
@@ -87,6 +118,7 @@ async function getPaymentCollectionSummary(query = {}) {
 
     return {
         ...metadata(range, 'payment-collection-summary'),
+        verifiedGatewayCollections: await gatewayCollections(range),
         totals: {
             paymentCount: Number(rows[0].paymentCount || 0),
             collectedAmount: money(rows[0].collectedAmount)
@@ -121,6 +153,7 @@ async function getPaymentMethodBreakdown(query = {}) {
 
     return {
         ...metadata(range, 'payment-method-breakdown'),
+        verifiedGatewayCollections: await gatewayCollections(range),
         totals: {
             paymentCount: formattedRows.reduce(
                 (sum, row) => sum + row.paymentCount, 0
@@ -195,6 +228,7 @@ async function getRefundStatusSummary(query = {}) {
 
     return {
         ...metadata(range, 'refund-status-summary'),
+        verifiedGatewayCollections: await gatewayCollections(range),
         note: 'Recorded payment amounts only. These are not verified refund amounts.',
         totals: {
             paymentCount: rows.reduce(

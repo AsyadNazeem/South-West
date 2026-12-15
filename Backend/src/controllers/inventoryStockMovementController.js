@@ -225,20 +225,15 @@ if (!variant.is_active) {
             });
         }
 
-        if (
-            quantity === undefined ||
-            quantity === null ||
-            quantity === '' ||
-            !Number.isFinite(Number(quantity)) ||
-            Number(quantity) <= 0
-        ) {
+        if (!/^\d{1,12}(\.\d{1,3})?$/.test(String(quantity)) || Number(quantity) <= 0) {
             await transaction.rollback();
 
             return res.status(400).json({
-                message: 'Quantity must be a positive number'
+                message: 'Quantity must be positive with at most three decimal places'
             });
         }
-
+        const { stockQuantityUnits } = require('../services/gatewayStockReservationService');
+        const movementUnits = stockQuantityUnits(quantity);
 
         // Validate movement type
 
@@ -262,20 +257,20 @@ if (!variant.is_active) {
         }
 
 
-        let quantityChange = 0;
+        let quantityChange = 0n;
 
         switch (movement_type) {
             case 'purchase':
             case 'goods_receipt':
             case 'customer_return':
             case 'transfer_in':
-                quantityChange = Number(quantity);
+                quantityChange = movementUnits;
                 break;
 
             case 'sale':
             case 'supplier_return':
             case 'transfer_out':
-                quantityChange = -Number(quantity);
+                quantityChange = -movementUnits;
                 break;
 
             case 'adjustment':
@@ -312,17 +307,15 @@ if (!variant.is_active) {
 
         const previousQuantity = Number(stock.quantity_on_hand);
 
-        // Prevent negative stock
-        const newQuantity =
-            Number(stock.quantity_on_hand) + quantityChange;
-
-        if (newQuantity < Number(stock.quantity_reserved)) {
+        const newUnits = stockQuantityUnits(stock.quantity_on_hand) + quantityChange;
+        if (newUnits < stockQuantityUnits(stock.quantity_reserved) || newUnits >= 10n ** 15n) {
             await transaction.rollback();
 
             return res.status(400).json({
-                message: 'Insufficient stock'
+                message: 'Stock movement would exceed the available balance or supported quantity'
             });
         }
+        const newQuantity = Number(newUnits) / 1000;
 
         // Update stock
         await stock.update(

@@ -105,8 +105,28 @@ export function createPaymentFlow({
     if (target.getItem(archiveKey) !== snapshot) throw new Error('PAYMENT_REVIEW_REQUIRED')
   }
 
-  function canResumeUnstarted() {
-    return readContext()?.principal?.type === 'customer'
+  async function saveGuestRecovery(id, identity) {
+    if (!recoveryStorage) return
+    const existing = readContext(recoveryStorage.getItem(recoveryKey))
+    if (existing?.orderId === id && existing.principal.type === 'recovery') return
+    const recoveryIdentity = await gateway.issueRecovery(id, identity)
+    const snapshot = JSON.stringify({ orderId: id, principal: recoveryIdentity })
+    preserveContext(recoveryStorage, recoveryKey, id)
+    recoveryStorage.setItem(recoveryKey, snapshot)
+    if (recoveryStorage.getItem(recoveryKey) !== snapshot) throw new Error('PAYMENT_REVIEW_REQUIRED')
+  }
+
+  async function readAuthorizedStatus(id, principal) {
+    try {
+      return await gateway.getStatus(id, principal)
+    } catch (error) {
+      if (principal.type !== 'guest' || ![401, 403, 404].includes(error?.response?.status)) throw error
+      const context = [recoveryStorage?.getItem(recoveryKey), recoveryStorage?.getItem(`${recoveryKey}:${id}`)]
+        .map(snapshot => readContext(snapshot ?? null))
+        .find(candidate => candidate?.orderId === id && candidate.principal.type === 'recovery')
+      if (!context) throw error
+      return gateway.getStatus(id, context.principal)
+    }
   }
 
   async function start(orderId, principal, onContextSaved) {
@@ -165,37 +185,14 @@ export function createPaymentFlow({
         identity.type === 'guest' &&
         recoveryStorage
       ) {
-        // Obtain a read-only credential before financial dispatch.
-        const recoveryIdentity = await gateway.issueRecovery(
-          id,
-          identity
-        )
-
-        const recoveryContext = JSON.stringify({
-          orderId: id,
-          principal: recoveryIdentity
-        })
-
-        preserveContext(recoveryStorage, recoveryKey, id)
-        recoveryStorage.setItem(
-          recoveryKey,
-          recoveryContext
-        )
-
-        // Fail closed if persistent storage did not retain it.
-        if (
-          recoveryStorage.getItem(recoveryKey) !==
-          recoveryContext
-        ) {
-          throw new Error('PAYMENT_REVIEW_REQUIRED')
-        }
-
-        // The persistent context contains no checkout credential.
-        storage.removeItem(key)
+        await saveGuestRecovery(id, identity)
       }
 
       if (onContextSaved) await onContextSaved()
       const result = await gateway.createSession(id, identity)
+      if (identity.type === 'guest' && recoveryStorage && !result.retainGuestCheckoutContext && storage.getItem(key) === snapshot) {
+        storage.removeItem(key)
+      }
 
       navigate(result.paymentPage)
     } finally {
@@ -223,13 +220,17 @@ export function createPaymentFlow({
     }
 
     try {
-      const status = await gateway.getStatus(
+      const status = await readAuthorizedStatus(
         context.orderId,
         context.principal
       )
 
       const state = paymentDisplayState(status)
       const result = { state, orderId: context.orderId }
+      if (status.receipt) result.receipt = status.receipt
+      if (status.checkoutActivity) result.checkoutActivity = status.checkoutActivity
+      if (status.continuation) result.continuation = status.continuation
+      if (status.reconciliationRequired) result.reconciliationRequired = true
       if (state === 'under_review' && status.orderPaymentStatus === 'unpaid' &&
           ['pending', 'failed', 'cancelled'].includes(status.paymentStatus) &&
           ['failed', 'cancelled', 'expired'].includes(status.gatewayStatus)) {
@@ -251,21 +252,25 @@ export function createPaymentFlow({
 
     try {
       const guestContext = [
-        recoveryStorage?.getItem(recoveryKey),
-        recoveryStorage?.getItem(`${recoveryKey}:${orderId}`),
         storage.getItem(key),
-        storage.getItem(`${key}:${orderId}`)
+        storage.getItem(`${key}:${orderId}`),
+        recoveryStorage?.getItem(recoveryKey),
+        recoveryStorage?.getItem(`${recoveryKey}:${orderId}`)
       ].map(snapshot => readContext(snapshot ?? null)).find(context =>
         context?.orderId === orderId && ['guest', 'recovery'].includes(context.principal.type)
       )
-      const status = await gateway.getStatus(
+      const status = await readAuthorizedStatus(
         orderId,
         guestContext?.principal ?? { type: 'customer' }
       )
 
       return {
         state: paymentDisplayState(status),
-        orderId: status.orderId
+        orderId: status.orderId,
+        ...(status.receipt ? { receipt: status.receipt } : {}),
+        ...(status.checkoutActivity ? { checkoutActivity: status.checkoutActivity } : {}),
+        ...(status.reconciliationRequired ? { reconciliationRequired: true } : {}),
+        ...(status.continuation ? { continuation: status.continuation } : {})
       }
     } catch (error) {
       if (error?.response?.status === 503) return { state: 'unavailable' }
@@ -277,17 +282,25 @@ export function createPaymentFlow({
     }
   }
 
-  async function resumeUnstarted() {
+  function canResumeUnstarted() {
+    return ['customer', 'guest'].includes(readContext()?.principal?.type)
+  }
+
+  async function resumeUnstarted(requestedOrderId = null) {
     if (!enabled) throw new Error('GATEWAY_UNAVAILABLE')
     if (starting) throw new Error('PAYMENT_REVIEW_REQUIRED')
 
     const { target, contextKey } = activeStorage()
     const snapshot = target.getItem(contextKey)
-    const context = readContext()
+    const saved = readContext()
+    const archived = requestedOrderId && storage.getItem(`${key}:${requestedOrderId}`)
+    const matchingGuest = [saved, archived && readContext(archived)].find(context =>
+      context?.principal.type === 'guest' && context.orderId === requestedOrderId)
+    const context = requestedOrderId
+      ? matchingGuest || { orderId: requestedOrderId, principal: { type: 'customer' } }
+      : saved
 
-    // Recovery credentials remain read-only. Only the original authenticated
-    // customer context may resume an order with no server-side attempt.
-    if (!snapshot || !context || context.principal.type !== 'customer') {
+    if (!context || context.principal.type === 'recovery') {
       throw new Error('PAYMENT_REVIEW_REQUIRED')
     }
 
@@ -300,10 +313,7 @@ export function createPaymentFlow({
       )
 
       if (
-        status.orderStatus !== 'pending' ||
-        status.paymentStatus !== 'pending' ||
-        status.orderPaymentStatus !== 'unpaid' ||
-        status.gatewayStatus !== 'not_started'
+        !['dispatch_first', 'dispatch_replacement'].includes(status.continuation?.action)
       ) {
         return { state: paymentDisplayState(status), started: false }
       }
@@ -317,12 +327,29 @@ export function createPaymentFlow({
         throw new Error('PAYMENT_REVIEW_REQUIRED')
       }
 
-      // The customer-authenticated endpoint rechecks ownership and locks the
-      // order. It also refuses dispatch if any attempt now exists.
+      if (context.principal.type === 'guest') {
+        await saveGuestRecovery(context.orderId, context.principal)
+      }
+      if (requestedOrderId) {
+        const currentCheckout = storage.getItem(key)
+        const previous = readContext(currentCheckout)
+        if (currentCheckout && !previous) throw new Error('PAYMENT_REVIEW_REQUIRED')
+        if (previous && previous.orderId !== context.orderId) {
+          const archive = `${key}:${previous.orderId}`
+          storage.setItem(archive, currentCheckout)
+          if (storage.getItem(archive) !== currentCheckout) throw new Error('PAYMENT_REVIEW_REQUIRED')
+        }
+        const continued = JSON.stringify(context)
+        storage.setItem(key, continued)
+        if (storage.getItem(key) !== continued) throw new Error('PAYMENT_REVIEW_REQUIRED')
+      }
       const result = await gateway.createSession(
         context.orderId,
-        context.principal
+        context.principal,
+        status.continuation.action === 'dispatch_replacement' ? status.continuation.attemptId : undefined
       )
+      if (context.principal.type === 'guest' && recoveryStorage &&
+          !result.retainGuestCheckoutContext && readContext(storage.getItem(key))?.orderId === context.orderId) storage.removeItem(key)
 
       navigate(result.paymentPage)
       return { state: 'awaiting_payment', started: true }

@@ -168,10 +168,11 @@ test('guest cart, method-specific quotes and simulated order agree for two SKUs 
     const item = { id: 166, item_name: 'Fixture headset', is_active: true, shipping_weight: 1, shipping_weight_unit: 'kg' };
     const update = function (patch) { Object.assign(this, patch); };
     const session = { id: 1, expires_at: Date.now() + 60000, cart_items: [], update };
-    const tx = { LOCK: { UPDATE: true }, commit() {}, rollback() {} };
+    const tx = { LOCK: { UPDATE: true, SHARE: true }, commit() {}, rollback() {} };
     const orderLines = [];
+    const reservations = [];
     const fixtureStock = [182, 206].map(id => ({
-        variant_id: id, location_id: 3, quantity_on_hand: id === 182 ? 5 : 2, quantity_reserved: 0, update
+        id, variant_id: id, location_id: 3, quantity_on_hand: id === 182 ? 5 : 2, quantity_reserved: 0, update
     }));
     const prices = { cash: 3900, card: 4120, koko: 4650, mintpay: 4780 };
     let missing = false;
@@ -194,7 +195,14 @@ test('guest cart, method-specific quotes and simulated order agree for two SKUs 
             }
         },
 
-        sequelize: { transaction: callback => callback ? callback(tx) : tx },
+        sequelize: {
+            transaction: callback => callback ? callback(tx) : tx,
+            async query(sql, options) {
+                assert.match(sql, /INSERT INTO order_stock_reservations/);
+                assert.equal(options.transaction, tx);
+                reservations.push(options.replacements);
+            }
+        },
         GuestCheckoutSession: { findOne: () => ({
             ...session, cart_items: structuredClone(session.cart_items), update: patch => Object.assign(session, patch)
         }) },
@@ -219,10 +227,19 @@ test('guest cart, method-specific quotes and simulated order agree for two SKUs 
         Payment: { create: values => values }, OrderItem: { create: values => orderLines.push(values) },
         OrderAddress: { create() {} }, Invoice: { create() {} }, InventoryStockMovement: { create() {} }
     };
-    const fixtureMethodEnabled = method => ['cash', 'cod'].includes(method) || (cardEnabled && method === 'card');
+    const availability = require('../config/paymentAvailability');
+    const sandbox = {
+    ...require('./fixtures/localPayableSandbox'),
+        NODE_ENV: 'development', DB_HOST: 'localhost', DB_NAME: 'south_west',
+        PAYABLE_ENABLED: 'true', PAYABLE_APPLICATION_ENABLED: 'true',
+        PAYABLE_SDK_ENABLED: 'true', PAYABLE_ENVIRONMENT: 'sandbox'
+    };
+    const paymentEnv = () => ({ ...sandbox, PAYABLE_SANDBOX_CHECKOUT_ENABLED: String(cardEnabled) });
     const guest = proxyquire('../controllers/guestCheckoutController', {
-        // This fixture exercises a future enabled card provider, not current availability.
-        '../config/paymentAvailability': { isPaymentMethodEnabled: fixtureMethodEnabled, isPaymentQuoteEnabled: fixtureMethodEnabled },
+        '../config/paymentAvailability': {
+            isPaymentMethodEnabled: method => availability.isPaymentMethodEnabled(method, paymentEnv()),
+            isPaymentQuoteEnabled: method => availability.isPaymentQuoteEnabled(method, paymentEnv())
+        },
         '../models': models,
         '../services/stockConfirmationService': proxyquire('../services/stockConfirmationService', {
             '../models': models,
@@ -231,6 +248,7 @@ test('guest cart, method-specific quotes and simulated order agree for two SKUs 
         './adminNotificationController': { notifyAdmins() {} },
         '../services/emailService': { sendOrderConfirmationEmail() {}, sendAdminNewOrderEmail() {} },
         '../services/invoicePdfService': { getOrderInvoiceAttachment() {} },
+        '../services/orderEmailImageService': { getOrderEmailImages: async () => new Map() },
         '../services/prepaidDeliveryPricingService': { calculateDeliveryCharge: () => ({ deliveryCharge: 0 }) },
         '../services/discountCampaignService': {
             getActiveCampaigns: () => [{ id: 1 }], campaignTargetsItem: () => true,
@@ -252,7 +270,7 @@ test('guest cart, method-specific quotes and simulated order agree for two SKUs 
 
         return res.body.data;
     }
-    const address = { recipient_name: 'Fixture', customer_email: 'fixture@example.invalid', phone: '123',
+    const address = { recipient_name: 'Fixture Customer', postal_code: '00100', customer_email: 'fixture@example.invalid', phone: '123',
         address_line_1: 'Test', city: 'Test', district_id: 1, area_id: 1 };
     for (const variant_id of [182, 206]) await call(guest.addGuestCartItem, { item_id: 166, variant_id, quantity: 1 });
     await call(guest.updateGuestCartItem, { item_id: 166, variant_id: 206, quantity: 2 });
@@ -319,4 +337,6 @@ test('guest cart, method-specific quotes and simulated order agree for two SKUs 
     assert.deepEqual(orderLines.map(row => [row.variant_id, row.unit_price, row.quantity]), [[182, 4120, 1], [206, 4420, 2]]);
     assert.equal(result.order.total_amount, lastQuote.total_amount);
     assert.equal(result.payment.amount, lastQuote.total_amount);
+    assert.deepEqual(reservations.map(row => [row.stockId, row.quantity]), [[182, 1], [206, 2]]);
+    assert.deepEqual(fixtureStock.map(stock => [stock.quantity_on_hand, stock.quantity_reserved]), [[5, 1], [2, 2]]);
 });

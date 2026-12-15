@@ -92,6 +92,10 @@ function createGatewayApplicationRouter({
             ORDER_UNAVAILABLE: 404,
             PAYMENT_UNAVAILABLE: 409,
             PAYMENT_REVIEW_REQUIRED: 409,
+            ORDER_TERMS_REVIEW_REQUIRED: 409,
+            RESERVED_STOCK_UNAVAILABLE: 409,
+            REQUOTE_REQUIRED: 409,
+            TERMINAL_RETRY_UNAVAILABLE: 409,
             ADDRESS_UNAVAILABLE: 422,
             CUSTOMER_DETAILS_REQUIRED: 422,
             GATEWAY_UNAVAILABLE: 503
@@ -116,7 +120,9 @@ function createGatewayApplicationRouter({
             try {
                 const result = await application[operation]({
                     orderId: req.params.orderId,
-                    principal: principalFor(req)
+                    principal: principalFor(req),
+                    ...(operation === 'createSession' && req.body?.replacementAttemptId !== undefined
+                        ? { replacementAttemptId: req.body.replacementAttemptId } : {})
                 });
 
                 return res.status(200).json(result);

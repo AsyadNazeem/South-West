@@ -126,7 +126,7 @@ function assertStagingRuntimeConfiguration(env = process.env) {
     ]);
 
     if (stagingSdk) {
-        require('./payableConfig').readPayableConfig(env);
+        require('./payableConfig').readPayableSdkConfig(env);
     }
 
     const disabledIntegrations = [

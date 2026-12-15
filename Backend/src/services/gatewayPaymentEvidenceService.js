@@ -1,7 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const { readPayableConfig } =
+const { readGatewayPaymentConfig } =
     require('../config/payableConfig');
 const { verifyPaymentWebhook } =
     require('./payableSignatureService');
@@ -21,7 +21,7 @@ function createGatewayPaymentEvidence({
     sequelize,
     env = {}
 }) {
-    const config = readPayableConfig(env);
+    const config = readGatewayPaymentConfig(env);
 
     if (!config.enabled) {
         throw new Error('Gateway disabled');

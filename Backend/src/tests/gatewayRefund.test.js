@@ -119,6 +119,9 @@ function fixture(options = {}) {
         GatewayPaymentAttempt: {
             async findOne() {
                 return attempt;
+            },
+            async findAll() {
+                return [attempt];
             }
         },
 

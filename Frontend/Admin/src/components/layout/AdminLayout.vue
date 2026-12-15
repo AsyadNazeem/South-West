@@ -113,6 +113,7 @@ onBeforeUnmount(() => { document.body.style.overflow = "" })
   .main-section,
   .sidebar-collapsed .main-section {
     margin-left: 0;
+    transition: none;
   }
 
   .page-content {

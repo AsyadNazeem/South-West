@@ -1,12 +1,13 @@
 'use strict';
 
 const { randomUUID, randomBytes } = require('node:crypto');
-const { readPayableConfig } = require('../config/payableConfig');
+const { readGatewayPaymentConfig } = require('../config/payableConfig');
 const { createPayableService } = require('./payableService');
 const { createPayableSdkService } = require('./payableSdkService');
 const { payableSandboxEnabled } = require('../config/payableSandboxGate');
 const { gatewayLifecycle } = require('./gatewayLifecycleService');
 const { amountMinorUnits } = require('../utils/paymentAmount');
+const { isolatedReplacementEnabled } = require('./gatewayReplacement');
 
 const safeErrors = new Set([
     'TIMEOUT',
@@ -22,9 +23,10 @@ const safeErrors = new Set([
 function createGatewayOrchestration({
     models,
     env = {},
-    fetchImpl
+    fetchImpl,
+    allowSyntheticReplacement = false
 }) {
-    const config = readPayableConfig(env);
+    const config = readGatewayPaymentConfig(env);
 
     if (!config.enabled) {
         throw new Error('Gateway disabled');
@@ -42,6 +44,8 @@ function createGatewayOrchestration({
         .requiresStagingProtection(env);
 
     const useSdk = payableSandboxEnabled(env);
+    const replacementEnabled = allowSyntheticReplacement && !useSdk && !staging &&
+        fetchImpl !== globalThis.fetch && isolatedReplacementEnabled(env);
 
     if (staging && !useSdk) {
         throw new Error('STAGING_SDK_REQUIRED');
@@ -65,7 +69,7 @@ function createGatewayOrchestration({
         GatewayPaymentAttempt: Attempt
     } = models;
 
-    async function reserve(paymentId, details) {
+    async function reserve(paymentId, details, validateDispatch) {
         return sequelize.transaction(async transaction => {
             if (staging) await require('../config/stagingDatabaseIdentity')
                 .verifyStagingDatabaseIdentity(sequelize, env, transaction);
@@ -98,7 +102,8 @@ function createGatewayOrchestration({
                 order.status !== 'pending' ||
                 order.payment_status !== 'unpaid' ||
                 payment.payment_method !== 'card' ||
-                payment.payment_status !== 'pending'
+                !(payment.payment_status === 'pending' ||
+                    (replacementEnabled && ['failed', 'cancelled'].includes(payment.payment_status)))
             ) {
                 throw new Error('Ineligible gateway order or payment');
             }
@@ -123,16 +128,17 @@ function createGatewayOrchestration({
                 throw new Error('Order requires payment reconciliation');
             }
 
-            // Conservative first-session-only policy.
-            // Even terminal attempts block another dispatch.
-            // A future reconciliation workflow may release this hold.
             const previous = await Attempt.findOne({
                 where: { order_id: order.id },
                 transaction,
                 lock: transaction.LOCK.UPDATE
             });
 
-            if (previous) {
+            if (previous && (!replacementEnabled || !validateDispatch)) {
+                throw new Error('Existing attempt requires reconciliation');
+            }
+            const decision = await validateDispatch?.({ order, payment, transaction });
+            if ((previous && decision !== 'dispatch_replacement') || payment.payment_status !== 'pending') {
                 throw new Error('Existing attempt requires reconciliation');
             }
 
@@ -156,7 +162,7 @@ function createGatewayOrchestration({
         });
     }
 
-    async function createSession({ paymentId, customerDetails }) {
+    async function createSession({ paymentId, customerDetails, validateDispatch }) {
         if (!customerDetails || typeof customerDetails !== 'object') {
             throw new Error('Missing trusted customer details');
         }
@@ -200,7 +206,18 @@ function createGatewayOrchestration({
                 .verifyStagingDatabaseIdentity(sequelize, env);
         }
 
-        const attempt = await reserve(paymentId, input);
+        if (replacementEnabled) {
+            await require('./gatewaySettlementService').assertDisposableDatabase(sequelize);
+        }
+        let attempt;
+        try {
+            attempt = await reserve(paymentId, input, validateDispatch);
+        } catch (error) {
+            const cause = error?.original || error?.parent;
+            if (!replacementEnabled || cause?.code !== 'ER_LOCK_DEADLOCK' || Number(cause.errno) !== 1213) throw error;
+            // MySQL rolled back the managed transaction. No hosted request has been sent.
+            attempt = await reserve(paymentId, input, validateDispatch);
+        }
 
         try {
             const sessionInput = {

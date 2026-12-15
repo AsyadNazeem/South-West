@@ -74,6 +74,43 @@ function fixture(enabled = true) {
   }
 }
 
+test('a fresh payment result flow reads confirmation from the backend after a pending refresh', async () => {
+  const f = fixture()
+  await f.flow.start('10', customer)
+  assert.deepEqual(await createPaymentFlow(f.options).refresh(), {
+    state: 'awaiting_payment', orderId: '10'
+  })
+  f.api.get = async () => ({ data: {
+    orderId: '10', orderStatus: 'pending', paymentStatus: 'paid',
+    orderPaymentStatus: 'paid', gatewayStatus: 'confirmed'
+  } })
+  assert.deepEqual(await createPaymentFlow(f.options).refresh(), {
+    state: 'confirmed', orderId: '10'
+  })
+  assert.equal(f.calls.filter(([method]) => method === 'POST').length, 1)
+  assert.deepEqual(f.redirects, [hosted])
+})
+
+test('a resumed payment result exposes verified receipt details only after settlement', async () => {
+  const f = fixture()
+  await f.flow.start('10', customer)
+  const receipt = { orderReference: 'SW-10', amount: '130.00', currency: 'LKR', canViewOrder: true }
+  const status = {
+    orderId: '10', orderStatus: 'pending', paymentStatus: 'pending',
+    orderPaymentStatus: 'unpaid', gatewayStatus: 'pending_verification', receipt
+  }
+  f.api.get = async () => ({ data: status })
+  assert.deepEqual(await createPaymentFlow(f.options).refresh(), {
+    state: 'pending_verification', orderId: '10'
+  })
+  Object.assign(status, {
+    paymentStatus: 'paid', orderPaymentStatus: 'paid', gatewayStatus: 'confirmed'
+  })
+  assert.deepEqual(await createPaymentFlow(f.options).refresh(), {
+    state: 'confirmed', orderId: '10', receipt
+  })
+})
+
 test('disabled flow cannot dispatch', async () => {
   const f = fixture(false)
 
@@ -604,7 +641,8 @@ test('explicit resume dispatches once only for an authenticated unstarted order'
       orderStatus: 'pending',
       paymentStatus: 'pending',
       orderPaymentStatus: 'unpaid',
-      gatewayStatus: 'not_started'
+      gatewayStatus: 'not_started',
+      continuation: { action: 'dispatch_first', reason: 'FIRST_DISPATCH_AVAILABLE' }
     } }
   }
 
@@ -643,6 +681,21 @@ test('resume refuses non-pending or already-started status without dispatch', as
   assert.deepEqual(f.redirects, [])
 })
 
+test('registered continuation after refresh requires explicit backend eligibility and saves return context', async () => {
+  const f = fixture()
+  let continuation
+  f.api.get = async () => ({ data: {
+    orderId: '10', orderStatus: 'pending', paymentStatus: 'pending', orderPaymentStatus: 'unpaid',
+    gatewayStatus: 'not_started', continuation
+  } })
+  assert.equal((await f.flow.resumeUnstarted('10')).started, false)
+  assert.equal(f.calls.length, 0)
+  continuation = { action: 'dispatch_first', reason: 'FIRST_DISPATCH_AVAILABLE' }
+  assert.equal((await f.flow.resumeUnstarted('10')).started, true)
+  assert.equal(JSON.parse(f.values.get('southWestPendingGatewayPayment')).orderId, '10')
+  assert.deepEqual(f.redirects, [hosted])
+})
+
 test('order history status check reads an existing awaiting payment without dispatch', async () => {
   const f = fixture()
   f.api.get = async (...args) => {
@@ -667,11 +720,11 @@ test('order history status check reads an existing awaiting payment without disp
   assert.equal(f.calls[0][1], '/gateway/customer/orders/28/status')
 })
 
-test('guest recovery context cannot resume payment', async () => {
+test('read-only guest recovery context cannot resume payment', async () => {
   const f = fixture()
   f.values.set('southWestPendingGatewayPayment', JSON.stringify({
     orderId: '10',
-    principal: { type: 'guest', token: 'a'.repeat(64) }
+    principal: { type: 'recovery', token: 'a'.repeat(64) }
   }))
 
   assert.equal(f.flow.canResumeUnstarted(), false)

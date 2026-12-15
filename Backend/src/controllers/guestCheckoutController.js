@@ -900,7 +900,8 @@ async function quoteGuestCheckout(req, res) {
 
         if (!isPaymentQuoteEnabled(paymentMethod)) {
             return res.status(400).json({
-                message: 'Invalid payment method.'
+                message: 'Invalid payment method.',
+                code: paymentMethod === 'card' ? 'CARD_CHECKOUT_UNAVAILABLE' : 'INVALID_PAYMENT_METHOD'
             });
         }
 
@@ -1290,7 +1291,8 @@ async function checkoutGuest(req, res) {
 
         if (!isPaymentMethodEnabled(paymentMethod)) {
             return res.status(400).json({
-                message: 'Invalid payment method.'
+                message: 'Invalid payment method.',
+                code: paymentMethod === 'card' ? 'CARD_CHECKOUT_UNAVAILABLE' : 'INVALID_PAYMENT_METHOD'
             });
         }
 
@@ -1591,7 +1593,8 @@ async function checkoutGuest(req, res) {
                 is_active: true
             },
             order: [['id', 'ASC']],
-            transaction
+            transaction,
+            ...(paymentMethod === 'card' ? { lock: transaction.LOCK.SHARE } : {})
         });
 
         if (!onlineLocations.length) {

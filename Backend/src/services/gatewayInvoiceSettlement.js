@@ -2,9 +2,9 @@
 
 const { QueryTypes } = require('sequelize');
 
-async function lockInvoice({ models, order, payment, transaction, refunded = false }) {
+async function lockInvoice({ models, order, payment, transaction, refunded = false, lock = true, fullyRefunded = false }) {
     const invoices = await models.Invoice.findAll({
-        where: { order_id: order.id }, limit: 2, transaction, lock: transaction.LOCK.UPDATE
+        where: { order_id: order.id }, limit: 2, transaction, lock: lock ? transaction.LOCK.UPDATE : undefined
     });
     const invoice = invoices[0];
     if (invoices.length !== 1 || !order.invoice_number ||
@@ -13,7 +13,8 @@ async function lockInvoice({ models, order, payment, transaction, refunded = fal
         invoice.total_amount !== payment.amount ||
         invoice.paid_amount !== (refunded ? payment.amount : '0.00') ||
         invoice.balance_amount !== (refunded ? '0.00' : payment.amount) ||
-        (refunded ? invoice.status !== 'paid' : !['draft', 'issued'].includes(invoice.status))) return null;
+        (refunded ? invoice.status !== (fullyRefunded ? 'refunded' : 'paid') :
+            !['draft', 'issued'].includes(invoice.status))) return null;
     return invoice;
 }
 
@@ -24,14 +25,18 @@ async function recordPaid({ sequelize, invoice, payment, transaction }) {
     });
 }
 
-async function recordRefund({ sequelize, invoice, refund, refunds, full, transaction }) {
+async function matchesRefundAdjustments({ sequelize, invoice, refunds, transaction, lock = true }) {
     const adjustments = await sequelize.query(
-        'SELECT refund_id, amount FROM gateway_invoice_refund_adjustments WHERE invoice_id = ? FOR UPDATE',
+        'SELECT refund_id, amount FROM gateway_invoice_refund_adjustments WHERE invoice_id = ?' + (lock ? ' FOR UPDATE' : ''),
         { replacements: [invoice.id], transaction, type: QueryTypes.SELECT }
     );
     const previous = new Map(refunds.filter(row => row.status === 'completed').map(row => [String(row.id), row.amount]));
-    if (previous.size !== adjustments.length ||
-        adjustments.some(row => previous.get(String(row.refund_id)) !== row.amount)) return false;
+    return previous.size === adjustments.length &&
+        adjustments.every(row => previous.get(String(row.refund_id)) === row.amount);
+}
+
+async function recordRefund({ sequelize, invoice, refund, refunds, full, transaction }) {
+    if (!await matchesRefundAdjustments({ sequelize, invoice, refunds, transaction })) return false;
     await sequelize.query('INSERT INTO gateway_invoice_refund_adjustments (refund_id, invoice_id, amount) VALUES (?, ?, ?)', {
         replacements: [refund.id, invoice.id, refund.amount], transaction
     });
@@ -39,4 +44,4 @@ async function recordRefund({ sequelize, invoice, refund, refunds, full, transac
     return true;
 }
 
-module.exports = { lockInvoice, recordPaid, recordRefund };
+module.exports = { lockInvoice, recordPaid, recordRefund, matchesRefundAdjustments };

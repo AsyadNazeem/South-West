@@ -4,10 +4,14 @@ const { createHash } = require('node:crypto');
 const {
     createGatewayRecovery
 } = require('./gatewayRecoveryService');
-const { readPayableConfig } = require('../config/payableConfig');
+const { readGatewayPaymentConfig } = require('../config/payableConfig');
 const { createGatewayOrchestration } = require('./gatewayOrchestrationService');
 const { createGatewayPaymentEvidence } = require('./gatewayPaymentEvidenceService');
 const { amountMinorUnits } = require('../utils/paymentAmount');
+const { readPaymentOutcome } = require('./gatewayPaymentOutcome');
+const { evaluateContinuation } = require('./gatewayContinuation');
+const { isolatedReplacementEnabled, readTerminalHistory, matchesSyntheticAttempt } = require('./gatewayReplacement');
+const { Op } = require('sequelize');
 const { payableSandboxSettlementEnabled } = require('../config/payableSandboxSettlementGate');
 
 function applicationError(code) {
@@ -34,14 +38,15 @@ function createGatewayApplication({
     models,
     env = {},
     fetchImpl,
-    now = Date.now
+    now = Date.now,
+    verifySyntheticReplacement
 }) {
     // Separate application integration gate.
     if (env.PAYABLE_APPLICATION_ENABLED !== 'true') {
         throw applicationError('GATEWAY_UNAVAILABLE');
     }
 
-    const config = readPayableConfig(env);
+    const config = readGatewayPaymentConfig(env);
 
     if (!config.enabled || config.environment !== 'sandbox') {
         throw applicationError('GATEWAY_UNAVAILABLE');
@@ -53,8 +58,10 @@ function createGatewayApplication({
         now
     });
 
+    const replacementEnabled = typeof verifySyntheticReplacement === 'function' && fetchImpl !== globalThis.fetch &&
+        isolatedReplacementEnabled(env);
     const orchestration = createGatewayOrchestration({
-        models, env, fetchImpl
+        models, env, fetchImpl, allowSyntheticReplacement: replacementEnabled
     });
 
     const evidence = createGatewayPaymentEvidence({
@@ -210,10 +217,9 @@ function createGatewayApplication({
 
         let customerEmail = order.customer_email;
 
-        // Older registered-customer orders may predate the email snapshot on
-        // the order row. Use the authenticated order owner's current account
-        // email rather than rejecting an otherwise eligible payment session.
-        if (!customerEmail && order.customer_id != null) {
+        // The hosted checkout uses the current account. The historical order
+        // snapshot is used independently to authorize paid invoice delivery.
+        if (order.customer_id != null) {
             const customer = await models.Customer?.findByPk(
                 order.customer_id
             );
@@ -247,14 +253,19 @@ function createGatewayApplication({
         return details;
     }
 
-    async function createSession({ orderId, principal }) {
+    async function createSession({ orderId, principal, replacementAttemptId }) {
         const order = await authorizeOrder(orderId, principal);
         const payment = await getCardPayment(order);
+        if (replacementAttemptId !== undefined &&
+            (!replacementEnabled || typeof replacementAttemptId !== 'string' || !validId(replacementAttemptId))) {
+            throw applicationError('TERMINAL_RETRY_UNAVAILABLE');
+        }
 
         if (
             order.status !== 'pending' ||
             order.payment_status !== 'unpaid' ||
-            payment.payment_status !== 'pending' ||
+            !(payment.payment_status === 'pending' ||
+                (replacementEnabled && ['failed', 'cancelled'].includes(payment.payment_status))) ||
             amountMinorUnits(payment.amount) !==
                 amountMinorUnits(order.total_amount)
         ) {
@@ -266,16 +277,43 @@ function createGatewayApplication({
         // Orchestration repeats financial eligibility checks
         // under database locks before dispatch.
         try {
-            return await orchestration.createSession({
+            const session = await orchestration.createSession({
                 paymentId: payment.id,
-                customerDetails
+                customerDetails,
+                validateDispatch: async ({ order: lockedOrder, payment: lockedPayment, transaction }) => {
+                    await authorizeOrder(lockedOrder.id, principal, transaction);
+                    const attempts = await GatewayPaymentAttempt.findAll({
+                        where: replacementEnabled ? {
+                            [Op.or]: [{ payment_id: lockedPayment.id }, { order_id: lockedOrder.id }]
+                        } : { payment_id: lockedPayment.id },
+                        ...(replacementEnabled ? { order: [['id', 'ASC']] } : { limit: 1 }), transaction,
+                        lock: transaction.LOCK.UPDATE
+                    });
+                    const eligibility = await evaluateContinuation({
+                        models, order: lockedOrder, payment: lockedPayment, attempts, transaction, lock: true,
+                        verifyReplacement: replacementEnabled ? verifySyntheticReplacement : undefined,
+                        acquire: replacementEnabled, replacementAttemptId
+                    });
+                    if (eligibility.action === 'none') throw applicationError(eligibility.reason);
+                    if (replacementAttemptId !== undefined && eligibility.action !== 'dispatch_replacement') {
+                        throw applicationError('TERMINAL_RETRY_UNAVAILABLE');
+                    }
+                    return eligibility.action;
+                }
             });
-        } catch {
+            return replacementEnabled && principal.type === 'guest'
+                ? { ...session, retainGuestCheckoutContext: true } : session;
+        } catch (error) {
+            if (['ORDER_UNAVAILABLE', 'ORDER_TERMS_REVIEW_REQUIRED', 'RESERVED_STOCK_UNAVAILABLE',
+                'PAYMENT_UNAVAILABLE', 'REQUOTE_REQUIRED', 'TERMINAL_RETRY_UNAVAILABLE'].includes(error.code)) throw error;
             throw applicationError('PAYMENT_REVIEW_REQUIRED');
         }
     }
 
     async function getStatus({ orderId, principal }) {
+        if (replacementEnabled) {
+            await require('./gatewaySettlementService').assertDisposableDatabase(models.sequelize);
+        }
         return models.sequelize.transaction({
             isolationLevel: 'REPEATABLE READ'
         }, async transaction => {
@@ -292,103 +330,79 @@ function createGatewayApplication({
             // association must not be hidden from recovery.
             const attempts = await GatewayPaymentAttempt.findAll({
                 where: {
-                    payment_id: payment.id
+                    [Op.or]: [{ payment_id: payment.id }, { order_id: order.id }]
                 },
                 attributes: [
+                    ...(replacementEnabled ? ['id'] : []),
                     'order_id',
+                    'payment_id',
                     'provider',
                     'environment',
                     'status',
+                    'created_at',
                     'provenance',
+                    'error_code',
                     'merchant_invoice_ref',
                     'expected_amount',
                     'currency',
+                    'provider_order_id',
                     'provider_transaction_id'
                 ],
-                limit: 2,
+                ...(replacementEnabled ? { order: [['id', 'ASC']] } : { limit: 2 }),
                 transaction
             });
 
-            let gatewayStatus = 'not_started';
-
+            let outcome;
             try {
-                const amount = amountMinorUnits(payment.amount);
-                const total = amountMinorUnits(order.total_amount);
-
-                if (
-                    amount <= 0n ||
-                    amount !== total ||
-                    attempts.length > 1
-                ) {
-                    gatewayStatus = 'needs_reconciliation';
-                } else if (attempts.length === 1) {
-                    const attempt = attempts[0];
-
-                    if (
-                        String(attempt.order_id) !== String(order.id) ||
-                        attempt.provider !== 'payable' ||
-                        attempt.environment !== 'sandbox' ||
-                        attempt.currency !== 'LKR' ||
-                        amountMinorUnits(attempt.expected_amount) !== amount
-                    ) {
-                        gatewayStatus = 'needs_reconciliation';
-                    } else {
-                        gatewayStatus = attempt.status;
-                        if (require('../config/stagingEnvironment').requiresStagingProtection(env)) {
-                            const conflicts = await models.sequelize.query(
-                                `SELECT 1 FROM gateway_reconciliation r JOIN gateway_payment_evidence e
-                                 ON e.provider = r.provider AND e.environment = r.environment AND e.event_digest = r.event_digest
-                                 WHERE r.evidence_kind = 'payment' AND e.provider = 'payable' AND e.environment = 'sandbox'
-                                 AND e.merchant_invoice_ref = :invoice LIMIT 1`,
-                                { type: 'SELECT', replacements: { invoice: attempt.merchant_invoice_ref }, transaction, logging: false }
-                            );
-                            if (conflicts.length || attempt.provenance !== 'payable_sdk_sandbox') gatewayStatus = 'needs_reconciliation';
-                        }
-
-                        if (gatewayStatus === 'confirmed') {
-                            const financialStates = [
-                                'paid',
-                                'partially_refunded',
-                                'refunded'
-                            ];
-
-                            if (
-                                !financialStates.includes(
-                                    payment.payment_status
-                                ) ||
-                                payment.payment_status !==
-                                    order.payment_status ||
-                                !attempt.provider_transaction_id ||
-                                payment.transaction_reference !==
-                                    attempt.provider_transaction_id
-                            ) {
-                                gatewayStatus = 'needs_reconciliation';
-                            }
-                        }
+                let visibleAttempts = attempts;
+                let historicalConflict = false;
+                if (replacementEnabled && attempts.length > 1 &&
+                    matchesSyntheticAttempt(attempts.at(-1), order, payment)) {
+                    const history = await readTerminalHistory({ sequelize: models.sequelize,
+                        attempts: attempts.slice(0, -1), order, payment, transaction });
+                    if (history && (!history.blocked || (order.payment_status === 'paid' && payment.payment_status === 'paid'))) {
+                        visibleAttempts = attempts.slice(-1);
+                        historicalConflict = history.blocked;
                     }
                 }
-
-                if (
-                    gatewayStatus !== 'confirmed' &&
-                    (
-                        payment.payment_status !== 'pending' ||
-                        order.payment_status !== 'unpaid' ||
-                        order.status !== 'pending'
-                    )
-                ) {
-                    gatewayStatus = 'needs_reconciliation';
-                }
+                outcome = await readPaymentOutcome({
+                    sequelize: models.sequelize, order, payment, attempts: visibleAttempts, transaction, now, env,
+                    syntheticTerminalExpiry: replacementEnabled,
+                    staging: require('../config/stagingEnvironment').requiresStagingProtection(env)
+                });
+                if (historicalConflict) outcome.reconciliationRequired = true;
             } catch {
-                gatewayStatus = 'needs_reconciliation';
+                outcome = { gatewayStatus: 'needs_reconciliation', reconciliationRequired: true };
             }
 
-            return {
+            const status = {
                 orderId: String(order.id),
                 orderStatus: order.status,
                 paymentStatus: payment.payment_status,
                 orderPaymentStatus: order.payment_status,
-                gatewayStatus
+                gatewayStatus: outcome.gatewayStatus
             };
+            if (outcome.checkoutActivity) status.checkoutActivity = outcome.checkoutActivity;
+            if (replacementEnabled && outcome.reconciliationRequired) status.reconciliationRequired = true;
+            try {
+                status.continuation = principal.type === 'recovery'
+                    ? { action: 'none', reason: 'RECOVERY_READ_ONLY' }
+                    : await evaluateContinuation({
+                        models, order, payment, attempts, transaction, outcome: outcome.gatewayStatus,
+                        verifyReplacement: replacementEnabled ? verifySyntheticReplacement : undefined
+                    });
+            } catch {
+                status.continuation = { action: 'none', reason: 'PAYMENT_REVIEW_REQUIRED' };
+            }
+            if (status.gatewayStatus === 'confirmed' && status.paymentStatus === 'paid') {
+                status.receipt = {
+                    orderReference: order.order_number,
+                    amount: String(payment.amount),
+                    currency: 'LKR',
+                    canViewOrder: principal.type === 'customer'
+                };
+            }
+            return status;
         });
     }
 

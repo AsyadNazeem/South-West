@@ -1,5 +1,8 @@
 const { Op, Sequelize } = require('sequelize');
 const { buildOrderPhoneSearch } = require('../utils/orderPhoneSearch');
+const { readPaymentOutcome } = require('../services/gatewayPaymentOutcome');
+const { readPaidInvoiceDelivery } = require('../services/gatewayPaymentOutbox');
+const { evaluateContinuation } = require('../services/gatewayContinuation');
 
 const {
     Order,
@@ -16,7 +19,9 @@ const {
     OrderPromotion,
     ProductReview,
     Item,
-    ItemVariant
+    ItemVariant,
+    GatewayPaymentAttempt,
+    sequelize
 } = require('../models');
 
 const getOrderIncludes = ({ includeAddressLocations = false } = {}) => [
@@ -272,17 +277,58 @@ exports.getOrderById = async (req, res) => {
     try {
         const {id} = req.params;
 
-        const order = await Order.findByPk(id, {
-            include: getOrderIncludes({ includeAddressLocations: true })
+        const snapshot = await sequelize.transaction({ isolationLevel: 'REPEATABLE READ' }, async transaction => {
+            const order = await Order.findByPk(id, {
+                include: getOrderIncludes({ includeAddressLocations: true }), transaction
+            });
+            if (!order) return null;
+            const data = order.toJSON();
+            const card = data.payments?.find(payment => payment.payment_method === 'card');
+            if (card) {
+                try {
+                    const attempts = await GatewayPaymentAttempt.findAll({
+                        where: { [Op.or]: [{ payment_id: card.id }, { order_id: data.id }] },
+                        order: [['id', 'ASC']], limit: 20, transaction
+                    });
+                    data.cardPaymentOutcome = await readPaymentOutcome({
+                        sequelize, order: data,
+                        payment: data.payments.length === 1 ? card : null, attempts, transaction,
+                        staging: require('../config/stagingEnvironment').requiresStagingProtection()
+                    });
+                    data.cardPaymentAttempts = attempts.map(attempt => ({
+                        id: String(attempt.id), status: attempt.status, createdAt: attempt.created_at,
+                        provenance: attempt.provenance, amount: attempt.expected_amount,
+                        currency: attempt.currency, providerReference: attempt.provider_transaction_id
+                    }));
+                    data.cardPaymentContinuation = data.payments.length === 1
+                        ? await evaluateContinuation({
+                            models: require('../models'), order: data, payment: card, attempts, transaction,
+                            outcome: data.cardPaymentOutcome.gatewayStatus
+                        })
+                        : { action: 'none', reason: 'PAYMENT_REVIEW_REQUIRED' };
+                } catch {
+                    data.cardPaymentOutcome = {
+                        gatewayStatus: 'needs_reconciliation', reconciliationRequired: true
+                    };
+                }
+                try {
+                    data.cardPaymentNotification = await readPaidInvoiceDelivery({
+                        sequelize, order: data, paymentId: card.id, transaction
+                    });
+                } catch {
+                    data.cardPaymentNotificationUnavailable = true;
+                }
+            }
+            return data;
         });
 
-        if (!order) {
+        if (!snapshot) {
             return res.status(404).json({
                 message: 'Order not found'
             });
         }
 
-        const data = order.toJSON();
+        const data = snapshot;
         const shippingAddress = data.addresses?.find(
             address => address.address_type === 'shipping'
         );

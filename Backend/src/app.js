@@ -370,7 +370,10 @@ async function startServer() {
             console.log('Sandbox email workers disabled');
         }
 
-        const server = app.listen(PORT, () => {
+        const localHost = process.env.APP_ENV === 'development' &&
+            process.env.NODE_ENV === 'development' ? '127.0.0.1' : undefined;
+        const listenAddress = localHost ? { port: Number(PORT), host: localHost } : PORT;
+        const server = app.listen(listenAddress, () => {
             console.log(`🚀 South West Backend running on port ${PORT}`);
         });
 

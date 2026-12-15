@@ -261,6 +261,7 @@ function createGatewayAdmin({
     models,
     env = process.env,
     settlementFactory = createGatewaySettlement,
+    verifyTerminalFailure,
     identityVerifier = verifySandboxDatabaseIdentity,
     disposableTestIdentityVerifier = assertDisposableDatabase
 }) {
@@ -450,6 +451,22 @@ function createGatewayAdmin({
         });
     }
 
+    async function releaseTerminalFailure({ digest, adminId }) {
+        const actor = validId(adminId);
+        if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) {
+            throw adminError('INVALID_EVIDENCE');
+        }
+        if (typeof verifyTerminalFailure !== 'function') {
+            throw adminError('RECOVERY_UNAVAILABLE');
+        }
+        try {
+            return await settlementFactory({ models, env, verifyTerminalFailure })
+                .recoverTerminalFailure(digest, actor);
+        } catch {
+            throw adminError('RECOVERY_UNAVAILABLE');
+        }
+    }
+
     async function recoverPaymentEvidence({ digest, adminId }) {
         if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) {
             throw adminError('INVALID_EVIDENCE');
@@ -548,7 +565,11 @@ function createGatewayAdmin({
     return Object.freeze({
         getPaymentOverview,
         getReconciliationQueue,
-        recoverPaymentEvidence
+        recoverPaymentEvidence,
+        releaseTerminalFailure,
+        refundWorkflow: require('./gatewayRefundWorkflow').createGatewayRefundWorkflow({ models, env }),
+        notificationRetry: require('./gatewayNotificationRetry').createGatewayNotificationRetry({ models }),
+        operations: require('./gatewayOperationsService').createGatewayOperations({ models, env })
     });
 }
 

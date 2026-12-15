@@ -1,6 +1,7 @@
 'use strict';
 
 const { paymentSignature } = require('./payableSignatureService');
+const { readPayableSdkConfig } = require('../config/payableConfig');
 
 const SANDBOX_ORIGIN =
     'https://sandboxipgpayment.payable.lk';
@@ -29,12 +30,9 @@ function createPayableSdkService({
         throw new Error('PAYABLE_SDK_DISABLED');
     }
 
-    const merchantKey = env.PAYABLE_MERCHANT_KEY;
-    const merchantToken = env.PAYABLE_MERCHANT_TOKEN;
-
-    if (!merchantKey || !merchantToken) {
-        throw new Error('PAYABLE_CREDENTIALS_MISSING');
-    }
+    const config = readPayableSdkConfig(env);
+    if (!config.enabled) throw new Error('PAYABLE_SDK_DISABLED');
+    const { merchantKey, merchantToken } = config;
 
     function buildPayload(input) {
 

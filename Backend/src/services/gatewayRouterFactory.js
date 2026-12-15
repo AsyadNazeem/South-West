@@ -1,8 +1,7 @@
 'use strict';
 
 const { requiresStagingProtection } = require('../config/stagingEnvironment');
-const { payableSandboxEnabled } =
-    require('../config/payableSandboxGate');
+const { isPaymentMethodEnabled } = require('../config/paymentAvailability');
 
 const {
     createGatewayApplicationRouter
@@ -26,7 +25,9 @@ function createGatewayRouters({
     customerAuth,
     authenticate,
     requirePermission,
-    testTransport
+    testTransport,
+    verifySyntheticReplacement,
+    verifyTerminalFailure
 } = {}) {
     // Customer gateway connections remain restricted to
     // explicitly injected test dependencies.
@@ -38,37 +39,46 @@ function createGatewayRouters({
         env.PAYABLE_ENVIRONMENT === 'sandbox' &&
         typeof testTransport === 'function';
 
-    const sandboxEnabled = payableSandboxEnabled(env);
+    const sandboxEnabled = isPaymentMethodEnabled('card', env);
     const staging = requiresStagingProtection(env);
+    const localAvailability = env.NODE_ENV === 'development' &&
+        (sandboxEnabled || (env.APP_ENV === 'development' && env.DB_NAME === 'south_west' &&
+            ['127.0.0.1', 'localhost'].includes(env.DB_HOST) && Number(env.DB_PORT || 3306) === 3306));
+    const exposeAvailability = staging || localAvailability;
     const customerEnabled = staging
         ? sandboxEnabled
         : (testEnabled || sandboxEnabled);
 
+    const terminalRecoveryEnabled = typeof verifyTerminalFailure === 'function' &&
+        require('../config/payableSandboxSettlementGate').payableSandboxSettlementEnabled(env);
     const adminEnabled = !staging &&
         env.PAYABLE_ADMIN_ENABLED === 'true';
 
     const customer = customerEnabled
         ? createGatewayApplicationRouter({
-            stagingAvailability: staging,
+            stagingAvailability: exposeAvailability,
             enabled: true,
             customerAuth,
             application: createGatewayApplication({
                 models,
                 env,
-                fetchImpl: testTransport ?? (sandboxEnabled ? globalThis.fetch : undefined)
+                fetchImpl: !staging && testEnabled ? testTransport : globalThis.fetch,
+                verifySyntheticReplacement: !staging && testEnabled ? verifySyntheticReplacement : undefined
             })
         })
         : createGatewayApplicationRouter({
-            stagingAvailability: staging,
+            stagingAvailability: exposeAvailability,
             enabled: false
         });
 
-    const admin = adminEnabled
+    const admin = (adminEnabled || (staging && terminalRecoveryEnabled))
         ? createGatewayAdminRouter({
             enabled: true,
             authenticate,
             requirePermission,
-            service: createGatewayAdmin({ models })
+            terminalRecoveryEnabled,
+            terminalRecoveryOnly: staging,
+            service: createGatewayAdmin({ models, env, verifyTerminalFailure })
         })
         : createGatewayAdminRouter({
             enabled: false

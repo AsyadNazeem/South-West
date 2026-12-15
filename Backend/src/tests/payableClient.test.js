@@ -118,6 +118,17 @@ test('one-time session signs the exact outbound amount and uses trusted callback
     assert.doesNotMatch(JSON.stringify(call.body), /secret/);
 });
 
+test('Direct checkout uses explicit transport and does not require refund configuration', async () => {
+    const directEnv = { ...env, PAYABLE_REFUND_WEBHOOK_URL: '' };
+    assert.throws(() => createPayableService({ env: directEnv }), /Explicit PAYable transport/);
+    const { service, calls } = fixture(n => Response.json(n === 1 ? auth : session), { env: directEnv });
+    await assert.rejects(service.authenticateRefund(), /refund webhook/);
+    assert.throws(() => service.prepareRefundPayload({}), /refund webhook/);
+    assert.equal(calls.length, 0);
+    await service.createHostedPaymentSession({ ...input, billingAddressCountry: 'Sri Lanka' });
+    assert.equal(calls[1].body.billingAddressCountry, 'LK');
+});
+
 test('uncertain session creation outcomes are never retried', async () => {
     const outcomes = [
         () => { throw new Error('business-secret'); },
@@ -136,7 +147,8 @@ test('uncertain session creation outcomes are never retried', async () => {
 test('rejects unsafe hosted URLs and mismatched session identifiers', async () => {
     for (const paymentPage of [session.paymentPage.replace('https:', 'http:'), session.paymentPage.replace('sandboxipg', 'ipg'),
         session.paymentPage.replace('.lk', '.lk.example'), session.paymentPage.replace('//', '//user@'),
-        session.paymentPage.replace('sandbox/', 'pro/'), session.paymentPage + '&uid=ref', session.paymentPage + 'x']) {
+        session.paymentPage.replace('sandbox/', 'pro/'), session.paymentPage + '&uid=ref',
+        session.paymentPage + '&next=fixture', session.paymentPage + 'x']) {
         const { service } = fixture(n => Response.json(n === 1 ? auth : { ...session, paymentPage }));
         await assert.rejects(service.createHostedPaymentSession(input), { code: 'INVALID_RESPONSE' });
     }

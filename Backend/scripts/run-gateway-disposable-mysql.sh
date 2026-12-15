@@ -11,10 +11,14 @@ if [[ -z "$mysql_server" || -z "$mysql_admin" || -z "$mysql_client" ]]; then
   echo "Required disposable test tooling is missing: mysqld, mysqladmin and mysql are required." >&2
   exit 2
 fi
-if [[ "$(git -C "$repo_root" branch --show-current)" != "integration/complete-project" ]]; then
-  echo "Run this harness from integration/complete-project." >&2
-  exit 2
-fi
+case "$(git -C "$repo_root" branch --show-current)" in
+  integration/complete-project|fix/payable-payment-lifecycle)
+    ;;
+  *)
+    echo "Run this harness from an approved development branch." >&2
+    exit 2
+    ;;
+esac
 data_dir="$(mktemp -d /tmp/sw-pg6-db.XXXXXXXX)"
 socket_path="$data_dir/mysql.sock"
 pid_file="$data_dir/mysql.pid"
@@ -45,7 +49,8 @@ IFS=$'\t' read -r actual_socket actual_dir networking_disabled <<< "$identity"
 "$mysql_client" --no-defaults --protocol=socket --socket="$socket_path" -uroot -e "CREATE DATABASE \`$test_database\`"
 export PG6_TEST_SOCKET="$socket_path"
 export PG6_TEST_DATABASE="$test_database"
+export GATEWAY_DISPOSABLE_TEST_RUNNER=true
 export DB_HOST=localhost DB_PORT=3306 DB_NAME="$test_database" DB_USER=root DB_PASSWORD=
 export NODE_ENV=test PAYABLE_ENABLED=false PAYABLE_APPLICATION_ENABLED=false
 cd "$repo_root/Backend"
-node --test --test-concurrency=1 src/tests/gateway*.mysql.test.js
+SALES_FIXTURE_SOCKET="$socket_path" node --test --test-concurrency=1 src/tests/gateway*.mysql.test.js src/tests/reportSales.mysql.test.js

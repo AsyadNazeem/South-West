@@ -9,7 +9,7 @@ const {
 
 const { Op, Sequelize } = require('sequelize');
 
-const { getDashboardSales } = require('../services/reportService');
+const { getDashboardSales, confirmedSalesFilter } = require('../services/reportService');
 
 const getDashboard = async (req, res) => {
     try {
@@ -25,9 +25,10 @@ const getDashboard = async (req, res) => {
         ] = await Promise.all([
             Customer.count(),
             Item.count(),
-            Order.count(),
+            Order.count({ where: confirmedSalesFilter }),
             getDashboardSales(),
             Order.findAll({
+                where: confirmedSalesFilter,
                 limit: 5,
                 order: [['order_date', 'DESC']],
                 attributes: [

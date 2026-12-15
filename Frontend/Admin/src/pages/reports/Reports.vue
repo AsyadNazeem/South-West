@@ -37,9 +37,70 @@ const currentPage = ref(1)
 const pageSize = ref(10)
 
 const reportData = ref({})
+let reportRequestSequence = 0
+
+const supportsGatewayFinancials = computed(() =>
+  activeCategory.value === 'payments' &&
+  ['collection', 'methods', 'refunds'].includes(activeReportId.value)
+)
+
+const gatewayFinancialSummary = computed(() =>
+  supportsGatewayFinancials.value
+    ? reportData.value?.verifiedGatewayCollections ?? null
+    : null
+)
+
+const gatewayFinancialMetrics = [
+  { key: 'grossCollectedAmount', label: 'Gross card collections', money: true },
+  { key: 'completedRefundAmount', label: 'Completed refunds', money: true },
+  { key: 'reservedRefundAmount', label: 'Reserved refunds', money: true },
+  { key: 'netCollectedAmount', label: 'Net card collections', money: true },
+  { key: 'verifiedPaymentCount', label: 'Consistent payment records', money: false },
+  { key: 'reconciliationCount', label: 'Inconsistent scoped records', money: false }
+]
+
+const gatewayFinancialAvailable = computed(() => {
+  const data = gatewayFinancialSummary.value
+
+  if (
+    data?.available !== true ||
+    data.reportingScope !== 'sandbox' ||
+    data.environment !== 'sandbox' ||
+    data.provenance !== 'payable_sdk_sandbox' ||
+    data.currency !== 'LKR' ||
+    data.dateBasis !== 'original_payment_date' ||
+    data.refundBasis !== 'current_recorded_balance' ||
+    data.verificationBasis !== 'internal_record_consistency'
+  ) return false
+
+  if (!gatewayFinancialMetrics.every(metric => {
+    const value = data[metric.key]
+
+    return metric.money
+      ? typeof value === 'string' && /^\d{1,65}\.\d{2}$/.test(value)
+      : Number.isSafeInteger(value) && value >= 0
+  })) return false
+
+  const minor = value => BigInt(value.replace('.', ''))
+  const gross = minor(data.grossCollectedAmount)
+  const completed = minor(data.completedRefundAmount)
+  const reserved = minor(data.reservedRefundAmount)
+  return gross - completed === minor(data.netCollectedAmount) &&
+    completed + reserved <= gross &&
+    (data.verifiedPaymentCount > 0 || gross === 0n)
+})
+
+function formatGatewayMetric(value, money) {
+  if (!money) return value.toLocaleString('en-LK')
+
+  const [whole, fraction] = value.split('.')
+
+  return `LKR ${BigInt(whole).toLocaleString('en-LK')}.${fraction}`
+}
 const loading = ref(false)
 const exporting = ref(false)
 const errorMessage = ref('')
+const exportError = ref('')
 
 const currentReports = computed(
   () => reportDefinitions[activeCategory.value] || []
@@ -286,9 +347,20 @@ function getError(error) {
 // ==========================================
 
 async function loadReport() {
-  if (!activeReport.value) return
+  const requestSequence = ++reportRequestSequence
 
-  if (activeReport.value.dated) {
+  reportData.value = {}
+  loading.value = false
+  errorMessage.value = ''
+  exportError.value = ''
+  searchTerm.value = ''
+  currentPage.value = 1
+
+  const selectedReport = activeReport.value
+
+  if (!selectedReport) return
+
+  if (selectedReport.dated) {
     if (!startDate.value || !endDate.value) {
       errorMessage.value = 'Please select both a start date and an end date.'
       return
@@ -300,55 +372,61 @@ async function loadReport() {
     }
   }
 
+  const params = selectedReport.dated
+    ? {
+        startDate: startDate.value,
+        endDate: endDate.value
+      }
+    : {}
+
   loading.value = true
-  errorMessage.value = ''
-  searchTerm.value = ''
-  currentPage.value = 1
-  reportData.value = {}
 
   try {
-    const params = activeReport.value.dated
-      ? {
-          startDate: startDate.value,
-          endDate: endDate.value
-        }
-      : {}
-
-    reportData.value = await fetchReport(
-      activeReport.value.endpoint,
+    const result = await fetchReport(
+      selectedReport.endpoint,
       params
     )
+
+    if (requestSequence === reportRequestSequence) {
+      reportData.value = result
+    }
   } catch (error) {
-    errorMessage.value = getError(error)
+    if (requestSequence === reportRequestSequence) {
+      errorMessage.value = getError(error)
+    }
   } finally {
-    loading.value = false
+    if (requestSequence === reportRequestSequence) {
+      loading.value = false
+    }
   }
 }
 
 async function downloadExcel() {
   if (!activeReport.value || exporting.value) return
+  const selectedReport = activeReport.value
+  const requestSequence = reportRequestSequence
 
-  if (activeReport.value.dated) {
+  if (selectedReport.dated) {
     if (!startDate.value || !endDate.value || startDate.value > endDate.value) {
-      errorMessage.value = 'Please select a valid date range before exporting.'
+      exportError.value = 'Please select a valid date range before exporting.'
       return
     }
   }
 
   exporting.value = true
-  errorMessage.value = ''
+  exportError.value = ''
 
   try {
-    const params = activeReport.value.dated
+    const params = selectedReport.dated
       ? {
           startDate: startDate.value,
           endDate: endDate.value
         }
       : {}
 
-    await exportReport(activeReport.value.endpoint, params)
+    await exportReport(selectedReport.endpoint, params)
   } catch (error) {
-    errorMessage.value = getError(error)
+    if (requestSequence === reportRequestSequence) exportError.value = getError(error)
   } finally {
     exporting.value = false
   }
@@ -359,6 +437,10 @@ async function downloadExcel() {
 // ==========================================
 
 function selectCategory(category) {
+  if (category === activeCategory.value) return
+
+  reportRequestSequence++
+  loading.value = false
   activeCategory.value = category
   activeReportId.value = reportDefinitions[category][0].id
   searchTerm.value = ''
@@ -368,6 +450,10 @@ function selectCategory(category) {
 }
 
 function selectReport(reportId) {
+  if (reportId === activeReportId.value) return
+
+  reportRequestSequence++
+  loading.value = false
   activeReportId.value = reportId
   searchTerm.value = ''
   reportData.value = {}
@@ -417,6 +503,7 @@ onMounted(() => {
 
     </div>
 
+    <p v-if="exportError" class="error-state" role="alert">{{ exportError }}</p>
 
     <!-- Report picker -->
     <section class="picker-card">
@@ -601,6 +688,78 @@ onMounted(() => {
       </button>
     </div>
 
+
+    <!-- Gateway financial summary -->
+    <section
+      v-if="supportsGatewayFinancials && !loading && !errorMessage"
+      class="gateway-financial-panel"
+      aria-labelledby="gateway-financial-heading"
+    >
+      <header class="gateway-financial-header">
+        <div>
+          <h2 id="gateway-financial-heading">
+            Gateway Financial Summary
+          </h2>
+          <p>{{ dateRangeLabel }}</p>
+        </div>
+
+        <span class="gateway-scope-label">SDK Sandbox</span>
+      </header>
+
+      <div v-if="gatewayFinancialAvailable">
+        <div class="summary-grid">
+          <article
+            v-for="metric in gatewayFinancialMetrics"
+            :key="metric.key"
+            class="summary-card"
+          >
+            <span>{{ metric.label }}</span>
+            <strong>
+              {{ formatGatewayMetric(
+                gatewayFinancialSummary[metric.key],
+                metric.money
+              ) }}
+            </strong>
+          </article>
+        </div>
+
+        <p
+          v-if="gatewayFinancialSummary.reconciliationCount > 0"
+          class="gateway-financial-warning"
+          role="status"
+        >
+          Inconsistent scoped payment records are excluded
+          from these financial totals.
+        </p>
+
+        <p class="gateway-financial-note">
+          Pending and unknown refunds reserve balance but do not
+          reduce net collections until completed.
+        </p>
+
+        <p class="gateway-financial-note">
+          Based on original payment dates and current recorded
+          refund balances, not refund completion dates.
+        </p>
+
+        <p class="gateway-financial-note">
+          SDK sandbox records only. Based on internal record
+          consistency, not independently verified bank settlement
+          or total business revenue. Unclassified payments are
+          excluded. Review provider evidence discrepancies in
+          Payment Gateway Reconciliation.
+        </p>
+      </div>
+
+      <p
+        v-else
+        class="gateway-financial-warning"
+        role="status"
+      >
+        Gateway financial data is unavailable or incomplete.
+        Missing figures must not be interpreted as zero.
+      </p>
+    </section>
 
     <!-- Summary -->
     <div
@@ -1466,4 +1625,79 @@ tbody tr:last-child td {
     align-items: flex-start;
   }
 }
+
+.gateway-financial-panel {
+  min-width: 0;
+  margin: 18px 0;
+  padding: 20px;
+  border: 1px solid var(--color-border-light);
+  border-radius: 14px;
+  background: var(--color-surface);
+}
+
+.gateway-financial-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.gateway-financial-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.gateway-financial-header p,
+.gateway-financial-note {
+  margin: 8px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.gateway-scope-label {
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: var(--color-hover-bg);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.gateway-financial-panel .summary-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gateway-financial-panel .summary-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+}
+
+.gateway-financial-header > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gateway-financial-warning {
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+@media (max-width: 600px) {
+  .gateway-financial-panel {
+    padding: 14px;
+  }
+
+  .gateway-financial-panel .summary-card strong {
+    font-size: clamp(1rem, 4.5vw, var(--font-size-2xl));
+  }
+}
+
 </style>

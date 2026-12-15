@@ -14,6 +14,19 @@ const route = useRoute()
 const router = useRouter()
 
 const order = ref(null)
+const gatewayOutcomeLabels = {
+  not_started: 'Payment session not started',
+  created: 'Payment session not started',
+  session_requested: 'Payment session requested',
+  awaiting_payment: 'Awaiting payment',
+  pending_verification: 'Pending verification',
+  confirmed: 'Settlement verified',
+  terminal_failure: 'Verified failure',
+  terminal_cancellation: 'Verified cancellation',
+  provider_attempt_failed: 'Card attempt unsuccessful · session unconfirmed',
+  unknown: 'Outcome unknown',
+  needs_reconciliation: 'Reconciliation required'
+}
 const loading = ref(true)
 const errorMessage = ref('')
 const savingStatus = ref(false)
@@ -78,7 +91,7 @@ const customerName = computed(() => {
   return [
     customer.first_name,
     customer.last_name
-  ].filter(Boolean).join(' ') || 'Guest Customer'
+  ].filter(Boolean).join(' ') || 'Registered Customer'
 })
 
 const addresses = computed(() => order.value?.addresses || [])
@@ -454,6 +467,50 @@ onBeforeUnmount(() => window.clearTimeout(copyStatusTimer))
           <span class="overview-label">Payment Status</span>
           <strong>{{ formatLabel(order.payment_status) }}</strong>
           <small>{{ formatLabel(order.order_type) }} order</small>
+          <small v-if="order.cardPaymentOutcome">
+            {{ gatewayOutcomeLabels[order.cardPaymentOutcome.gatewayStatus] || 'Outcome unconfirmed' }}
+          </small>
+          <small v-if="order.cardPaymentOutcome?.checkoutActivity === 'inactive'">
+            Checkout appears inactive · provider finality unconfirmed
+          </small>
+          <small v-if="order.cardPaymentOutcome?.gatewayStatus === 'confirmed' && order.cardPaymentOutcome.reconciliationRequired">
+            Later evidence requires reconciliation
+          </small>
+          <small v-if="order.cardPaymentContinuation">
+            {{ formatLabel(order.cardPaymentContinuation.reason.toLowerCase()) }}
+          </small>
+          <small v-for="attempt in order.cardPaymentAttempts" :key="attempt.id">
+            Attempt {{ attempt.id }} · {{ formatLabel(attempt.status) }} · {{ attempt.currency }} {{ formatAmount(attempt.amount) }}
+            <template v-if="attempt.createdAt"> · {{ formatDate(attempt.createdAt, true) }}</template>
+          </small>
+        </div>
+
+        <div v-if="order.cardPaymentNotification || order.cardPaymentNotificationUnavailable"
+             class="overview-card">
+          <span class="overview-label">Paid Invoice Delivery</span>
+          <template v-if="order.cardPaymentNotification">
+            <strong>{{ order.cardPaymentNotification.status === 'sent' ? 'Accepted by transport' : formatLabel(order.cardPaymentNotification.status) }}</strong>
+            <small>{{ order.cardPaymentNotification.recipientMasked || 'Recipient unavailable' }} · {{ order.cardPaymentNotification.attempts }} attempts</small>
+            <small v-if="order.cardPaymentNotification.lastAttemptAt">
+              Last attempt {{ formatDate(order.cardPaymentNotification.lastAttemptAt, true) }}
+            </small>
+            <small v-if="order.cardPaymentNotification.nextRetryAt">
+              Eligible after {{ formatDate(order.cardPaymentNotification.nextRetryAt, true) }}
+            </small>
+            <small v-if="order.cardPaymentNotification.leaseExpiresAt">
+              Claim expires {{ formatDate(order.cardPaymentNotification.leaseExpiresAt, true) }}
+            </small>
+            <small v-if="order.cardPaymentNotification.acceptedAt">
+              Accepted {{ formatDate(order.cardPaymentNotification.acceptedAt, true) }}
+            </small>
+            <small v-if="order.cardPaymentNotification.failureCategory">
+              {{ formatLabel(order.cardPaymentNotification.failureCategory) }}
+            </small>
+            <small v-if="order.cardPaymentNotification.acceptanceReferenceSuffix">
+              Acceptance reference {{ order.cardPaymentNotification.acceptanceReferenceSuffix }}
+            </small>
+          </template>
+          <small v-else>Delivery status unavailable</small>
         </div>
 
         <div class="overview-card">
@@ -627,6 +684,7 @@ onBeforeUnmount(() => window.clearTimeout(copyStatusTimer))
               </div>
               <div>
                 <strong>{{ customerName }}</strong>
+                <span>{{ order.customer_id ? 'Registered Customer' : 'Guest Customer' }}</span>
                 <span>{{ order.customer?.email || order.customer_email || '-' }}</span>
                 <span>{{ order.customer?.phone || order.customer_phone || '-' }}</span>
               </div>

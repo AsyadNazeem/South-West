@@ -299,3 +299,31 @@ test('hosted SDK redirects accept only the sandbox page with one UID', () => {
     assert.throws(()=>validateHostedPaymentUrl(base+suffix),/INVALID_PAYMENT_URL/)
   }
 })
+
+test('only independently verified terminal failure displays as failed', () => {
+  const unpaid = { paymentStatus: 'failed', orderPaymentStatus: 'unpaid' }
+  assert.equal(paymentDisplayState({ ...unpaid, gatewayStatus: 'terminal_failure' }), 'failed')
+  assert.equal(paymentDisplayState({ ...unpaid, gatewayStatus: 'failed' }), 'under_review')
+  assert.equal(paymentDisplayState({ ...unpaid, gatewayStatus: 'needs_reconciliation' }), 'under_review')
+})
+
+test('a failed card attempt and a verified cancellation have distinct customer states', () => {
+  const unpaid = { orderPaymentStatus: 'unpaid' }
+  assert.equal(paymentDisplayState({ ...unpaid, paymentStatus: 'pending', gatewayStatus: 'provider_attempt_failed' }),
+    'provider_attempt_failed')
+  assert.equal(paymentDisplayState({ ...unpaid, paymentStatus: 'cancelled', gatewayStatus: 'terminal_cancellation' }),
+    'cancelled')
+  assert.equal(paymentDisplayState({ ...unpaid, paymentStatus: 'cancelled', gatewayStatus: 'cancelled' }),
+    'under_review')
+})
+
+test('real local sandbox requires explicit development opt-in and loopback API', async () => {
+  const { localSandboxGatewayEnabled } = await import(
+    'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
+  )
+  const settings = { DEV: true, MODE: 'development', VITE_PAYABLE_SANDBOX: 'true', VITE_API_URL: 'http://localhost:5002/api' }
+  assert.equal(localSandboxGatewayEnabled(settings, 'http://localhost:5175'), true)
+  assert.equal(localSandboxGatewayEnabled({ ...settings, VITE_PAYABLE_SANDBOX: 'false' }, 'http://localhost:5175'), false)
+  assert.equal(localSandboxGatewayEnabled({ ...settings, VITE_API_URL: 'https://api-staging.southwest.lk/api' }, 'http://localhost:5175'), false)
+  assert.equal(localSandboxGatewayEnabled(settings, 'https://staging.southwest.lk'), false)
+})

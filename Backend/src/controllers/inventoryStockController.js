@@ -305,6 +305,16 @@ const existingStock = await InventoryStock.findOne({
       });
     }
 
+    const { stockQuantityUnits } = require("../services/gatewayStockReservationService");
+    try {
+      if (stockQuantityUnits(quantity_reserved ?? 0) > stockQuantityUnits(quantity_on_hand ?? 0)) {
+        throw new Error("Invalid stock balance");
+      }
+    } catch {
+      await transaction.rollback();
+      return res.status(400).json({ message: "Invalid physical or reserved stock quantity" });
+    }
+
     const stock = await InventoryStock.create(
       {
         item_id,
@@ -469,8 +479,7 @@ const updateInventoryStock = async (req, res) => {
 
     if (
       updates.quantity_reserved !== undefined &&
-      (!Number.isFinite(Number(updates.quantity_reserved)) ||
-        Number(updates.quantity_reserved) < 0)
+      (!/^\d{1,12}(\.\d{1,3})?$/.test(String(updates.quantity_reserved)))
     ) {
       await transaction.rollback();
 
@@ -515,6 +524,23 @@ const updateInventoryStock = async (req, res) => {
       return res.status(409).json({
         message: "Reserved quantity cannot exceed quantity on hand",
       });
+    }
+
+    if (updates.quantity_reserved !== undefined ||
+        (updates.is_active === false && stock.is_active)) {
+      const { validateReservedBalance } = require("../services/gatewayStockReservationService");
+      const allowed = await validateReservedBalance({
+        sequelize: InventoryStock.sequelize,
+        stock,
+        transaction,
+        floor: updates.is_active === false ? "0" : updates.quantity_reserved,
+      });
+      if (!allowed) {
+        await transaction.rollback();
+        return res.status(409).json({
+          message: "Active order reservations protect this stock balance",
+        });
+      }
     }
 
     await stock.update(updates, { transaction });
@@ -650,6 +676,12 @@ const deleteInventoryStock = async (req, res) => {
   } catch (error) {
     if (transaction && !transaction.finished) {
       await transaction.rollback();
+    }
+
+    if (error.name === "SequelizeForeignKeyConstraintError") {
+      return res.status(409).json({
+        message: "Cannot delete inventory stock referenced by existing records",
+      });
     }
 
     console.error("Delete inventory stock error:", error);

@@ -157,3 +157,35 @@ test('only the authorized SDK can enable customer routing on staging', () => {
         assert.equal(routers.adminEnabled,false);
     }
 });
+
+test('staging availability, quotation and checkout share the authorized card gate', () => {
+    const { isPaymentMethodEnabled, isPaymentQuoteEnabled } = require('../config/paymentAvailability');
+    for (const [settings, enabled] of [
+        [env, true],
+        [{ ...env, PAYABLE_SANDBOX_SETTLEMENT_ENABLED: 'false' }, true],
+        [{ ...env, PAYABLE_STAGING_SDK_ENABLED: 'false' }, false],
+        [{ ...env, PAYABLE_LIVE_ENABLED: 'true' }, false]
+    ]) {
+        assert.equal(isPaymentQuoteEnabled('card', settings), enabled);
+        assert.equal(isPaymentMethodEnabled('card', settings), enabled);
+        assert.equal(isPaymentQuoteEnabled('cod', settings), true);
+        assert.equal(isPaymentMethodEnabled('cod', settings), true);
+        assert.equal(isPaymentQuoteEnabled('wire-transfer', settings), false);
+    }
+});
+
+test('explicit local quotations price cards without authorizing a checkout or crossing staging boundaries', () => {
+    const { isPaymentMethodEnabled, isPaymentQuoteEnabled } = require('../config/paymentAvailability');
+    const local = {
+        APP_ENV: 'development', NODE_ENV: 'development', DB_HOST: '127.0.0.1',
+        DB_NAME: 'south_west', DB_PORT: '3306', LOCAL_CARD_QUOTATIONS_ENABLED: 'true',
+        PAYABLE_ENABLED: 'false'
+    };
+    assert.equal(isPaymentQuoteEnabled('card', local), true);
+    assert.equal(isPaymentMethodEnabled('card', local), false);
+    assert.equal(isPaymentQuoteEnabled('cod', local), true);
+    for (const overrides of [
+        { DB_NAME: 'southwes_prod' }, { DB_PORT: '3307' }, { DB_HOST: 'database.example.invalid' },
+        { APP_ENV: 'staging' }, { NODE_ENV: 'production' }, { LOCAL_CARD_QUOTATIONS_ENABLED: 'false' }
+    ]) assert.equal(isPaymentQuoteEnabled('card', { ...local, ...overrides }), false);
+});
