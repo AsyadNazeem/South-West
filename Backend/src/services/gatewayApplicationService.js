@@ -1,6 +1,8 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const { trace: webhookTrace } =
+    require('../utils/payableWebhookDiagnostics');
 const {
     createGatewayRecovery
 } = require('./gatewayRecoveryService');
@@ -427,12 +429,16 @@ function createGatewayApplication({
         try {
             const stored = await evidence.ingest(data);
             if (payableSandboxSettlementEnabled(env)) {
+                webhookTrace('SETTLEMENT_STARTED', env);
                 const settlement = require('./gatewaySettlementService').createGatewaySettlement({ models, env });
                 const result = await settlement.settle(stored.digest);
+                webhookTrace('SETTLEMENT_COMPLETED', env);
                 return { accepted: true, settled: result.status === 'settled', settlementStatus: result.status };
             }
+            webhookTrace('SETTLEMENT_DISABLED', env);
             return { accepted: true, settled: false, settlementStatus: 'disabled' };
         } catch {
+            webhookTrace('APPLICATION_REJECTED', env);
             throw applicationError('WEBHOOK_NOT_ACCEPTED');
         }
     }

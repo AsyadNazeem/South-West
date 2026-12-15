@@ -1,6 +1,8 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const { trace: webhookTrace } =
+    require('../utils/payableWebhookDiagnostics');
 const { readGatewayPaymentConfig } =
     require('../config/payableConfig');
 const { verifyPaymentWebhook } =
@@ -34,6 +36,7 @@ function createGatewayPaymentEvidence({
     async function ingest(data) {
         if (!data || typeof data !== 'object' ||
             Array.isArray(data)) {
+            webhookTrace('REQUIRED_FIELD_INVALID', env);
             throw new Error('Invalid webhook');
         }
 
@@ -43,6 +46,7 @@ function createGatewayPaymentEvidence({
             if (!Object.hasOwn(data, field) ||
                 typeof data[field] !== 'string' ||
                 data[field].length > 512) {
+                webhookTrace('REQUIRED_FIELD_INVALID', env);
                 throw new Error('Invalid webhook field');
             }
 
@@ -50,8 +54,11 @@ function createGatewayPaymentEvidence({
         }
 
         if (!verifyPaymentWebhook(snapshot, config)) {
+            webhookTrace('SIGNATURE_INVALID', env);
             throw new Error('Invalid webhook signature');
         }
+
+        webhookTrace('SIGNATURE_VERIFIED', env);
 
         const reference = (value, max) =>
             value.length <= max &&
@@ -64,6 +71,7 @@ function createGatewayPaymentEvidence({
             snapshot.payableAmount.length > 64 ||
             snapshot.statusCode.length > 32
         ) {
+            webhookTrace('REFERENCE_INVALID', env);
             throw new Error('Unsupported webhook representation');
         }
 
@@ -122,12 +130,27 @@ function createGatewayPaymentEvidence({
 
         if (require('../config/stagingEnvironment').requiresStagingProtection(env)) {
             await sequelize.transaction(async transaction => {
-                await require('../config/stagingDatabaseIdentity').verifyStagingDatabaseIdentity(sequelize, env, transaction);
-                await persist(transaction);
+                try {
+                    await require('../config/stagingDatabaseIdentity').verifyStagingDatabaseIdentity(sequelize, env, transaction);
+                } catch (error) {
+                    webhookTrace('DB_IDENTITY_FAILED', env);
+                    throw error;
+                }
+
+                webhookTrace('DB_IDENTITY_VERIFIED', env);
+
+                try {
+                    await persist(transaction);
+                } catch (error) {
+                    webhookTrace('EVIDENCE_PERSIST_FAILED', env);
+                    throw error;
+                }
             });
         } else {
             await persist();
         }
+        webhookTrace('EVIDENCE_STORED', env);
+
         // No provider status is interpreted here.
         // No payment or order is marked paid.
         return {

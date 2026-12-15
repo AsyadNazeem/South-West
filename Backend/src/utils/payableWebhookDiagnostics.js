@@ -1,0 +1,55 @@
+'use strict';
+
+const {
+    payableStagingSdkEnabled
+} = require('../config/payableStagingSdkGate');
+
+const events = new Set([
+    'WEBHOOK_RECEIVED',
+    'WEBHOOK_RESPONSE',
+    'WEBHOOK_CONNECTION_CLOSED',
+    'JSON_BODY_CAPTURED',
+    'CONTENT_TYPE_REJECTED',
+    'JSON_PARSE_FAILED',
+    'WEBHOOK_PARSED',
+    'REQUIRED_FIELD_INVALID',
+    'SIGNATURE_INVALID',
+    'SIGNATURE_VERIFIED',
+    'REFERENCE_INVALID',
+    'DB_IDENTITY_FAILED',
+    'DB_IDENTITY_VERIFIED',
+    'EVIDENCE_PERSIST_FAILED',
+    'EVIDENCE_STORED',
+    'SETTLEMENT_STARTED',
+    'SETTLEMENT_COMPLETED',
+    'SETTLEMENT_DISABLED',
+    'APPLICATION_REJECTED'
+]);
+
+function trace(event, env = process.env, status) {
+    try {
+        if (!events.has(event) ||
+            !payableStagingSdkEnabled(env)) {
+            return;
+        }
+
+        const entry = {
+            timestamp: new Date().toISOString(),
+            event
+        };
+
+        if (Number.isInteger(status) &&
+            status >= 100 && status <= 599) {
+            entry.httpStatus = status;
+        }
+
+        console.error(
+            '[PAYABLE_WEBHOOK_DIAG] ' +
+            JSON.stringify(entry)
+        );
+    } catch {
+        // Diagnostics must never interrupt payment processing.
+    }
+}
+
+module.exports = { trace };

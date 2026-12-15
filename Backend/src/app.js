@@ -119,6 +119,33 @@ const reportRoutes = require('./routes/reportRoutes');
 
 const app = express();
 
+const { trace: webhookTrace } =
+    require('./utils/payableWebhookDiagnostics');
+
+app.use((req, res, next) => {
+    if (req.method === 'POST' &&
+        req.path === '/api/gateway/webhooks/payment') {
+
+        webhookTrace('WEBHOOK_RECEIVED');
+
+        res.once('finish', () => {
+            webhookTrace(
+                'WEBHOOK_RESPONSE',
+                process.env,
+                res.statusCode
+            );
+        });
+
+        res.once('close', () => {
+            if (!res.writableFinished) {
+                webhookTrace('WEBHOOK_CONNECTION_CLOSED');
+            }
+        });
+    }
+
+    next();
+});
+
 // Central gateway composition boundary.
 // Provider dispatch remains disabled pending acceptance.
 const gatewayRouters = require(
@@ -182,6 +209,7 @@ app.use(express.json({
             req.path === '/api/gateway/webhooks/payment') {
             req.payableRawBody = Buffer.from(buffer);
             req.payableBodyEncoding = encoding;
+            webhookTrace('JSON_BODY_CAPTURED');
         }
     }
 }));

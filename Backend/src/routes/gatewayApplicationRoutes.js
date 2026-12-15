@@ -1,6 +1,8 @@
 'use strict';
 
 const express = require('express');
+const { trace: webhookTrace } =
+    require('../utils/payableWebhookDiagnostics');
 const { rateLimit } = require('express-rate-limit');
 
 function createGatewayApplicationRouter({
@@ -167,6 +169,7 @@ function createGatewayApplicationRouter({
 
     router.post('/webhooks/payment', async (req, res) => {
         if (!req.is('application/json')) {
+            webhookTrace('CONTENT_TYPE_REJECTED');
             return res.status(415).json({
                 code: 'UNSUPPORTED_CONTENT_TYPE'
             });
@@ -176,10 +179,19 @@ function createGatewayApplicationRouter({
             const { parsePayableWebhook } =
                 require('../services/payableWebhookParser');
 
-            const payload = parsePayableWebhook(
-                req.payableRawBody,
-                req.payableBodyEncoding
-            );
+            let payload;
+
+            try {
+                payload = parsePayableWebhook(
+                    req.payableRawBody,
+                    req.payableBodyEncoding
+                );
+            } catch (error) {
+                webhookTrace('JSON_PARSE_FAILED');
+                throw error;
+            }
+
+            webhookTrace('WEBHOOK_PARSED');
 
             const result = await application.ingestWebhook(payload);
 
