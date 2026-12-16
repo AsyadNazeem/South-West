@@ -186,6 +186,11 @@ test('valid session uses reserved invoice and exact amount', async () => {
         f.attempt().merchant_invoice_ref
     );
 
+    assert.match(
+        f.attempt().merchant_invoice_ref,
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    );
+
     assert.equal(f.attempt().status, 'awaiting_payment');
     assert.equal(f.attempt().provider_order_id, undefined);
     assert.equal(f.payment.payment_status, 'pending');
@@ -346,6 +351,37 @@ test('staging Direct dispatch checks runtime database identity and persists sepa
     const staging = fixture(options);
     assert.equal((await staging.run()).status, 'awaiting_payment');
     assert.equal(staging.attempt().provenance, 'payable_direct_sandbox');
+
+    const reference = staging.attempt().merchant_invoice_ref;
+
+    assert.match(reference, /^SW[0-9a-f]{18}$/);
+    assert.equal(reference.length, 20);
+    assert.equal(staging.calls[1].body.invoiceId, reference);
+    assert.equal(staging.calls[1].body.amount, '10.00');
+
+    const { paymentSignature } = require('../services/payableSignatureService');
+
+    assert.equal(
+        staging.calls[1].body.checkValue,
+        paymentSignature(
+            staging.calls[1].body,
+            stagingEnv.PAYABLE_MERCHANT_TOKEN
+        )
+    );
+
+    const second = fixture(options);
+    await second.run();
+
+    assert.match(
+        second.attempt().merchant_invoice_ref,
+        /^SW[0-9a-f]{18}$/
+    );
+
+    assert.notEqual(
+        second.attempt().merchant_invoice_ref,
+        reference
+    );
+
     assert.equal(staging.payment.payment_status, 'pending');
     assert.deepEqual(staging.calls.map(call => call.url), [
         origin + '/ipg/auth/direct-api', origin + '/ipg/sandbox/direct-api'

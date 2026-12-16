@@ -148,7 +148,13 @@ function createGatewayOrchestration({
                 String(amount / 100n) + '.' +
                 String(amount % 100n).padStart(2, '0');
 
-            const invoiceId = useSdk ? 'SW' + randomBytes(6).toString('hex') : randomUUID();
+            // Keep genuine provider references compact while preserving
+            // existing JSDK and isolated synthetic reference formats.
+            const invoiceId = useSdk
+                ? 'SW' + randomBytes(6).toString('hex')
+                : genuineDirect
+                    ? 'SW' + randomBytes(9).toString('hex')
+                    : randomUUID();
             if (useSdk) client.buildPayload({ ...details, invoiceId, amount: expectedAmount });
             return Attempt.create({
                 provider: 'payable',
