@@ -20,6 +20,9 @@ const { readPaymentOutcome } = require('./gatewayPaymentOutcome');
 const { evaluateContinuation } = require('./gatewayContinuation');
 const { isolatedReplacementEnabled, readTerminalHistory, matchesSyntheticAttempt } = require('./gatewayReplacement');
 const { Op } = require('sequelize');
+const { payableDirectSettlementEnabled } =
+    require('../config/payableDirectSettlementGate');
+
 const { payableSandboxSettlementEnabled } = require('../config/payableSandboxSettlementGate');
 
 function applicationError(code) {
@@ -440,7 +443,8 @@ function createGatewayApplication({
             const stored = await evidence.ingest(data);
             if (
                 (config.environment === 'sandbox' &&
-                    payableSandboxSettlementEnabled(env)) ||
+                    (payableSandboxSettlementEnabled(env) ||
+                        payableDirectSettlementEnabled(env))) ||
                 (config.environment === 'live' &&
                     payableLiveSettlementEnabled(env))
             ) {

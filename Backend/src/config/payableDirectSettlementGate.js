@@ -5,9 +5,10 @@ const {
 } = require('./payableStagingSdkGate');
 
 function payableDirectSettlementEnabled(env = process.env) {
-    // Genuine activation remains blocked until provider
-    // success semantics have been independently confirmed.
-    return false;
+    return payableDirectSettlementEligible(env) &&
+        env.PAYABLE_STAGING_DIRECT_SETTLEMENT_ENABLED === 'true' &&
+        env.PAYABLE_TEST_DIRECT_SETTLEMENT !== 'true' &&
+        env.PAYABLE_TEST_ACTUAL_SETTLEMENT !== 'true';
 }
 
 function payableDirectSettlementEligible(env = process.env) {

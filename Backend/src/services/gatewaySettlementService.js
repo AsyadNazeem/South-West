@@ -105,8 +105,8 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
     const actualSandboxEnabled = payableSandboxSettlementEnabled(env);
     const actualDirectEnabled = payableDirectSettlementEnabled(env);
 
-    if (actualDirectEnabled) {
-        throw new Error('DIRECT_SETTLEMENT_NOT_ACCEPTED');
+    if (actualDirectEnabled && (live || simulateDirectApi || simulateLive)) {
+        throw new Error('DIRECT_SETTLEMENT_ENVIRONMENT_MISMATCH');
     }
     // Exercise the exact successful-provider settlement branch only from
     // NODE_ENV=test on the independently verified socket-only PG6 database.
@@ -258,9 +258,16 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
             throw new Error('Invalid evidence digest');
         }
 
-        if (staging && !actualSandboxEnabled) throw new Error('STAGING_SETTLEMENT_DISABLED');
-        if (actualSandboxEnabled) await verifySandboxDatabaseIdentity(sequelize, env);
-        else await assertDisposableDatabase(sequelize);
+        if (staging && !actualSandboxEnabled && !actualDirectEnabled) {
+            throw new Error('STAGING_SETTLEMENT_DISABLED');
+        }
+        if (actualDirectEnabled) {
+            await verifyTransaction();
+        } else if (actualSandboxEnabled) {
+            await verifySandboxDatabaseIdentity(sequelize, env);
+        } else {
+            await assertDisposableDatabase(sequelize);
+        }
 
         return runSettlementWithConflictRecovery({
             kind: 'payment',
@@ -370,7 +377,7 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
                         });
                     const provenanceMatches = live
                         ? liveAttempt
-                        : isolatedDirectSettlement
+                        : (actualDirectEnabled || isolatedDirectSettlement)
                             ? actualDirectAttempt
                             : actualSdkSettlementMode
                                 ? actualSdkAttempt
@@ -506,7 +513,7 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
                     }
 
                     const attempts = await Attempt.findAll({
-                        where: (live || syntheticReplacement || isolatedDirectSettlement) ? {
+                        where: (live || syntheticReplacement || actualDirectEnabled || isolatedDirectSettlement) ? {
                             [Op.or]: [{ order_id: order.id }, { payment_id: payment.id }]
                         } : { order_id: order.id },
                         transaction,
@@ -564,7 +571,7 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
                         return { status: 'released', alreadyReleased: false };
                     }
                     if (live || actualSdkSettlementMode ||
-                        simulateDirectApi || isolatedDirectSettlement) {
+                        simulateDirectApi || actualDirectEnabled || isolatedDirectSettlement) {
                         const reservationError = await require(
                             './gatewayStockReservationService'
                         ).consumeReservations({

@@ -141,6 +141,7 @@ function assertStagingRuntimeConfiguration(env = process.env) {
         'PAYABLE_SANDBOX_CHECKOUT_ENABLED'
     ]);
     const disabledIntegrations = [
+        'PAYABLE_STAGING_DIRECT_SETTLEMENT_ENABLED',
         'PAYABLE_STAGING_DIRECT_API_ENABLED',
         'PAYABLE_STAGING_SDK_ENABLED',
         'PAYABLE_ENABLED',
@@ -159,7 +160,10 @@ function assertStagingRuntimeConfiguration(env = process.env) {
 
     for (const name of disabledIntegrations) {
         if ((stagingSdk && (sdkIntegrations.has(name) || name === 'PAYABLE_SANDBOX_SETTLEMENT_ENABLED')) ||
-            (stagingDirect && directIntegrations.has(name))) {
+            (stagingDirect && (directIntegrations.has(name) ||
+                (name === 'PAYABLE_STAGING_DIRECT_SETTLEMENT_ENABLED' &&
+                    require('./payableDirectSettlementGate')
+                        .payableDirectSettlementEnabled(env))))) {
             continue;
         }
 
