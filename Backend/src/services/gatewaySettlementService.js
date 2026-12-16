@@ -1,11 +1,19 @@
 'use strict';
 
+const { verifyPayableLiveDatabaseIdentity } =
+    require('../config/payableLiveDatabaseIdentity');
+
 const { payableLiveSettlementEnabled } = require('../config/payableLiveGate');
 
 
 const {
     runSettlementWithConflictRecovery
 } = require('./gatewaySettlementConflict');
+
+const {
+    assertDisposableDatabase,
+    isolatedLiveAllowed
+} = require('./gatewayDisposableDatabase');
 
 const invoiceSettlement = require('./gatewayInvoiceSettlement');
 const { Op, QueryTypes } = require('sequelize');
@@ -30,38 +38,6 @@ const reconciliation = reason => ({
     status: 'needs_reconciliation',
     reason
 });
-
-async function assertDisposableDatabase(sequelize) {
-    const socket = sequelize.options?.dialectOptions?.socketPath;
-
-    if (!/^\/tmp\/sw-pg6-db\.[A-Za-z0-9]+\/mysql\.sock$/.test(
-        socket || ''
-    )) {
-        throw new Error('Disposable database required');
-    }
-
-    const [server] = await sequelize.query(`
-        SELECT
-            @@datadir AS dir,
-            @@skip_networking AS isolated,
-            DATABASE() AS database_name
-    `, {
-        type: QueryTypes.SELECT,
-        logging: false
-    });
-
-    const directory = String(server.dir)
-        .replace(/^\/private/, '')
-        .replace(/\/$/, '');
-
-    if (
-        Number(server.isolated) !== 1 ||
-        directory !== socket.replace(/mysql\.sock$/, 'data') ||
-        !/^pg6_test_[a-f0-9]+$/.test(server.database_name)
-    ) {
-        throw new Error('Disposable database required');
-    }
-}
 
 function restoreEvidence(row) {
     return {
@@ -98,12 +74,20 @@ function matchesReference(existing, incoming) {
     return existing == null || existing === incoming;
 }
 
-function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simulateDirectApi = false }) {
+function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simulateDirectApi = false, simulateLive = false }) {
     const config = readGatewayPaymentConfig(env);
+    const isolatedLive = isolatedLiveAllowed(env, simulateLive);
+
+    if (simulateLive && (!isolatedLive ||
+        config.environment !== 'live' || simulateDirectApi ||
+        env.PAYABLE_TEST_ACTUAL_SETTLEMENT === 'true' ||
+        env.PAYABLE_TEST_DIRECT_SETTLEMENT === 'true')) {
+        throw new Error('Isolated live simulation required');
+    }
 
     if (!config.enabled || (
         config.environment !== 'sandbox' &&
-        !payableLiveSettlementEnabled(env)
+        !payableLiveSettlementEnabled(env) && !isolatedLive
     )) {
         throw new Error('Sandbox settlement required');
     }
@@ -115,7 +99,7 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
     });
 
     // Live settlement remains blocked pending acceptance.
-    if (live) {
+    if (live && !isolatedLive) {
         throw new Error('LIVE_SETTLEMENT_NOT_ACCEPTED');
     }
     const actualSandboxEnabled = payableSandboxSettlementEnabled(env);
@@ -169,7 +153,15 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
             return result;
         }
 
-        if (staging) await verifyTransaction(transaction);
+        if (isolatedLive) {
+                    await assertDisposableDatabase(sequelize, transaction);
+                } else if (live) {
+                    await verifyPayableLiveDatabaseIdentity(
+                        sequelize, env, transaction
+                    );
+                } else if (staging) {
+                    await verifyTransaction(transaction);
+                }
         const rows = await sequelize.query(`
             SELECT id
             FROM gateway_payment_evidence
@@ -194,7 +186,9 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
         const journal = createGatewayReconciliation({
             sequelize,
             enabled: true,
-            environment: scope.environment
+            environment: scope.environment,
+            env,
+            simulateLive: isolatedLive
         });
 
         return journal.record({
@@ -225,6 +219,9 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
     }
 
     async function recoverTerminalFailure(digest, adminId) {
+        if (live) {
+            throw new Error('TERMINAL_RECOVERY_UNAVAILABLE');
+        }
         if ((!actualSdkSettlementMode && !syntheticReplacement) || typeof verifyTerminalFailure !== 'function' ||
             !/^[1-9][0-9]{0,19}$/.test(String(adminId)) ||
             typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) {
@@ -271,7 +268,15 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
             sequelize,
             persistReconciliation,
             execute: async transaction => {
-                if (staging) await verifyTransaction(transaction);
+                if (isolatedLive) {
+                    await assertDisposableDatabase(sequelize, transaction);
+                } else if (live) {
+                    await verifyPayableLiveDatabaseIdentity(
+                        sequelize, env, transaction
+                    );
+                } else if (staging) {
+                    await verifyTransaction(transaction);
+                }
                 const result = await (async () => {
                     const initial = await readEvidence(
                         digest,
@@ -355,16 +360,21 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
                     const actualDirectAttempt =
                         attempt.provenance === 'payable_direct_sandbox';
 
-                    const outcome = actualDirectAttempt
+                    const liveAttempt =
+                        attempt.provenance === 'live_provider';
+
+                    const outcome = (actualDirectAttempt || liveAttempt)
                         ? classifyDirectPaymentCandidate(data.statusCode)
                         : classifySignedPayment(data.statusCode, {
                             sdk: actualSdkSettlementMode || simulateDirectApi
                         });
-                    const provenanceMatches = isolatedDirectSettlement
-                        ? actualDirectAttempt
-                        : actualSdkSettlementMode
-                            ? actualSdkAttempt
-                            : syntheticAttempt;
+                    const provenanceMatches = live
+                        ? liveAttempt
+                        : isolatedDirectSettlement
+                            ? actualDirectAttempt
+                            : actualSdkSettlementMode
+                                ? actualSdkAttempt
+                                : syntheticAttempt;
                     if (!provenanceMatches) {
                         return reconciliation('UNMAPPED_PROVIDER_STATUS');
                     }
@@ -496,7 +506,7 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
                     }
 
                     const attempts = await Attempt.findAll({
-                        where: (syntheticReplacement || isolatedDirectSettlement) ? {
+                        where: (live || syntheticReplacement || isolatedDirectSettlement) ? {
                             [Op.or]: [{ order_id: order.id }, { payment_id: payment.id }]
                         } : { order_id: order.id },
                         transaction,
@@ -553,7 +563,8 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
                         });
                         return { status: 'released', alreadyReleased: false };
                     }
-                    if (actualSdkSettlementMode || simulateDirectApi || isolatedDirectSettlement) {
+                    if (live || actualSdkSettlementMode ||
+                        simulateDirectApi || isolatedDirectSettlement) {
                         const reservationError = await require(
                             './gatewayStockReservationService'
                         ).consumeReservations({

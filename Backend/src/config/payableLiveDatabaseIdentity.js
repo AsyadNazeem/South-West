@@ -40,7 +40,7 @@ async function verifyPayableLiveDatabaseIdentity(
         rows[0].authenticated_user !== 'southwes_app@localhost' ||
         Number(rows[0].server_port) !== 3306 ||
         rows[0].isolated == null ||
-        Number(rows[0].isolated) !== 0
+        (rows[0].isolated !== 0 && rows[0].isolated !== '0')
     ) {
         throw new Error('LIVE_DATABASE_IDENTITY_MISMATCH');
     }

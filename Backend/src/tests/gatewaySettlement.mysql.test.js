@@ -256,9 +256,18 @@ test('settlement on disposable MySQL', {
 
         const { digest } = await ingestion.ingest(data);
 
+        if (options.liveEvidence === true) {
+            await db.query(`
+                UPDATE gateway_payment_evidence
+                SET environment = 'live'
+                WHERE event_digest = ?
+                  AND environment = 'sandbox'
+            `, { replacements: [digest] });
+        }
+
         let stock = null;
 
-        if (['payable_sdk_sandbox', 'payable_direct_sandbox']
+        if (['payable_sdk_sandbox', 'payable_direct_sandbox', 'live_provider']
             .includes(attempt.provenance)) {
             stock = await InventoryStock.create({
                 item_id: order.id,
@@ -794,6 +803,369 @@ test('settlement on disposable MySQL', {
         assert.equal(second.stock.quantity_on_hand, '10.000');
         assert.equal(second.stock.quantity_reserved, '2.000');
         assert.equal(second.invoice.paid_amount, '0.00');
+    });
+
+    await t.test('isolated Live success settles payment and stock exactly once', async () => {
+        const service = createGatewaySettlement({
+            simulateLive: true,
+            models,
+            env: {
+                ...env,
+                NODE_ENV: 'test',
+                PAYABLE_ENVIRONMENT: 'live',
+                PAYABLE_LIVE_ENABLED: 'true',
+                PAYABLE_BASE_URL: 'https://ipgpayment.payable.lk'
+            }
+        });
+
+        const f = await fixture({
+            liveEvidence: true,
+            attempt: { environment: 'live', provenance: 'live_provider' },
+            webhook: { statusCode: '1' }
+        });
+
+        const results = await Promise.all(
+            Array.from({ length: 8 }, () => service.settle(f.digest))
+        );
+
+        assert.ok(results.every(r => r.status === 'settled'));
+        assert.equal(
+            results.filter(r => !r.alreadySettled).length, 1
+        );
+
+        await Promise.all([
+            f.order.reload(),
+            f.payment.reload(),
+            f.attempt.reload(),
+            f.invoice.reload(),
+            f.stock.reload()
+        ]);
+
+        assert.equal(f.order.payment_status, 'paid');
+        assert.equal(f.order.status, 'pending');
+        assert.equal(f.payment.payment_status, 'paid');
+        assert.equal(f.attempt.status, 'confirmed');
+        assert.equal(f.invoice.status, 'paid');
+
+        const [queued] = await db.query(
+            'SELECT payment_id FROM gateway_payment_outbox WHERE payment_id=?',
+            { replacements: [f.payment.id] }
+        );
+
+        assert.equal(queued.length, 1);
+
+        assert.equal(f.invoice.paid_amount, '10.00');
+        assert.equal(f.invoice.balance_amount, '0.00');
+        assert.equal(f.stock.quantity_on_hand, '8.000');
+        assert.equal(f.stock.quantity_reserved, '0.000');
+        assert.equal(await evidenceStatus(f.digest), 'settled');
+
+        const [reservations] = await db.query(
+            'SELECT status FROM order_stock_reservations WHERE order_id=?',
+            { replacements: [f.order.id] }
+        );
+
+        assert.equal(reservations.length, 1);
+        assert.equal(reservations[0].status, 'consumed');
+
+        assert.equal(await InventoryStockMovement.count({
+            where: {
+                reference_type: 'order',
+                reference_id: f.order.id,
+                movement_type: 'sale'
+            }
+        }), 1);
+
+        assert.equal(
+            (await service.settle(f.digest)).alreadySettled,
+            true
+        );
+    });
+
+    await t.test('isolated Live mode rejects non-disposable databases', async () => {
+        const service = createGatewaySettlement({
+            simulateLive: true,
+            models: { ...models, sequelize: { options: {} } },
+            env: {
+                ...env,
+                NODE_ENV: 'test',
+                PAYABLE_ENVIRONMENT: 'live',
+                PAYABLE_LIVE_ENABLED: 'true',
+                PAYABLE_BASE_URL: 'https://ipgpayment.payable.lk'
+            }
+        });
+
+        await assert.rejects(
+            service.settle('a'.repeat(64)),
+            /Disposable database required/
+        );
+    });
+
+    await t.test('Live settlement rejects unsafe payment evidence', async () => {
+        const service = createGatewaySettlement({
+            simulateLive: true,
+            models,
+            env: {
+                ...env,
+                NODE_ENV: 'test',
+                PAYABLE_ENVIRONMENT: 'live',
+                PAYABLE_LIVE_ENABLED: 'true',
+                PAYABLE_BASE_URL: 'https://ipgpayment.payable.lk'
+            }
+        });
+
+        for (const [options, reason] of [
+            [
+                { webhook: { payableAmount: '11.00' } },
+                'AMOUNT_MISMATCH'
+            ],
+            [
+                { webhook: { statusCode: '2' } },
+                'UNMAPPED_PROVIDER_STATUS'
+            ],
+            [
+                { webhook: { statusCode: '9001' } },
+                'UNMAPPED_PROVIDER_STATUS'
+            ],
+            [
+                { webhook: { statusCode: '99' } },
+                'UNMAPPED_PROVIDER_STATUS'
+            ],
+            [
+                { attempt: { provider_order_id: randomUUID() } },
+                'REFERENCE_CONFLICT'
+            ],
+            [
+                { attempt: { status: 'expired' } },
+                'LATE_PAYMENT_SUCCESS'
+            ]
+        ]) {
+            const f = await fixture({
+            liveEvidence: true,
+                ...options,
+                attempt: {
+                    environment: 'live', provenance: 'live_provider',
+                    ...options.attempt
+                },
+                webhook: {
+                    statusCode: '1',
+                    ...options.webhook
+                }
+            });
+
+            assert.equal(
+                (await service.settle(f.digest)).reason,
+                reason
+            );
+
+            await unchanged(f);
+            await f.stock.reload();
+            await f.invoice.reload();
+
+            assert.equal(f.stock.quantity_on_hand, '10.000');
+            assert.equal(f.stock.quantity_reserved, '2.000');
+            assert.equal(f.invoice.paid_amount, '0.00');
+        }
+    });
+
+    await t.test('Live settlement rolls back all financial and stock changes', async () => {
+        const service = createGatewaySettlement({
+            simulateLive: true,
+            models,
+            env: {
+                ...env,
+                NODE_ENV: 'test',
+                PAYABLE_ENVIRONMENT: 'live',
+                PAYABLE_LIVE_ENABLED: 'true',
+                PAYABLE_BASE_URL: 'https://ipgpayment.payable.lk'
+            }
+        });
+
+        const f = await fixture({
+            liveEvidence: true,
+            attempt: { environment: 'live', provenance: 'live_provider' },
+            webhook: { statusCode: '1' }
+        });
+
+        await db.query(`
+            CREATE TRIGGER reject_live_settlement
+            BEFORE UPDATE ON gateway_payment_evidence
+            FOR EACH ROW
+            SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Live fixture rollback'
+        `);
+
+        try {
+            await assert.rejects(
+                service.settle(f.digest),
+                /Live fixture rollback/
+            );
+
+            await unchanged(f);
+            await f.stock.reload();
+            await f.invoice.reload();
+
+            assert.equal(f.stock.quantity_on_hand, '10.000');
+            assert.equal(f.stock.quantity_reserved, '2.000');
+            assert.equal(f.invoice.status, 'draft');
+            assert.equal(f.invoice.paid_amount, '0.00');
+
+            assert.equal(await InventoryStockMovement.count({
+                where: {
+                    reference_type: 'order',
+                    reference_id: f.order.id,
+                    movement_type: 'sale'
+                }
+            }), 0);
+
+            const [reservations] = await db.query(
+                'SELECT status FROM order_stock_reservations WHERE order_id=?',
+                { replacements: [f.order.id] }
+            );
+
+            assert.equal(reservations.length, 1);
+            assert.equal(reservations[0].status, 'reserved');
+
+            const [queued] = await db.query(
+                'SELECT payment_id FROM gateway_payment_outbox WHERE payment_id=?',
+                { replacements: [f.payment.id] }
+            );
+
+            assert.equal(queued.length, 0);
+
+        } finally {
+            await db.query('DROP TRIGGER reject_live_settlement');
+        }
+
+        assert.equal(
+            (await service.settle(f.digest)).status,
+            'settled'
+        );
+    });
+
+    await t.test('Live settlement rejects duplicate provider transactions', async () => {
+        const service = createGatewaySettlement({
+            simulateLive: true,
+            models,
+            env: {
+                ...env,
+                NODE_ENV: 'test',
+                PAYABLE_ENVIRONMENT: 'live',
+                PAYABLE_LIVE_ENABLED: 'true',
+                PAYABLE_BASE_URL: 'https://ipgpayment.payable.lk'
+            }
+        });
+
+        const first = await fixture({
+            liveEvidence: true,
+            attempt: { environment: 'live', provenance: 'live_provider' },
+            webhook: { statusCode: '1' }
+        });
+
+        assert.equal(
+            (await service.settle(first.digest)).status,
+            'settled'
+        );
+
+        const second = await fixture({
+            liveEvidence: true,
+            attempt: { environment: 'live', provenance: 'live_provider' },
+            webhook: {
+                statusCode: '1',
+                payableTransactionId: first.data.payableTransactionId
+            }
+        });
+
+        assert.equal(
+            (await service.settle(second.digest)).reason,
+            'DUPLICATE_PROVIDER_TRANSACTION_REFERENCE'
+        );
+
+        await unchanged(second);
+        await second.stock.reload();
+        await second.invoice.reload();
+
+        assert.equal(second.stock.quantity_on_hand, '10.000');
+        assert.equal(second.stock.quantity_reserved, '2.000');
+        assert.equal(second.invoice.paid_amount, '0.00');
+    });
+
+
+    await t.test('live settlement preserves environment and provenance boundaries', async () => {
+        const service = createGatewaySettlement({
+            models,
+            simulateLive: true,
+            env: {
+                ...env,
+                NODE_ENV: 'test',
+                PAYABLE_ENVIRONMENT: 'live',
+                PAYABLE_LIVE_ENABLED: 'true',
+                PAYABLE_BASE_URL: 'https://ipgpayment.payable.lk'
+            }
+        });
+
+        for (const [options, reason] of [
+            [{
+                attempt: {
+                    environment: 'live',
+                    provenance: 'live_provider'
+                }
+            }, 'EVIDENCE_NOT_FOUND'],
+            [{
+                liveEvidence: true,
+                attempt: {
+                    environment: 'sandbox',
+                    provenance: 'payable_direct_sandbox'
+                }
+            }, 'UNKNOWN_INVOICE'],
+            [{
+                liveEvidence: true,
+                attempt: {
+                    environment: 'live',
+                    provenance: 'payable_direct_sandbox'
+                }
+            }, 'UNMAPPED_PROVIDER_STATUS']
+        ]) {
+            const f = await fixture({
+                ...options,
+                webhook: { statusCode: '1' }
+            });
+
+            assert.equal(
+                (await service.settle(f.digest)).reason,
+                reason
+            );
+
+            await unchanged(f);
+            await f.stock.reload();
+            await f.invoice.reload();
+
+            assert.equal(f.stock.quantity_on_hand, '10.000');
+            assert.equal(f.stock.quantity_reserved, '2.000');
+            assert.equal(f.invoice.paid_amount, '0.00');
+
+            const [queued] = await db.query(
+                'SELECT payment_id FROM gateway_payment_outbox WHERE payment_id=?',
+                { replacements: [f.payment.id] }
+            );
+
+            assert.equal(queued.length, 0);
+
+            const [journal] = await db.query(
+                'SELECT environment FROM gateway_reconciliation WHERE event_digest=?',
+                { replacements: [f.digest] }
+            );
+
+            assert.equal(journal.length,
+                reason === 'EVIDENCE_NOT_FOUND' ? 0 : 1);
+
+            assert.ok(journal.every(r => r.environment === 'live'));
+        }
+
+        await assert.rejects(
+            service.recoverTerminalFailure('a'.repeat(64), 1),
+            /TERMINAL_RECOVERY_UNAVAILABLE/
+        );
     });
 
     await t.test('actual candidate status remains disabled', async () => {

@@ -71,7 +71,14 @@ test('rejects incorrect runtime database identities', async () => {
         { authenticated_user: 'southwes_app@%' },
         { server_port: 3307 },
         { isolated: 1 },
-        { isolated: null }
+        { isolated: null },
+        { isolated: undefined },
+        { isolated: '' },
+        { isolated: ' ' },
+        { isolated: false },
+        { isolated: [] },
+        { isolated: '00' },
+        { isolated: '0.0' }
     ]) {
         const sequelize = {
             async query() {

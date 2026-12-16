@@ -2,6 +2,11 @@
 
 const { QueryTypes } = require('sequelize');
 
+const {
+    assertDisposableDatabase,
+    isolatedLiveAllowed
+} = require('./gatewayDisposableDatabase');
+
 const evidenceTables = Object.freeze({
     payment: 'gateway_payment_evidence',
     refund: 'gateway_refund_evidence'
@@ -28,13 +33,20 @@ function createGatewayReconciliation({
     sequelize,
     enabled = false,
     environment = 'sandbox',
+    env = {},
+    simulateLive = false,
     now = Date.now
 } = {}) {
+    const isolatedLive =
+        environment === 'live' &&
+        isolatedLiveAllowed(env, simulateLive);
+
     if (
+        (simulateLive && !isolatedLive) ||
         enabled !== true ||
         !sequelize ||
         typeof sequelize.query !== 'function' ||
-        environment !== 'sandbox' ||
+        (environment !== 'sandbox' && !isolatedLive) ||
         typeof now !== 'function'
     ) {
         throw unavailable();
@@ -48,6 +60,7 @@ function createGatewayReconciliation({
     } = {}) {
         if (
             !Object.hasOwn(evidenceTables, kind) ||
+            (isolatedLive && kind !== 'payment') ||
             !validDigest(digest) ||
             !validReason(reason) ||
             !transaction ||
@@ -59,6 +72,10 @@ function createGatewayReconciliation({
         const table = evidenceTables[kind];
 
         try {
+            if (isolatedLive) {
+                await assertDisposableDatabase(sequelize, transaction);
+            }
+
             const timestamp = new Date(now());
 
             if (!Number.isFinite(timestamp.getTime())) {
