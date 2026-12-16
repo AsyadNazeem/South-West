@@ -17,6 +17,10 @@ const { payableSandboxSettlementEnabled } = require('../config/payableSandboxSet
 const { verifySandboxDatabaseIdentity } = require('../config/payableSandboxDatabaseIdentity');
 
 const { classifySignedPayment } = require('./gatewayPaymentOutcome');
+const {
+    payableDirectSettlementEnabled,
+    classifyDirectPaymentCandidate
+} = require('../config/payableDirectSettlementGate');
 const { isolatedReplacementEnabled, readTerminalHistory } = require('./gatewayReplacement');
 
 const scope = Object.freeze({
@@ -106,6 +110,11 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
     // No real provider status mapping is enabled.
     // This service is currently restricted to disposable databases.
     const actualSandboxEnabled = payableSandboxSettlementEnabled(env);
+    const actualDirectEnabled = payableDirectSettlementEnabled(env);
+
+    if (actualDirectEnabled) {
+        throw new Error('DIRECT_SETTLEMENT_NOT_ACCEPTED');
+    }
     // Exercise the exact successful-provider settlement branch only from
     // NODE_ENV=test on the independently verified socket-only PG6 database.
     // This branch cannot satisfy the live database identity guard.
@@ -114,6 +123,16 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
         env.PAYABLE_TEST_ACTUAL_SETTLEMENT === 'true';
     const actualSdkSettlementMode =
         actualSandboxEnabled || disposableActualSandboxTest;
+    const isolatedDirectSettlement =
+        env.NODE_ENV === 'test' &&
+        process.env.NODE_ENV === 'test' &&
+        process.env.GATEWAY_DISPOSABLE_TEST_RUNNER === 'true' &&
+        env.PAYABLE_TEST_DIRECT_SETTLEMENT === 'true' &&
+        !actualSdkSettlementMode &&
+        !simulateDirectApi &&
+        !require('../config/stagingEnvironment')
+            .requiresStagingProtection(env);
+
     const syntheticReplacement = simulateDirectApi && isolatedReplacementEnabled(env);
     if (simulateDirectApi && (env.NODE_ENV !== 'test' || actualSdkSettlementMode ||
         process.env.NODE_ENV !== 'test' || process.env.GATEWAY_DISPOSABLE_TEST_RUNNER !== 'true' ||
@@ -323,8 +342,19 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
                     const actualSdkAttempt = attempt.provenance === 'payable_sdk_sandbox';
                     const syntheticAttempt = attempt.provenance === 'synthetic_test' ||
                         (!simulateDirectApi && attempt.provenance == null);
-                    const outcome = classifySignedPayment(data.statusCode, { sdk: actualSdkSettlementMode || simulateDirectApi });
-                    const provenanceMatches = actualSdkSettlementMode ? actualSdkAttempt : syntheticAttempt;
+                    const actualDirectAttempt =
+                        attempt.provenance === 'payable_direct_sandbox';
+
+                    const outcome = actualDirectAttempt
+                        ? classifyDirectPaymentCandidate(data.statusCode)
+                        : classifySignedPayment(data.statusCode, {
+                            sdk: actualSdkSettlementMode || simulateDirectApi
+                        });
+                    const provenanceMatches = isolatedDirectSettlement
+                        ? actualDirectAttempt
+                        : actualSdkSettlementMode
+                            ? actualSdkAttempt
+                            : syntheticAttempt;
                     if (!provenanceMatches) {
                         return reconciliation('UNMAPPED_PROVIDER_STATUS');
                     }
@@ -513,7 +543,7 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
                         });
                         return { status: 'released', alreadyReleased: false };
                     }
-                    if (actualSdkSettlementMode || simulateDirectApi) {
+                    if (actualSdkSettlementMode || simulateDirectApi || isolatedDirectSettlement) {
                         const reservationError = await require(
                             './gatewayStockReservationService'
                         ).consumeReservations({

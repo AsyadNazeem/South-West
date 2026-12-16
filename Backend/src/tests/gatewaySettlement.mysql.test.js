@@ -159,6 +159,7 @@ test('settlement on disposable MySQL', {
 
     await lifecycleMigration.up(q);
     await require('../migrations/20261211120000-add-gateway-attempt-provenance').up(q);
+    await require('../migrations/20261215130000-add-payable-direct-attempt-provenance').up(q);
     await evidenceMigration.up(q);
 
     const reconciliationMigration = require(
@@ -257,7 +258,8 @@ test('settlement on disposable MySQL', {
 
         let stock = null;
 
-        if (attempt.provenance === 'payable_sdk_sandbox') {
+        if (['payable_sdk_sandbox', 'payable_direct_sandbox']
+            .includes(attempt.provenance)) {
             stock = await InventoryStock.create({
                 item_id: order.id,
                 variant_id: order.id,
@@ -492,6 +494,306 @@ test('settlement on disposable MySQL', {
         assert.equal(result.reason, 'REFERENCE_CONFLICT');
 
         await unchanged(f);
+    });
+
+    await t.test('Direct provenance remains protected from existing settlement modes', async () => {
+        const isolatedSdk = createGatewaySettlement({
+            models,
+            env: {
+                ...env,
+                NODE_ENV: 'test',
+                PAYABLE_TEST_ACTUAL_SETTLEMENT: 'true'
+            }
+        });
+
+        for (const service of [settlement, isolatedSdk]) {
+            for (const statusCode of ['1', '2', '9001']) {
+                const f = await fixture({
+                    attempt: {
+                        provenance: 'payable_direct_sandbox'
+                    },
+                    webhook: { statusCode }
+                });
+
+                const result = await service.settle(f.digest);
+
+                assert.equal(
+                    result.reason,
+                    'UNMAPPED_PROVIDER_STATUS'
+                );
+
+                await unchanged(f);
+                await f.invoice.reload();
+
+                assert.equal(f.invoice.paid_amount, '0.00');
+                assert.equal(f.invoice.balance_amount, '10.00');
+                assert.equal(f.invoice.status, 'draft');
+
+                const [queued] = await db.query(
+                    'SELECT payment_id FROM gateway_payment_outbox WHERE payment_id=?',
+                    { replacements: [f.payment.id] }
+                );
+
+                assert.equal(queued.length, 0);
+            }
+        }
+    });
+
+    await t.test('isolated Direct success settles payment and stock exactly once', async () => {
+        const service = createGatewaySettlement({
+            models,
+            env: {
+                ...env,
+                NODE_ENV: 'test',
+                PAYABLE_TEST_DIRECT_SETTLEMENT: 'true'
+            }
+        });
+
+        const f = await fixture({
+            attempt: { provenance: 'payable_direct_sandbox' },
+            webhook: { statusCode: '1' }
+        });
+
+        const results = await Promise.all(
+            Array.from({ length: 8 }, () => service.settle(f.digest))
+        );
+
+        assert.ok(results.every(r => r.status === 'settled'));
+        assert.equal(
+            results.filter(r => !r.alreadySettled).length, 1
+        );
+
+        await Promise.all([
+            f.order.reload(),
+            f.payment.reload(),
+            f.attempt.reload(),
+            f.invoice.reload(),
+            f.stock.reload()
+        ]);
+
+        assert.equal(f.order.payment_status, 'paid');
+        assert.equal(f.order.status, 'pending');
+        assert.equal(f.payment.payment_status, 'paid');
+        assert.equal(f.attempt.status, 'confirmed');
+        assert.equal(f.invoice.status, 'paid');
+        assert.equal(f.invoice.paid_amount, '10.00');
+        assert.equal(f.invoice.balance_amount, '0.00');
+        assert.equal(f.stock.quantity_on_hand, '8.000');
+        assert.equal(f.stock.quantity_reserved, '0.000');
+        assert.equal(await evidenceStatus(f.digest), 'settled');
+
+        const [reservations] = await db.query(
+            'SELECT status FROM order_stock_reservations WHERE order_id=?',
+            { replacements: [f.order.id] }
+        );
+
+        assert.equal(reservations.length, 1);
+        assert.equal(reservations[0].status, 'consumed');
+
+        assert.equal(await InventoryStockMovement.count({
+            where: {
+                reference_type: 'order',
+                reference_id: f.order.id,
+                movement_type: 'sale'
+            }
+        }), 1);
+
+        assert.equal(
+            (await service.settle(f.digest)).alreadySettled,
+            true
+        );
+    });
+
+    await t.test('isolated Direct mode rejects non-disposable databases', async () => {
+        const service = createGatewaySettlement({
+            models: { ...models, sequelize: { options: {} } },
+            env: {
+                ...env,
+                NODE_ENV: 'test',
+                PAYABLE_TEST_DIRECT_SETTLEMENT: 'true'
+            }
+        });
+
+        await assert.rejects(
+            service.settle('a'.repeat(64)),
+            /Disposable database required/
+        );
+    });
+
+    await t.test('Direct settlement rejects unsafe payment evidence', async () => {
+        const service = createGatewaySettlement({
+            models,
+            env: {
+                ...env,
+                NODE_ENV: 'test',
+                PAYABLE_TEST_DIRECT_SETTLEMENT: 'true'
+            }
+        });
+
+        for (const [options, reason] of [
+            [
+                { webhook: { payableAmount: '11.00' } },
+                'AMOUNT_MISMATCH'
+            ],
+            [
+                { webhook: { statusCode: '2' } },
+                'UNMAPPED_PROVIDER_STATUS'
+            ],
+            [
+                { webhook: { statusCode: '9001' } },
+                'UNMAPPED_PROVIDER_STATUS'
+            ],
+            [
+                { webhook: { statusCode: '99' } },
+                'UNMAPPED_PROVIDER_STATUS'
+            ],
+            [
+                { attempt: { provider_order_id: randomUUID() } },
+                'REFERENCE_CONFLICT'
+            ],
+            [
+                { attempt: { status: 'expired' } },
+                'LATE_PAYMENT_SUCCESS'
+            ]
+        ]) {
+            const f = await fixture({
+                ...options,
+                attempt: {
+                    provenance: 'payable_direct_sandbox',
+                    ...options.attempt
+                },
+                webhook: {
+                    statusCode: '1',
+                    ...options.webhook
+                }
+            });
+
+            assert.equal(
+                (await service.settle(f.digest)).reason,
+                reason
+            );
+
+            await unchanged(f);
+            await f.stock.reload();
+            await f.invoice.reload();
+
+            assert.equal(f.stock.quantity_on_hand, '10.000');
+            assert.equal(f.stock.quantity_reserved, '2.000');
+            assert.equal(f.invoice.paid_amount, '0.00');
+        }
+    });
+
+    await t.test('Direct settlement rolls back all financial and stock changes', async () => {
+        const service = createGatewaySettlement({
+            models,
+            env: {
+                ...env,
+                NODE_ENV: 'test',
+                PAYABLE_TEST_DIRECT_SETTLEMENT: 'true'
+            }
+        });
+
+        const f = await fixture({
+            attempt: { provenance: 'payable_direct_sandbox' },
+            webhook: { statusCode: '1' }
+        });
+
+        await db.query(`
+            CREATE TRIGGER reject_direct_settlement
+            BEFORE UPDATE ON gateway_payment_evidence
+            FOR EACH ROW
+            SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Direct fixture rollback'
+        `);
+
+        try {
+            await assert.rejects(
+                service.settle(f.digest),
+                /Direct fixture rollback/
+            );
+
+            await unchanged(f);
+            await f.stock.reload();
+            await f.invoice.reload();
+
+            assert.equal(f.stock.quantity_on_hand, '10.000');
+            assert.equal(f.stock.quantity_reserved, '2.000');
+            assert.equal(f.invoice.status, 'draft');
+            assert.equal(f.invoice.paid_amount, '0.00');
+
+            assert.equal(await InventoryStockMovement.count({
+                where: {
+                    reference_type: 'order',
+                    reference_id: f.order.id,
+                    movement_type: 'sale'
+                }
+            }), 0);
+
+            const [reservations] = await db.query(
+                'SELECT status FROM order_stock_reservations WHERE order_id=?',
+                { replacements: [f.order.id] }
+            );
+
+            assert.equal(reservations.length, 1);
+            assert.equal(reservations[0].status, 'reserved');
+
+            const [queued] = await db.query(
+                'SELECT payment_id FROM gateway_payment_outbox WHERE payment_id=?',
+                { replacements: [f.payment.id] }
+            );
+
+            assert.equal(queued.length, 0);
+
+        } finally {
+            await db.query('DROP TRIGGER reject_direct_settlement');
+        }
+
+        assert.equal(
+            (await service.settle(f.digest)).status,
+            'settled'
+        );
+    });
+
+    await t.test('Direct settlement rejects duplicate provider transactions', async () => {
+        const service = createGatewaySettlement({
+            models,
+            env: {
+                ...env,
+                NODE_ENV: 'test',
+                PAYABLE_TEST_DIRECT_SETTLEMENT: 'true'
+            }
+        });
+
+        const first = await fixture({
+            attempt: { provenance: 'payable_direct_sandbox' },
+            webhook: { statusCode: '1' }
+        });
+
+        assert.equal(
+            (await service.settle(first.digest)).status,
+            'settled'
+        );
+
+        const second = await fixture({
+            attempt: { provenance: 'payable_direct_sandbox' },
+            webhook: {
+                statusCode: '1',
+                payableTransactionId: first.data.payableTransactionId
+            }
+        });
+
+        assert.equal(
+            (await service.settle(second.digest)).reason,
+            'DUPLICATE_PROVIDER_TRANSACTION_REFERENCE'
+        );
+
+        await unchanged(second);
+        await second.stock.reload();
+        await second.invoice.reload();
+
+        assert.equal(second.stock.quantity_on_hand, '10.000');
+        assert.equal(second.stock.quantity_reserved, '2.000');
+        assert.equal(second.invoice.paid_amount, '0.00');
     });
 
     await t.test('actual candidate status remains disabled', async () => {
