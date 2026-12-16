@@ -140,6 +140,8 @@ test('gateway orchestration on disposable MySQL', async t => {
 
     await migration.up(db.getQueryInterface());
     await require('../migrations/20261211120000-add-gateway-attempt-provenance').up(db.getQueryInterface());
+    await require('../migrations/20261215130000-add-payable-direct-attempt-provenance').up(db.getQueryInterface());
+    await require('../migrations/20261216190000-add-payable-session-persistence').up(db.getQueryInterface());
 
     const Attempt = models.GatewayPaymentAttempt;
 
@@ -236,6 +238,96 @@ test('gateway orchestration on disposable MySQL', async t => {
             })
         };
     }
+
+    await t.test(
+        'Direct session credentials persist securely in MySQL',
+        async () => {
+            const f = await fixture();
+            await f.run();
+
+            const attempt = await f.attempt();
+
+            await attempt.update({
+                provenance: 'payable_direct_sandbox',
+                status: 'session_requested'
+            });
+
+            const { gatewayLifecycle } =
+                require('../services/gatewayLifecycleService');
+
+            const { decryptIndicator } =
+                require('../services/gatewaySessionCrypto');
+
+            const lifecycle = gatewayLifecycle(models, {
+                provider: 'payable',
+                environment: 'sandbox'
+            });
+
+            const key = {
+                PAYABLE_SESSION_ENCRYPTION_KEY: 'ab'.repeat(32)
+            };
+
+            const session = {
+                uid: 'mysql-fixture-session',
+                statusIndicator: 'mysql-fixture-indicator'
+            };
+
+            await lifecycle.persistDirectSession(
+                attempt.id, session, key
+            );
+
+            const stored = await Attempt.unscoped()
+                .findByPk(attempt.id);
+
+            assert.equal(stored.status, 'awaiting_payment');
+            assert.equal(stored.provider_session_uid, session.uid);
+
+            assert.notEqual(
+                stored.provider_status_indicator,
+                session.statusIndicator
+            );
+
+            assert.equal(
+                decryptIndicator(
+                    stored.provider_status_indicator,
+                    `payable:sandbox:${attempt.id}:${session.uid}`,
+                    key
+                ),
+                session.statusIndicator
+            );
+
+            const ciphertext = stored.provider_status_indicator;
+
+            await lifecycle.persistDirectSession(
+                attempt.id, session, key
+            );
+
+            await stored.reload();
+
+            assert.equal(
+                stored.provider_status_indicator,
+                ciphertext
+            );
+
+            const ordinary = await Attempt.findByPk(attempt.id);
+
+            assert.equal(
+                ordinary.toJSON().provider_session_uid,
+                undefined
+            );
+
+            assert.equal(
+                ordinary.toJSON().provider_status_indicator,
+                undefined
+            );
+
+            await f.order.reload();
+            await f.payment.reload();
+
+            assert.equal(f.order.payment_status, 'unpaid');
+            assert.equal(f.payment.payment_status, 'pending');
+        }
+    );
 
     await t.test(
         'durable reservation precedes provider dispatch',

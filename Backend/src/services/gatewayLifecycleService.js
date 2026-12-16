@@ -136,6 +136,64 @@ function gatewayLifecycle(models, { provider, environment, verifyTransaction }) 
         });
     }
 
+    function persistDirectSession(id, session, env) {
+        const { encryptIndicator, decryptIndicator } =
+            require('./gatewaySessionCrypto');
+
+        return withAttempt(id, async (attempt, transaction) => {
+            attempt = await locked(
+                Attempt.unscoped(),
+                { id, ...scope },
+                transaction
+            );
+
+            if (attempt.provenance !== 'payable_direct_sandbox' ||
+                environment !== 'sandbox') {
+                throw new Error('SESSION_SCOPE_INVALID');
+            }
+
+            const uid = reference(session.uid);
+            const binding = `payable:${environment}:${attempt.id}:${uid}`;
+
+            if (attempt.provider_session_uid ||
+                attempt.provider_status_indicator) {
+                if (attempt.provider_session_uid !== uid ||
+                    !attempt.provider_status_indicator ||
+                    decryptIndicator(
+                        attempt.provider_status_indicator,
+                        binding,
+                        env
+                    ) !== session.statusIndicator) {
+                    throw new Error('SESSION_REFERENCE_CONFLICT');
+                }
+
+                if (['awaiting_payment', 'confirmed'].includes(attempt.status)) {
+                    return { status: attempt.status };
+                }
+
+                throw new Error('SESSION_STATE_INVALID');
+            }
+
+            if (!['session_requested', 'confirmed'].includes(attempt.status)) {
+                throw new Error('SESSION_STATE_INVALID');
+            }
+
+            const status = attempt.status === 'confirmed'
+                ? 'confirmed'
+                : 'awaiting_payment';
+
+            await attempt.update({
+                provider_session_uid: uid,
+                provider_status_indicator: encryptIndicator(
+                    session.statusIndicator, binding, env
+                ),
+                status
+            }, { transaction });
+
+            return { status };
+        });
+    }
+
     function advanceAttempt(id, next, details = {}) {
         if (!['session_requested', 'awaiting_payment', 'unknown', 'cancelled'].includes(next)) {
             throw new Error('Outcome requires reconciliation');
@@ -227,7 +285,7 @@ function gatewayLifecycle(models, { provider, environment, verifyTransaction }) 
         });
     }
 
-    return { createAttempt, advanceAttempt, reconcileAttempt, requestRefund, reconcileRefund, recordVerifiedEvent, reviewEvent };
+    return { createAttempt, persistDirectSession, advanceAttempt, reconcileAttempt, requestRefund, reconcileRefund, recordVerifiedEvent, reviewEvent };
 }
 
 module.exports = { gatewayLifecycle };

@@ -159,6 +159,7 @@ test('settlement on disposable MySQL', {
 
     await lifecycleMigration.up(q);
     await require('../migrations/20261211120000-add-gateway-attempt-provenance').up(q);
+    await require('../migrations/20261216190000-add-payable-session-persistence').up(q);
     await require('../migrations/20261215130000-add-payable-direct-attempt-provenance').up(q);
     await evidenceMigration.up(q);
 

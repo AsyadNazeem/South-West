@@ -78,6 +78,7 @@ function fixture(options = {}) {
             findAll: async () => options.payments || [payment]
         },
         GatewayPaymentAttempt: {
+            unscoped() { return this; },
             findOne: async () => attempt,
             create: async values => {
                 attempt = {
@@ -324,6 +325,7 @@ test('untrusted logo URL is rejected before reservation', async () => {
 test('staging Direct dispatch checks runtime database identity and persists separate provenance', async () => {
     const { STAGING_RUNTIME } = require('../config/stagingEnvironment');
     const stagingEnv = {
+        PAYABLE_SESSION_ENCRYPTION_KEY: 'ab'.repeat(32),
         ...env, APP_ENV: 'staging', NODE_ENV: 'production', DB_HOST: 'localhost', DB_PORT: '3306',
         DB_NAME: 'southwes_staging', DB_USER: 'southwes_stgapp', PAYABLE_TRANSPORT: 'direct_api',
         PAYABLE_SDK_ENABLED: 'false', PAYABLE_STAGING_SDK_ENABLED: 'false', PAYABLE_STAGING_DIRECT_API_ENABLED: 'true',
@@ -351,6 +353,23 @@ test('staging Direct dispatch checks runtime database identity and persists sepa
     const staging = fixture(options);
     assert.equal((await staging.run()).status, 'awaiting_payment');
     assert.equal(staging.attempt().provenance, 'payable_direct_sandbox');
+
+    assert.equal(staging.attempt().provider_session_uid, 'session-ref');
+
+    const encrypted = staging.attempt().provider_status_indicator;
+
+    assert.match(encrypted, /^v1:/);
+    assert.notEqual(encrypted, 'indicator');
+
+    assert.equal(
+        require('../services/gatewaySessionCrypto').decryptIndicator(
+            encrypted,
+            `payable:sandbox:${staging.attempt().id}:session-ref`,
+            stagingEnv
+        ),
+        'indicator'
+    );
+
 
     const reference = staging.attempt().merchant_invoice_ref;
 

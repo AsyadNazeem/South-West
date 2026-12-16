@@ -9,6 +9,8 @@ module.exports = (sequelize, D) => {
         payment_id: { type: D.BIGINT.UNSIGNED, allowNull: false },
         order_id: { type: D.BIGINT.UNSIGNED, allowNull: false },
         merchant_invoice_ref: { type: D.STRING(100), allowNull: false },
+        provider_session_uid: { type: D.STRING(150), allowNull: true },
+        provider_status_indicator: { type: D.TEXT, allowNull: true },
         provider_order_id: { type: D.STRING(150), allowNull: true },
         provider_transaction_id: { type: D.STRING(150), allowNull: true },
         expected_amount: { type: D.DECIMAL(15, 2), allowNull: false },
@@ -17,7 +19,16 @@ module.exports = (sequelize, D) => {
         session_expires_at: { type: D.DATE(3), allowNull: true },
         last_reconciled_at: { type: D.DATE(3), allowNull: true },
         error_code: { type: D.STRING(32), allowNull: true }
-    }, { tableName: 'gateway_payment_attempts', timestamps: true, createdAt: 'created_at', updatedAt: 'updated_at' });
+    }, {
+        defaultScope: {
+            attributes: {
+                exclude: [
+                    'provider_session_uid',
+                    'provider_status_indicator'
+                ]
+            }
+        },
+        tableName: 'gateway_payment_attempts', timestamps: true, createdAt: 'created_at', updatedAt: 'updated_at' });
     GatewayPaymentAttempt.associate = models => {
         GatewayPaymentAttempt.belongsTo(models.Payment, { foreignKey: 'payment_id' });
         GatewayPaymentAttempt.belongsTo(models.Order, { foreignKey: 'order_id' });

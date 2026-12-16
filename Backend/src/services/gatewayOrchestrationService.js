@@ -247,6 +247,10 @@ function createGatewayOrchestration({
         if (replacementEnabled) {
             await require('./gatewaySettlementService').assertDisposableDatabase(sequelize);
         }
+        if (genuineDirect) {
+            require('./gatewaySessionCrypto').readKey(env);
+        }
+
         let attempt;
         try {
             attempt = await reserve(paymentId, input, validateDispatch);
@@ -277,10 +281,23 @@ function createGatewayOrchestration({
                 : await client.createHostedPaymentSession(sessionInput);
 
             // uid is not assumed to be a settlement order ID.
-            await lifecycle.advanceAttempt(
-                attempt.id,
-                'awaiting_payment'
-            );
+            if (genuineDirect) {
+                const persisted = await lifecycle.persistDirectSession(
+                    attempt.id, session, env
+                );
+
+                if (persisted.status === 'confirmed') {
+                    return {
+                        attemptId: String(attempt.id),
+                        status: 'confirmed'
+                    };
+                }
+            } else {
+                await lifecycle.advanceAttempt(
+                    attempt.id,
+                    'awaiting_payment'
+                );
+            }
 
             return {
                 attemptId: String(attempt.id),

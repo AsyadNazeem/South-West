@@ -1476,7 +1476,20 @@ test('gateway checkout routes through settlement on disposable MySQL', {
         assert.equal(Number(unknown.signedDecline), 1);
         assert.equal((await query('unresolved', { ...back, environment: 'unclassified', reference: find(7).reference })).rows[0].provenance, 'unclassified');
         assert.equal((await query('unresolved', { mode: 'history', reference: find(900).reference })).rows.length, 0);
-        assert.equal((await query('unresolved', { mode: 'history', from: date, to: date, reference: find(0).reference })).rows.length, 1);
+        const recentOrder = await models.Order.findByPk(find(0).order);
+        const fixtureDate = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Colombo',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit'
+        }).format(new Date(recentOrder.created_at));
+
+        assert.equal((await query('unresolved', {
+            mode: 'history',
+            from: fixtureDate,
+            to: fixtureDate,
+            reference: find(0).reference
+        })).rows.length, 1);
         await query('unresolved', { ...back, from: date }, 400);
         await query('unresolved', { ...back, limit: 51 }, 400);
         await query('unresolved', { ...back, age: 'invalid' }, 400);
