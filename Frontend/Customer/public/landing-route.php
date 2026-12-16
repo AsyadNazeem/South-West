@@ -17,7 +17,7 @@ if (!preg_match('~^/(category|brand)/([a-z0-9]+(?:-[a-z0-9]+)*)(?:/page/([1-9][0
 [, $kind, $slug] = $match;
 $page = (int)($match[3] ?? 1);
 $path = "/$kind/$slug" . ($page === 1 ? '' : "/page/$page");
-$origin = 'https://southwest.lk';
+$origin = 'https://api.southwest.lk';
 $port = getenv('SW_PRODUCT_RESOLVER_LOOPBACK_PORT');
 if ($port !== false && ctype_digit($port)) $origin = 'http://127.0.0.1:' . $port;
 $context = stream_context_create(['http'=>['timeout'=>5,'ignore_errors'=>true,'follow_location'=>0,'header'=>"Accept: application/json\r\n"]]);

@@ -45,7 +45,7 @@ $context = stream_context_create(['http' => [
     'timeout' => 5, 'follow_location' => 0, 'header' => "Accept: application/json\r\n",
 ]]);
 // A hosting operator may explicitly route to the local API worker instead.
-$origin = 'https://southwest.lk';
+$origin = 'https://api.southwest.lk';
 if (ctype_digit((string)getenv('SW_PRODUCT_RESOLVER_LOOPBACK_PORT'))) {
     $origin = 'http://127.0.0.1:' . getenv('SW_PRODUCT_RESOLVER_LOOPBACK_PORT');
 }
