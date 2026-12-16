@@ -5,7 +5,7 @@ import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/services/api'
 import { createPaymentFlow } from '@/services/gatewayPaymentFlow.js'
-import { GATEWAY_CUSTOMER_ENABLED, STAGING_GATEWAY, LOCAL_SANDBOX_GATEWAY, readCardAvailability } from '@/services/gatewayPayment.js'
+import { GATEWAY_CUSTOMER_ENABLED, STAGING_GATEWAY, LOCAL_SANDBOX_GATEWAY, PRODUCTION_GATEWAY, readCardAvailability } from '@/services/gatewayPayment.js'
 import { analyticsItem, trackEventOncePerSession, trackPurchaseOnce } from '@/services/analytics'
 import CheckoutAddressForm from '@/components/CheckoutAddressForm.vue'
 import StockConfirmationDialog from '@/components/StockConfirmationDialog.vue'
@@ -128,7 +128,7 @@ const promoBusy = ref(false)
 // Logos live in public/images/payments/
 // --------------------------------------------------
 
-const cardAvailable = ref(GATEWAY_CUSTOMER_ENABLED && !STAGING_GATEWAY)
+const cardAvailable = ref(GATEWAY_CUSTOMER_ENABLED && !STAGING_GATEWAY && !PRODUCTION_GATEWAY)
 const PAYMENT_METHODS = computed(() => [
   {
     id: 'cod',
@@ -1010,7 +1010,7 @@ async function placeOrder(confirmedStockKey = '') {
   try {
     const isCard = paymentMethod.value.value === 'card'
     if (isCard && (!GATEWAY_CUSTOMER_ENABLED ||
-        ((LOCAL_SANDBOX_GATEWAY || STAGING_GATEWAY) && !await readCardAvailability(api)))) {
+        ((LOCAL_SANDBOX_GATEWAY || STAGING_GATEWAY || PRODUCTION_GATEWAY) && !await readCardAvailability(api)))) {
       error.value = 'Card payment cannot start. The PAYable sandbox is not configured or available.'
       return
     }
@@ -1338,7 +1338,7 @@ onBeforeUnmount(() => {
 
 onMounted(loadCheckout)
 onMounted(async () => {
-  if (STAGING_GATEWAY) cardAvailable.value = await readCardAvailability(api)
+  if (STAGING_GATEWAY || PRODUCTION_GATEWAY) cardAvailable.value = await readCardAvailability(api)
 })
 </script>
 
