@@ -29,6 +29,13 @@ export function stagingGatewayEnabled(env, origin) {
     origin === 'https://staging.southwest.lk'
 }
 
+export function productionGatewayEnabled(env, origin) {
+  return env?.MODE === 'production' && env.PROD === true &&
+    env.VITE_PAYABLE_LIVE === 'true' &&
+    env.VITE_API_URL === 'https://api.southwest.lk/api' &&
+    origin === 'https://southwest.lk'
+}
+
 export async function readCardAvailability(api) {
   try {
     const response = await api.get('/gateway/availability')
@@ -38,7 +45,11 @@ export async function readCardAvailability(api) {
 
 export const STAGING_GATEWAY = stagingGatewayEnabled(import.meta.env, globalThis.location?.origin)
 export const LOCAL_SANDBOX_GATEWAY = localSandboxGatewayEnabled(import.meta.env, globalThis.location?.origin)
-export const GATEWAY_CUSTOMER_ENABLED = STAGING_GATEWAY || LOCAL_SANDBOX_GATEWAY || localGatewayEnabled(
+export const PRODUCTION_GATEWAY = productionGatewayEnabled(
+  import.meta.env, globalThis.location?.origin
+)
+
+export const GATEWAY_CUSTOMER_ENABLED = PRODUCTION_GATEWAY || STAGING_GATEWAY || LOCAL_SANDBOX_GATEWAY || localGatewayEnabled(
   import.meta.env, globalThis.location?.hostname
 )
 
@@ -65,7 +76,14 @@ function validateOrderId(value) {
   return id
 }
 
-export function validateHostedPaymentUrl(value) {
+export function validateHostedPaymentUrl(value, environment = 'sandbox') {
+  if (!['sandbox', 'live'].includes(environment)) {
+    throw gatewayError('INVALID_PAYMENT_URL')
+  }
+  const host = environment === 'live'
+    ? 'ipgpayment.payable.lk' : HOST
+  const path = environment === 'live'
+    ? '/ipg/pro' : '/ipg/sandbox'
   if (typeof value !== 'string') {
     throw gatewayError('INVALID_PAYMENT_URL')
   }
@@ -80,12 +98,12 @@ export function validateHostedPaymentUrl(value) {
 
   if (
     url.protocol !== 'https:' ||
-    url.hostname !== HOST ||
+    url.hostname !== host ||
     url.port ||
     url.username ||
     url.password ||
     url.hash ||
-    !/^\/ipg\/sandbox\/?$/.test(url.pathname) ||
+    (url.pathname !== path && url.pathname !== path + '/') ||
     !/^[A-Za-z0-9_.:-]{1,150}$/.test(url.searchParams.get('uid') ?? '') ||
     [...url.searchParams].length !== 1
   ) {
@@ -209,7 +227,8 @@ export function createGatewayPaymentApi(
       ...(principal.type === 'guest' && data.retainGuestCheckoutContext === true
         ? { retainGuestCheckoutContext: true } : {}),
       paymentPage: validateHostedPaymentUrl(
-        data.paymentPage
+        data.paymentPage,
+        PRODUCTION_GATEWAY ? 'live' : 'sandbox'
       )
     }
   }

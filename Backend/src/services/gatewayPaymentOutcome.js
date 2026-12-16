@@ -88,13 +88,13 @@ async function readPaymentOutcome({
         payment.payment_status === order.payment_status &&
         Boolean(attempt.provider_transaction_id) &&
         attempt.provider_transaction_id === payment.transaction_reference;
-    const terminalFailure = attempt.status === 'failed' &&
+    const terminalFailure = environment === 'sandbox' && attempt.status === 'failed' &&
         attempt.error_code === 'VERIFIED_TERMINAL_FAILURE' &&
         payment.payment_status === 'failed' && order.payment_status === 'unpaid';
-    const terminalCancellation = attempt.status === 'cancelled' &&
+    const terminalCancellation = environment === 'sandbox' && attempt.status === 'cancelled' &&
         attempt.error_code === 'VERIFIED_TERMINAL_CANCELLATION' &&
         payment.payment_status === 'cancelled' && order.payment_status === 'unpaid';
-    const terminalExpiry = syntheticTerminalExpiry && attempt.provenance === 'synthetic_test' &&
+    const terminalExpiry = environment === 'sandbox' && syntheticTerminalExpiry && attempt.provenance === 'synthetic_test' &&
         attempt.status === 'expired' && attempt.error_code === 'VERIFIED_TERMINAL_EXPIRY' &&
         payment.payment_status === 'failed' && order.payment_status === 'unpaid';
     const [observations] = await sequelize.query(`
@@ -163,7 +163,7 @@ async function readPaymentOutcome({
         return withActivity({ gatewayStatus: 'pending_verification', reconciliationRequired: false }, attempt);
     }
     if (['awaiting_payment', 'session_requested', 'unknown'].includes(attempt.status) &&
-        Number(observations?.failureObserved)) {
+        environment === 'sandbox' && Number(observations?.failureObserved)) {
         return withActivity({ gatewayStatus: 'provider_attempt_failed', reconciliationRequired: false }, attempt);
     }
     return withActivity({ gatewayStatus: attempt.status, reconciliationRequired: false }, attempt);

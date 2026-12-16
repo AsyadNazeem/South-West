@@ -66,6 +66,23 @@ function readConfig(env, sdkOnly, requireRefundWebhook = false, checkout = false
         }
         Object.defineProperty(config, name, { value });
     }
+    if (!sandbox && env.NODE_ENV === 'production') {
+        const logo = httpsUrl(env.PAYABLE_LOGO_URL);
+
+        if (staging || sdkOnly ||
+            payableTransport(env) !== 'direct_api' ||
+            config.originDomain !== 'https://southwest.lk' ||
+            config.returnUrl !== 'https://southwest.lk/payment-result' ||
+            config.webhookUrl !== 'https://api.southwest.lk/api/gateway/webhooks/payment' ||
+            (config.cancelUrl && config.cancelUrl !== config.returnUrl) ||
+            logo.origin !== config.originDomain ||
+            /[?#]/.test(env.PAYABLE_LOGO_URL)) {
+            throw new Error('Invalid PAYable live callback configuration');
+        }
+
+        config.logoUrl = logo.href;
+    }
+
     if (sdkOnly || (checkout && staging)) {
         const logo = httpsUrl(env.PAYABLE_LOGO_URL);
         const reservedLocalHosts = [

@@ -118,7 +118,8 @@ function evaluateGatewayFinancialState({
             }
         } else if (
             process.env.NODE_ENV === 'production' &&
-            attempt.environment !== 'live'
+            (attempt.environment !== 'live' ||
+                attempt.provenance !== 'live_provider')
         ) {
             return deny('GATEWAY_ENVIRONMENT_MISMATCH');
         }

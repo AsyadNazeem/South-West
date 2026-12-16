@@ -3,6 +3,9 @@
 const { payableLiveCheckoutEnabled } = require('../config/payableLiveGate');
 
 
+const { verifyPayableLiveDatabaseIdentity } =
+    require('../config/payableLiveDatabaseIdentity');
+
 const { randomUUID, randomBytes } = require('node:crypto');
 const { readGatewayPaymentConfig } = require('../config/payableConfig');
 const { createPayableService } = require('./payableService');
@@ -71,7 +74,10 @@ function createGatewayOrchestration({
     const lifecycle = gatewayLifecycle(models, {
         provider: 'payable',
         environment: config.environment,
-        verifyTransaction: staging ? transaction => require('../config/stagingDatabaseIdentity')
+        verifyTransaction: live
+            ? transaction => verifyPayableLiveDatabaseIdentity(
+                models.sequelize, env, transaction)
+            : staging ? transaction => require('../config/stagingDatabaseIdentity')
             .verifyStagingDatabaseIdentity(models.sequelize, env, transaction) : undefined
     });
 
@@ -84,6 +90,10 @@ function createGatewayOrchestration({
 
     async function reserve(paymentId, details, validateDispatch) {
         return sequelize.transaction(async transaction => {
+            if (live) {
+                await verifyPayableLiveDatabaseIdentity(
+                    sequelize, env, transaction);
+            }
             if (staging) await require('../config/stagingDatabaseIdentity')
                 .verifyStagingDatabaseIdentity(sequelize, env, transaction);
             const candidate = await Payment.findByPk(paymentId, {
@@ -226,6 +236,9 @@ function createGatewayOrchestration({
             throw new Error('Invalid session logo URL');
         }
 
+        if (live) {
+            await verifyPayableLiveDatabaseIdentity(sequelize, env);
+        }
         if (staging) {
             await require('../config/stagingDatabaseIdentity')
                 .verifyStagingDatabaseIdentity(sequelize, env);
@@ -251,6 +264,9 @@ function createGatewayOrchestration({
                 amount: attempt.expected_amount
             };
 
+            if (live) {
+                await verifyPayableLiveDatabaseIdentity(sequelize, env);
+            }
             if (staging) {
                 await require('../config/stagingDatabaseIdentity')
                     .verifyStagingDatabaseIdentity(sequelize, env);
