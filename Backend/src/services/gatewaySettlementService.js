@@ -1,5 +1,8 @@
 'use strict';
 
+const { payableLiveSettlementEnabled } = require('../config/payableLiveGate');
+
+
 const {
     runSettlementWithConflictRecovery
 } = require('./gatewaySettlementConflict');
@@ -22,11 +25,6 @@ const {
     classifyDirectPaymentCandidate
 } = require('../config/payableDirectSettlementGate');
 const { isolatedReplacementEnabled, readTerminalHistory } = require('./gatewayReplacement');
-
-const scope = Object.freeze({
-    provider: 'payable',
-    environment: 'sandbox'
-});
 
 const reconciliation = reason => ({
     status: 'needs_reconciliation',
@@ -103,12 +101,23 @@ function matchesReference(existing, incoming) {
 function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simulateDirectApi = false }) {
     const config = readGatewayPaymentConfig(env);
 
-    if (!config.enabled || config.environment !== 'sandbox') {
+    if (!config.enabled || (
+        config.environment !== 'sandbox' &&
+        !payableLiveSettlementEnabled(env)
+    )) {
         throw new Error('Sandbox settlement required');
     }
 
-    // No real provider status mapping is enabled.
-    // This service is currently restricted to disposable databases.
+    const live = config.environment === 'live';
+    const scope = Object.freeze({
+        provider: 'payable',
+        environment: config.environment
+    });
+
+    // Live settlement remains blocked pending acceptance.
+    if (live) {
+        throw new Error('LIVE_SETTLEMENT_NOT_ACCEPTED');
+    }
     const actualSandboxEnabled = payableSandboxSettlementEnabled(env);
     const actualDirectEnabled = payableDirectSettlementEnabled(env);
 
@@ -165,12 +174,12 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
             SELECT id
             FROM gateway_payment_evidence
             WHERE provider = 'payable'
-              AND environment = 'sandbox'
+              AND environment = :environment
               AND event_digest = :digest
             LIMIT 1
             FOR UPDATE
         `, {
-            replacements: { digest },
+            replacements: { digest, environment: scope.environment },
             type: QueryTypes.SELECT,
             transaction,
             logging: false
@@ -184,7 +193,8 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
 
         const journal = createGatewayReconciliation({
             sequelize,
-            enabled: true
+            enabled: true,
+            environment: scope.environment
         });
 
         return journal.record({
@@ -201,11 +211,11 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
             SELECT *
             FROM gateway_payment_evidence
             WHERE provider = 'payable'
-              AND environment = 'sandbox'
+              AND environment = :environment
               AND event_digest = :digest
             ${lock ? 'FOR UPDATE' : ''}
         `, {
-            replacements: { digest },
+            replacements: { digest, environment: scope.environment },
             type: QueryTypes.SELECT,
             transaction,
             logging: false
@@ -486,7 +496,7 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
                     }
 
                     const attempts = await Attempt.findAll({
-                        where: syntheticReplacement ? {
+                        where: (syntheticReplacement || isolatedDirectSettlement) ? {
                             [Op.or]: [{ order_id: order.id }, { payment_id: payment.id }]
                         } : { order_id: order.id },
                         transaction,
@@ -581,10 +591,10 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
                         UPDATE gateway_payment_evidence
                         SET status = 'settled'
                         WHERE provider = 'payable'
-                          AND environment = 'sandbox'
+                          AND environment = :environment
                           AND event_digest = :digest
                     `, {
-                        replacements: { digest },
+                        replacements: { digest, environment: scope.environment },
                         transaction,
                         logging: false
                     });

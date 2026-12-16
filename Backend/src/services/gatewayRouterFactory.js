@@ -1,5 +1,8 @@
 'use strict';
 
+const { payableLiveCheckoutEnabled } =
+    require('../config/payableLiveGate');
+
 const { requiresStagingProtection } = require('../config/stagingEnvironment');
 const { isPaymentMethodEnabled } = require('../config/paymentAvailability');
 const { payableStagingAdminReadOnlyEnabled } =
@@ -41,15 +44,18 @@ function createGatewayRouters({
         env.PAYABLE_ENVIRONMENT === 'sandbox' &&
         typeof testTransport === 'function';
 
-    const sandboxEnabled = isPaymentMethodEnabled('card', env);
+    const liveEnabled = payableLiveCheckoutEnabled(env);
+    const sandboxEnabled = !liveEnabled &&
+        isPaymentMethodEnabled('card', env);
     const staging = requiresStagingProtection(env);
     const localAvailability = env.NODE_ENV === 'development' &&
         (sandboxEnabled || (env.APP_ENV === 'development' && env.DB_NAME === 'south_west' &&
             ['127.0.0.1', 'localhost'].includes(env.DB_HOST) && Number(env.DB_PORT || 3306) === 3306));
-    const exposeAvailability = staging || localAvailability;
+    const exposeAvailability =
+        staging || localAvailability || liveEnabled;
     const customerEnabled = staging
         ? sandboxEnabled
-        : (testEnabled || sandboxEnabled);
+        : (testEnabled || sandboxEnabled || liveEnabled);
 
     const terminalRecoveryEnabled = typeof verifyTerminalFailure === 'function' &&
         require('../config/payableSandboxSettlementGate').payableSandboxSettlementEnabled(env);

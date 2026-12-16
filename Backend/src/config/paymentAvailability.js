@@ -1,5 +1,8 @@
 'use strict';
 
+const { payableLiveCheckoutEnabled } =
+    require('./payableLiveGate');
+
 const { requiresStagingProtection } = require('./stagingEnvironment');
 const { payableSandboxEnabled } =
     require('./payableSandboxGate');
@@ -19,7 +22,8 @@ function isPaymentMethodEnabled(method, env = process.env) {
     const normalized = method === 'cod' ? 'cash' : method;
 
     if (normalized === 'card') {
-        return payableSandboxEnabled(env);
+        return payableSandboxEnabled(env) ||
+            payableLiveCheckoutEnabled(env);
     }
 
     return typeof normalized === 'string' &&

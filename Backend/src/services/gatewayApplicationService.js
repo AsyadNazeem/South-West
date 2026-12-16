@@ -1,5 +1,11 @@
 'use strict';
 
+const {
+    payableLiveCheckoutEnabled,
+    payableLiveSettlementEnabled
+} = require('../config/payableLiveGate');
+
+
 const { createHash } = require('node:crypto');
 const { trace: webhookTrace } =
     require('../utils/payableWebhookDiagnostics');
@@ -50,7 +56,10 @@ function createGatewayApplication({
 
     const config = readGatewayPaymentConfig(env);
 
-    if (!config.enabled || config.environment !== 'sandbox') {
+    if (!config.enabled || (
+        config.environment !== 'sandbox' &&
+        !payableLiveCheckoutEnabled(env)
+    )) {
         throw applicationError('GATEWAY_UNAVAILABLE');
     }
 
@@ -370,6 +379,7 @@ function createGatewayApplication({
                 outcome = await readPaymentOutcome({
                     sequelize: models.sequelize, order, payment, attempts: visibleAttempts, transaction, now, env,
                     syntheticTerminalExpiry: replacementEnabled,
+                    environment: config.environment,
                     staging: require('../config/stagingEnvironment').requiresStagingProtection(env)
                 });
                 if (historicalConflict) outcome.reconciliationRequired = true;
@@ -428,7 +438,12 @@ function createGatewayApplication({
         // Numeric field coercion is deliberately unsupported.
         try {
             const stored = await evidence.ingest(data);
-            if (payableSandboxSettlementEnabled(env)) {
+            if (
+                (config.environment === 'sandbox' &&
+                    payableSandboxSettlementEnabled(env)) ||
+                (config.environment === 'live' &&
+                    payableLiveSettlementEnabled(env))
+            ) {
                 webhookTrace('SETTLEMENT_STARTED', env);
                 const settlement = require('./gatewaySettlementService').createGatewaySettlement({ models, env });
                 const result = await settlement.settle(stored.digest);

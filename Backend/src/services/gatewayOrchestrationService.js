@@ -1,5 +1,8 @@
 'use strict';
 
+const { payableLiveCheckoutEnabled } = require('../config/payableLiveGate');
+
+
 const { randomUUID, randomBytes } = require('node:crypto');
 const { readGatewayPaymentConfig } = require('../config/payableConfig');
 const { createPayableService } = require('./payableService');
@@ -32,7 +35,8 @@ function createGatewayOrchestration({
         throw new Error('Gateway disabled');
     }
 
-    if (config.environment !== 'sandbox') {
+    if (config.environment !== 'sandbox' &&
+        !payableLiveCheckoutEnabled(env)) {
         throw new Error('Only sandbox orchestration is supported');
     }
 
@@ -44,6 +48,13 @@ function createGatewayOrchestration({
         .requiresStagingProtection(env);
 
     const useSdk = payableTransport(env) === 'jsdk';
+    const live = config.environment === 'live';
+
+    // Live dispatch remains blocked until database identity
+    // and production lifecycle acceptance are implemented.
+    if (live) {
+        throw new Error('LIVE_DATABASE_IDENTITY_NOT_ACCEPTED');
+    }
     const genuineDirect = !useSdk && staging &&
         require('../config/payableStagingSdkGate').payableStagingDirectApiEnabled(env);
     const replacementEnabled = allowSyntheticReplacement && !useSdk && !staging &&
@@ -59,7 +70,7 @@ function createGatewayOrchestration({
 
     const lifecycle = gatewayLifecycle(models, {
         provider: 'payable',
-        environment: 'sandbox',
+        environment: config.environment,
         verifyTransaction: staging ? transaction => require('../config/stagingDatabaseIdentity')
             .verifyStagingDatabaseIdentity(models.sequelize, env, transaction) : undefined
     });
@@ -152,14 +163,20 @@ function createGatewayOrchestration({
             // existing JSDK and isolated synthetic reference formats.
             const invoiceId = useSdk
                 ? 'SW' + randomBytes(6).toString('hex')
-                : genuineDirect
+                : (genuineDirect || live)
                     ? 'SW' + randomBytes(9).toString('hex')
                     : randomUUID();
             if (useSdk) client.buildPayload({ ...details, invoiceId, amount: expectedAmount });
             return Attempt.create({
                 provider: 'payable',
-                environment: 'sandbox',
-                provenance: useSdk ? 'payable_sdk_sandbox' : genuineDirect ? 'payable_direct_sandbox' : 'synthetic_test',
+                environment: config.environment,
+                provenance: live
+                    ? 'live_provider'
+                    : useSdk
+                        ? 'payable_sdk_sandbox'
+                        : genuineDirect
+                            ? 'payable_direct_sandbox'
+                            : 'synthetic_test',
                 payment_id: payment.id,
                 order_id: order.id,
                 merchant_invoice_ref: invoiceId,

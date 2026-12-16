@@ -1,5 +1,8 @@
 'use strict';
 
+const { payableLiveCheckoutEnabled } = require('../config/payableLiveGate');
+
+
 const { readPayableDirectConfig, httpsUrl } = require('../config/payableConfig');
 const { amountMinorUnits, paymentSignature, signedField } = require('./payableSignatureService');
 
@@ -23,11 +26,18 @@ function createPayableService({ env = process.env, fetchImpl,
     }
 
     function requireEnabled() {
-        if (!config.enabled || config.environment !== 'sandbox') throw new Error('PAYable gateway disabled');
+        if (!config.enabled || (
+            config.environment !== 'sandbox' &&
+            !payableLiveCheckoutEnabled(env)
+        )) throw new Error('PAYable gateway disabled');
     }
 
     function requireRefundWebhook() {
         requireEnabled();
+
+        if (config.environment === 'live') {
+            throw new Error('LIVE_REFUNDS_NOT_ACCEPTED');
+        }
         if (!config.refundWebhookUrl) throw new Error('PAYable refund webhook is not configured');
     }
 

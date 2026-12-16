@@ -150,6 +150,7 @@ function assertStagingRuntimeConfiguration(env = process.env) {
         'PAYABLE_SANDBOX_CHECKOUT_ENABLED',
         'PAYABLE_SANDBOX_SETTLEMENT_ENABLED',
         'PAYABLE_TEST_ACTUAL_SETTLEMENT',
+        'PAYABLE_TEST_DIRECT_SETTLEMENT',
         'LOCAL_CARD_PREVIEW',
         'MERCHANT_SYNC_ENABLED',
         'REVIEW_EMAIL_ENABLED',

@@ -1,5 +1,8 @@
 'use strict';
 
+const { payableLiveSettlementEnabled } =
+    require('../config/payableLiveGate');
+
 const { amountMinorUnits } = require('../utils/paymentAmount');
 
 const settledStates = new Set(['paid', 'partially_refunded', 'refunded']);
@@ -26,9 +29,17 @@ function classifySignedPayment(statusCode, { sdk }) {
 
 async function readPaymentOutcome({
     sequelize, order, payment, attempts, transaction, staging = false,
-    now = Date.now, env = process.env, syntheticTerminalExpiry = false
+    now = Date.now, env = process.env,
+    syntheticTerminalExpiry = false,
+    environment = 'sandbox'
 }) {
     const review = { gatewayStatus: 'needs_reconciliation', reconciliationRequired: true };
+    if (!['sandbox', 'live'].includes(environment) ||
+        (environment === 'live' &&
+            (staging || !payableLiveSettlementEnabled(env)))) {
+        return review;
+    }
+
     if (!payment || attempts.length > 1 || order.order_type !== 'online' ||
         payment.payment_method !== 'card' ||
         String(payment.order_id) !== String(order.id)) return review;
@@ -63,8 +74,10 @@ async function readPaymentOutcome({
     try {
         if (String(attempt.order_id) !== String(order.id) ||
             (attempt.payment_id != null && String(attempt.payment_id) !== String(payment.id)) ||
-            attempt.provider !== 'payable' || attempt.environment !== 'sandbox' ||
+            attempt.provider !== 'payable' || attempt.environment !== environment ||
             attempt.currency !== 'LKR' || amountMinorUnits(attempt.expected_amount) !== amount ||
+            (environment === 'live' &&
+                attempt.provenance !== 'live_provider') ||
             (staging && !['payable_sdk_sandbox', 'payable_direct_sandbox'].includes(attempt.provenance))) return review;
     } catch {
         return review;
@@ -88,13 +101,13 @@ async function readPaymentOutcome({
         SELECT
             EXISTS (
                 SELECT 1 FROM gateway_payment_evidence e
-                WHERE e.provider = 'payable' AND e.environment = 'sandbox'
+                WHERE e.provider = 'payable' AND e.environment = :environment
                   AND e.merchant_invoice_ref = :invoice
                   AND (e.signed_status_code = '1' OR (:synthetic = 1 AND e.signed_status_code = '9001'))
             ) AS successObserved,
             EXISTS (
                 SELECT 1 FROM gateway_payment_evidence e
-                WHERE e.provider = 'payable' AND e.environment = 'sandbox'
+                WHERE e.provider = 'payable' AND e.environment = :environment
                   AND e.merchant_invoice_ref = :invoice AND e.signed_status_code = '2'
                   AND e.currency = 'LKR'
                   AND e.signed_amount REGEXP '^0*[0-9]{1,13}([.][0-9]{1,2})?$'
@@ -106,7 +119,7 @@ async function readPaymentOutcome({
                 SELECT 1 FROM gateway_payment_recovery_audit a
                 JOIN gateway_payment_evidence e ON e.event_digest = a.event_digest
                     AND e.provider = a.provider AND e.environment = a.environment
-                WHERE :terminal = 1 AND e.provider = 'payable' AND e.environment = 'sandbox'
+                WHERE :terminal = 1 AND e.provider = 'payable' AND e.environment = :environment
                   AND e.merchant_invoice_ref = :invoice AND e.signed_status_code = '2'
                   AND a.status = 'settled' AND CHAR_LENGTH(a.result_code) = 64
             ) AS terminalAudit,
@@ -114,7 +127,7 @@ async function readPaymentOutcome({
                 SELECT 1 FROM gateway_reconciliation r
                 JOIN gateway_payment_evidence e ON e.provider = r.provider AND e.environment = r.environment
                     AND e.event_digest = r.event_digest
-                WHERE r.evidence_kind = 'payment' AND e.provider = 'payable' AND e.environment = 'sandbox'
+                WHERE r.evidence_kind = 'payment' AND e.provider = 'payable' AND e.environment = :environment
                   AND e.merchant_invoice_ref = :invoice
                   AND NOT (r.reason_code = 'UNMAPPED_PROVIDER_STATUS'
                     AND (:confirmed = 1 OR (:terminal = 1 AND EXISTS (
@@ -126,8 +139,10 @@ async function readPaymentOutcome({
                   )
             ) AS hasConflict`,
         { type: 'SELECT', replacements: {
+            environment,
             invoice: attempt.merchant_invoice_ref,
-            synthetic: Number(attempt.provenance === 'synthetic_test'),
+            synthetic: Number(environment === 'sandbox' &&
+                attempt.provenance === 'synthetic_test'),
             confirmed: Number(confirmed), terminal: Number(terminalFailure || terminalCancellation || terminalExpiry),
             amount: String(payment.amount),
             providerOrder: attempt.provider_order_id ?? null,

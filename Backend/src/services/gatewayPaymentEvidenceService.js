@@ -1,5 +1,11 @@
 'use strict';
 
+const { verifyPayableLiveDatabaseIdentity } =
+    require('../config/payableLiveDatabaseIdentity');
+
+const { payableLiveSettlementEnabled } = require('../config/payableLiveGate');
+
+
 const { createHash } = require('node:crypto');
 const { trace: webhookTrace } =
     require('../utils/payableWebhookDiagnostics');
@@ -29,7 +35,8 @@ function createGatewayPaymentEvidence({
         throw new Error('Gateway disabled');
     }
 
-    if (config.environment !== 'sandbox') {
+    if (config.environment !== 'sandbox' &&
+        !payableLiveSettlementEnabled(env)) {
         throw new Error('Only sandbox ingestion is supported');
     }
 
@@ -128,7 +135,15 @@ function createGatewayPaymentEvidence({
             logging: false
         });
 
-        if (require('../config/stagingEnvironment').requiresStagingProtection(env)) {
+        if (config.environment === 'live') {
+            await sequelize.transaction(async transaction => {
+                await verifyPayableLiveDatabaseIdentity(
+                    sequelize, env, transaction
+                );
+
+                await persist(transaction);
+            });
+        } else if (require('../config/stagingEnvironment').requiresStagingProtection(env)) {
             await sequelize.transaction(async transaction => {
                 try {
                     await require('../config/stagingDatabaseIdentity').verifyStagingDatabaseIdentity(sequelize, env, transaction);
