@@ -120,6 +120,170 @@ function createPayableService({ env = process.env, fetchImpl,
         }
     }
 
+
+    async function inspectSessionRejection(url, response, payload, budgetMs) {
+        let reader;
+        let timer;
+
+        try {
+            if (env.APP_ENV !== 'staging' ||
+                config.environment !== 'sandbox' ||
+                env.PAYABLE_TRANSPORT !== 'direct_api' ||
+                env.PAYABLE_STAGING_DIRECT_API_ENABLED !== 'true' ||
+                env.PAYABLE_LIVE_ENABLED !== 'false' ||
+                url !== config.endpoints.session ||
+                ![400, 422].includes(response.status)) return;
+
+            const mime = (response.headers?.get('content-type') || '')
+                .split(';')[0].trim().toLowerCase();
+
+            if (!['application/json', 'application/problem+json']
+                .includes(mime)) return;
+
+            if (typeof response.body?.getReader !== 'function') return;
+
+            const allowedFields = [
+                'merchantKey', 'invoiceId', 'paymentType',
+                'amount', 'currencyCode', 'logoUrl',
+                'returnUrl', 'cancelUrl', 'originDomain',
+                'webhookUrl', 'orderDescription',
+                'customerFirstName', 'customerLastName',
+                'customerMobilePhone', 'customerEmail',
+                'billingAddressStreet', 'billingAddressCity',
+                'billingAddressCountry', 'billingAddressPostcodeZip',
+                'checkValue'
+            ];
+
+            const allowedKeys = [
+                'error', 'errors', 'message', 'detail',
+                'details', 'code', 'errorCode', 'status',
+                'field', 'fieldName', 'property', 'path',
+                'validationErrors', 'violations', 'title'
+            ];
+
+            if (budgetMs <= 0) return false;
+
+            const maxBytes = 8192;
+            reader = response.body.getReader();
+
+            const deadline = new Promise((_, reject) => {
+                timer = setTimeout(
+                    () => reject(new Error()),
+                    Math.min(500, budgetMs)
+                );
+            });
+
+            const chunks = [];
+            let size = 0;
+
+            while (true) {
+                const result = await Promise.race([
+                    reader.read(), deadline
+                ]);
+
+                if (result.done) break;
+
+                size += result.value.byteLength;
+
+                if (size > maxBytes) throw new Error();
+
+                chunks.push(Buffer.from(result.value));
+            }
+
+            const data = JSON.parse(
+                Buffer.concat(chunks).toString('utf8')
+            );
+
+            const mentionedFields = new Set();
+            const recognizedKeys = new Set();
+
+            function inspect(value, depth = 0) {
+                if (depth > 8 || value === null) return;
+
+                if (typeof value === 'string') {
+                    for (const field of allowedFields) {
+                        const pattern = new RegExp(
+                            '\\b' + field + '\\b', 'i'
+                        );
+
+                        if (pattern.test(value)) {
+                            mentionedFields.add(field);
+                        }
+                    }
+                    return;
+                }
+
+                if (Array.isArray(value)) {
+                    for (const item of value) {
+                        inspect(item, depth + 1);
+                    }
+                    return;
+                }
+
+                if (typeof value === 'object') {
+                    for (const [key, item] of Object.entries(value)) {
+                        for (const field of allowedFields) {
+                            if (key.toLowerCase() === field.toLowerCase()) {
+                                mentionedFields.add(field);
+                            }
+                        }
+
+                        if (allowedKeys.includes(key)) {
+                            recognizedKeys.add(key);
+                        }
+
+                        inspect(item, depth + 1);
+                    }
+                }
+            }
+
+            inspect(data);
+
+            const diagnostic = {
+                event: 'HTTP_VALIDATION_DETAILS',
+                operation: 'session_creation',
+                httpStatus: response.status,
+                inspection: 'parsed',
+                mentionedFields: [...mentionedFields].sort(),
+                recognizedKeys: [...recognizedKeys].sort()
+            };
+
+            if (typeof payload.invoiceId === 'string' &&
+                /^[A-Za-z0-9_.:-]{1,100}$/.test(payload.invoiceId)) {
+                diagnostic.merchantInvoiceRef = payload.invoiceId;
+            }
+
+            console.error(
+                'PAYABLE_DIRECT_DIAG ' + JSON.stringify(diagnostic)
+            );
+        } catch {
+            try {
+                console.error(
+                    'PAYABLE_DIRECT_DIAG ' + JSON.stringify({
+                        event: 'HTTP_VALIDATION_DETAILS',
+                        operation: 'session_creation',
+                        inspection: 'unavailable'
+                    })
+                );
+            } catch {
+                // Diagnostic logging must never interrupt checkout.
+            }
+        } finally {
+            clearTimeout(timer);
+
+            if (reader) {
+                try {
+                    Promise.resolve(reader.cancel()).catch(() => {});
+                    reader.releaseLock();
+                } catch {
+                    // Diagnostic cleanup is best effort.
+                }
+            }
+        }
+
+        return Boolean(reader);
+    }
+
     async function post(url, authorization, payload) {
         const startedAt = require('node:perf_hooks').performance.now();
         let bodyParsed = false;
@@ -142,7 +306,25 @@ function createPayableService({ env = process.env, fetchImpl,
                 if (response.redirected) throw providerError('INVALID_RESPONSE');
                 if (!response.ok) {
                     reportHttpFailure(url, response, payload);
-                    await response.body?.cancel();
+                    const remainingMs = Math.floor(
+                        timeoutMs - (
+                            require('node:perf_hooks').performance.now() - startedAt
+                        )
+                    );
+
+                    const inspected = await inspectSessionRejection(
+                        url, response, payload, remainingMs - 25
+                    );
+
+                    if (!inspected) {
+                        try {
+                            Promise.resolve(response.body?.cancel())
+                                .catch(() => {});
+                        } catch {
+                            // A known HTTP rejection remains authoritative.
+                        }
+                    }
+
                     return { httpError: response.status };
                 }
                 const data = await response.json();
@@ -153,8 +335,8 @@ function createPayableService({ env = process.env, fetchImpl,
                 return result.data;
             });
         } catch (error) {
-            const code = controller.signal.aborted ? 'TIMEOUT' :
-                response && !response.ok ? 'HTTP_ERROR' :
+            const code = response && !response.ok ? 'HTTP_ERROR' :
+                controller.signal.aborted ? 'TIMEOUT' :
                 response ? 'INVALID_RESPONSE' : 'NETWORK_ERROR';
 
             if (code !== 'HTTP_ERROR') {

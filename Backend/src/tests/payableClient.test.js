@@ -673,3 +673,206 @@ test('Extended diagnostic logger failure preserves timeout outcome', async () =>
         console.error = originalError;
     }
 });
+
+
+test('Validation inspection preserves HTTP rejection and redacts provider data', async () => {
+    const messages = [];
+    const originalError = console.error;
+
+    console.error = (...args) => messages.push(args.join(' '));
+
+    try {
+        const { service, calls } = fixture(n =>
+            n === 1
+                ? Response.json(auth)
+                : Response.json({
+                    errors: {
+                        invoiceId: ['Invalid invoiceId'],
+                        billingAddressCountry: ['Invalid country']
+                    },
+                    message: 'merchant-secret business-secret test@example.org',
+                    accessToken: 'PRIVATE-TOKEN-123',
+                    arbitraryPrivateKey: 'PRIVATE-VALUE-456'
+                }, { status: 400 }),
+            {
+                env: directDiagnosticEnv,
+                checkout: true
+            }
+        );
+
+        await assert.rejects(
+            service.createHostedPaymentSession(input),
+            { code: 'HTTP_ERROR', status: 400 }
+        );
+
+        assert.equal(calls.length, 2);
+        assert.equal(messages.length, 2);
+
+        const prefix = 'PAYABLE_DIRECT_DIAG ';
+
+        const details = JSON.parse(
+            messages[1].slice(prefix.length)
+        );
+
+        assert.deepEqual(details, {
+            event: 'HTTP_VALIDATION_DETAILS',
+            operation: 'session_creation',
+            httpStatus: 400,
+            inspection: 'parsed',
+            mentionedFields: [
+                'billingAddressCountry',
+                'invoiceId'
+            ],
+            recognizedKeys: ['errors', 'message'],
+            merchantInvoiceRef: input.invoiceId
+        });
+
+        assert.doesNotMatch(
+            messages.join('\n'),
+            /merchant-secret|business-secret|test@example.org|PRIVATE-TOKEN|PRIVATE-VALUE|arbitraryPrivateKey/
+        );
+    } finally {
+        console.error = originalError;
+    }
+});
+
+test('Validation inspection safely handles malformed and oversized JSON', async () => {
+    const messages = [];
+    const originalError = console.error;
+
+    console.error = (...args) => messages.push(args.join(' '));
+
+    try {
+        for (const body of [
+            '{"message":"PRIVATE-MALFORMED',
+            JSON.stringify({ message: 'PRIVATE'.repeat(2000) })
+        ]) {
+            messages.length = 0;
+
+            const { service, calls } = fixture(n =>
+                n === 1
+                    ? Response.json(auth)
+                    : new Response(body, {
+                        status: 400,
+                        headers: {
+                            'content-type': 'application/json'
+                        }
+                    }),
+                {
+                    env: directDiagnosticEnv,
+                    checkout: true
+                }
+            );
+
+            await assert.rejects(
+                service.createHostedPaymentSession(input),
+                { code: 'HTTP_ERROR', status: 400 }
+            );
+
+            assert.equal(calls.length, 2);
+            assert.equal(messages.length, 2);
+            assert.match(messages[1], /"inspection":"unavailable"/);
+            assert.doesNotMatch(messages.join('\n'), /PRIVATE/);
+        }
+    } finally {
+        console.error = originalError;
+    }
+});
+
+test('Validation inspection preserves HTTP rejection with stalled body', async () => {
+    const messages = [];
+    const originalError = console.error;
+
+    console.error = (...args) => messages.push(args.join(' '));
+
+    try {
+        const { service, calls } = fixture(n =>
+            n === 1
+                ? Response.json(auth)
+                : new Response(new ReadableStream({
+                    pull() {
+                        return new Promise(() => {});
+                    }
+                }), {
+                    status: 400,
+                    headers: {
+                        'content-type': 'application/json'
+                    }
+                }),
+            {
+                env: directDiagnosticEnv,
+                checkout: true,
+                timeoutMs: 150
+            }
+        );
+
+        await assert.rejects(
+            service.createHostedPaymentSession(input),
+            { code: 'HTTP_ERROR', status: 400 }
+        );
+
+        assert.equal(calls.length, 2);
+        assert.equal(messages.length, 2);
+        assert.match(messages[1], /"inspection":"unavailable"/);
+    } finally {
+        console.error = originalError;
+    }
+});
+
+test('Validation inspection remains disabled outside staging', async () => {
+    const messages = [];
+    const originalError = console.error;
+
+    console.error = (...args) => messages.push(args.join(' '));
+
+    try {
+        const { service, calls } = fixture(n =>
+            n === 1
+                ? Response.json(auth)
+                : Response.json({
+                    errors: { invoiceId: ['Invalid'] }
+                }, { status: 400 })
+        );
+
+        await assert.rejects(
+            service.createHostedPaymentSession(input),
+            { code: 'HTTP_ERROR', status: 400 }
+        );
+
+        assert.equal(calls.length, 2);
+        assert.equal(messages.length, 0);
+    } finally {
+        console.error = originalError;
+    }
+});
+
+test('Validation inspection logger failure preserves HTTP rejection', async () => {
+    const originalError = console.error;
+
+    console.error = () => {
+        throw new Error('Synthetic logger failure');
+    };
+
+    try {
+        const { service, calls } = fixture(n =>
+            n === 1
+                ? Response.json(auth)
+                : Response.json({
+                    errors: { invoiceId: ['Invalid'] }
+                }, { status: 422 }),
+            {
+                env: directDiagnosticEnv,
+                checkout: true
+            }
+        );
+
+        await assert.rejects(
+            service.createHostedPaymentSession(input),
+            { code: 'HTTP_ERROR', status: 422 }
+        );
+
+        assert.equal(calls.length, 2);
+    } finally {
+        console.error = originalError;
+    }
+});
