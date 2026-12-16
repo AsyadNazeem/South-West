@@ -50,7 +50,7 @@ test('compiled gateway financial reporting', options, async t => {
     available: true,
     reportingScope: 'sandbox',
     environment: 'sandbox',
-    provenance: 'payable_sdk_sandbox',
+    provenance: 'payable_sdk_sandbox,payable_direct_sandbox',
     currency: 'LKR',
     verifiedPaymentCount: 2,
     reconciliationCount: 1,

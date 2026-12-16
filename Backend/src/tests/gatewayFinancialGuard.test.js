@@ -316,3 +316,111 @@ test('production fulfillment rejects confirmed sandbox records', () => {
         else process.env.NODE_ENV = previous;
     }
 });
+
+
+test('Direct API staging financial guard', async t => {
+    const proxyquire = require('proxyquire').noCallThru();
+
+    let enabled = true;
+    let identityValid = true;
+    let identityChecks = 0;
+
+    const guarded = proxyquire('../services/gatewayFinancialGuard', {
+        '../config/stagingEnvironment': {
+            requiresStagingProtection: () => true
+        },
+        '../config/payableDirectSettlementGate': {
+            payableDirectSettlementEnabled: () => enabled
+        },
+        '../config/payableStagingSdkGate': {
+            payableStagingSdkEnabled: () => false
+        },
+        '../config/stagingDatabaseIdentity': {
+            verifyStagingDatabaseIdentity: async () => {
+                identityChecks++;
+                if (!identityValid) {
+                    throw new Error('STAGING_DATABASE_IDENTITY_MISMATCH');
+                }
+                return true;
+            }
+        }
+    });
+
+    const state = fixture();
+    state.attempts[0].provenance = 'payable_direct_sandbox';
+
+    const transaction = {
+        LOCK: { UPDATE: 'UPDATE' }
+    };
+
+    const model = key => ({
+        findAll: async () => state[key]
+    });
+
+    const guard = guarded.createGatewayFinancialGuard({
+        models: {
+            Payment: model('payments'),
+            GatewayPaymentAttempt: model('attempts'),
+            GatewayRefund: model('refunds')
+        }
+    });
+
+    const inspect = () => guard.inspect({
+        order: state.order,
+        operation: state.operation,
+        transaction
+    });
+
+    await t.test('verified Direct payment permits fulfillment', async () => {
+        assert.equal((await inspect()).allowed, true);
+        assert.equal(identityChecks, 1);
+    });
+
+    await t.test('missing identity verification blocks fulfillment', () => {
+        assert.equal(
+            guarded.evaluateGatewayFinancialState(state).allowed,
+            false
+        );
+    });
+
+    await t.test('disabled Direct gate blocks fulfillment', async () => {
+        enabled = false;
+        try {
+            assert.equal((await inspect()).allowed, false);
+        } finally {
+            enabled = true;
+        }
+    });
+
+    await t.test('wrong database identity blocks fulfillment', async () => {
+        identityValid = false;
+        try {
+            await assert.rejects(inspect(), /STAGING_DATABASE_IDENTITY_MISMATCH/);
+        } finally {
+            identityValid = true;
+        }
+    });
+
+    for (const [name, object, key, value] of [
+        ['unconfirmed attempt', state.attempts[0], 'status', 'awaiting_payment'],
+        ['synthetic provenance', state.attempts[0], 'provenance', 'synthetic_test'],
+        ['live environment', state.attempts[0], 'environment', 'live'],
+        ['unpaid order', state.order, 'payment_status', 'unpaid'],
+        ['pending payment', state.payments[0], 'payment_status', 'pending'],
+        ['amount mismatch', state.attempts[0], 'expected_amount', '99.99'],
+        ['transaction mismatch', state.payments[0], 'transaction_reference', 'wrong'],
+        ['missing provider reference', state.attempts[0], 'provider_order_id', null],
+        ['paid cancellation', state, 'operation', 'cancel'],
+        ['gateway deletion', state, 'operation', 'delete']
+    ]) {
+        await t.test(name + ' is blocked', async () => {
+            const original = object[key];
+            object[key] = value;
+            try {
+                assert.equal((await inspect()).allowed, false);
+            } finally {
+                object[key] = original;
+            }
+        });
+    }
+});

@@ -66,7 +66,10 @@ const gatewayFinancialAvailable = computed(() => {
     data?.available !== true ||
     data.reportingScope !== 'sandbox' ||
     data.environment !== 'sandbox' ||
-    data.provenance !== 'payable_sdk_sandbox' ||
+    ![
+      'payable_sdk_sandbox',
+      'payable_sdk_sandbox,payable_direct_sandbox'
+    ].includes(data.provenance) ||
     data.currency !== 'LKR' ||
     data.dateBasis !== 'original_payment_date' ||
     data.refundBasis !== 'current_recorded_balance' ||

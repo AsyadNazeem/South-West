@@ -7,7 +7,7 @@ async function getVerifiedCollections({
 }) {
     const allowedScopes = {
         synthetic: ['sandbox', 'synthetic_test'],
-        sandbox: ['sandbox', 'payable_sdk_sandbox'],
+        sandbox: ['sandbox', 'payable_sdk_sandbox', 'payable_direct_sandbox'],
         live: ['live', 'live_provider']
     };
 
@@ -17,7 +17,8 @@ async function getVerifiedCollections({
         throw new Error('INVALID_FINANCIAL_REPORT_SCOPE');
     }
 
-    const [environment, provenance] = allowedScopes[scope];
+    const [environment, ...provenances] = allowedScopes[scope];
+    const provenance = provenances.join(',');
     const rows = await sequelize.query(`
         WITH refund_totals AS (
             SELECT
@@ -126,7 +127,7 @@ async function getVerifiedCollections({
                     AND a3.order_id=o.id
                     AND a3.provider='payable'
                     AND a3.environment = ?
-                    AND a3.provenance = ?
+                    AND a3.provenance IN (?)
                 )
             LEFT JOIN refund_totals rt ON rt.attempt_id=a.id
             LEFT JOIN invoices i ON i.id=(
@@ -164,7 +165,7 @@ async function getVerifiedCollections({
     `, {
         replacements: [
             environment,
-            provenance,
+            provenances,
             range.start,
             range.endExclusive
         ],

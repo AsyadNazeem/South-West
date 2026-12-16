@@ -106,14 +106,22 @@ function evaluateGatewayFinancialState({
             .requiresStagingProtection(process.env);
 
         if (staging) {
-            const stagingSettlement =
+            const sdkSettlement =
+                attempt.provenance === 'payable_sdk_sandbox' &&
                 require('../config/payableStagingSdkGate')
                     .payableStagingSdkEnabled(process.env) &&
                 process.env.PAYABLE_SANDBOX_SETTLEMENT_ENABLED === 'true';
 
+            const directSettlement =
+                attempt.provenance === 'payable_direct_sandbox' &&
+                require('../config/payableDirectSettlementGate')
+                    .payableDirectSettlementEnabled(process.env);
+
+            const stagingSettlement =
+                sdkSettlement || directSettlement;
+
             if (verification !== verifiedStaging || !stagingSettlement ||
-                attempt.environment !== 'sandbox' ||
-                attempt.provenance !== 'payable_sdk_sandbox') {
+                attempt.environment !== 'sandbox') {
                 return deny('GATEWAY_ENVIRONMENT_MISMATCH');
             }
         } else if (
