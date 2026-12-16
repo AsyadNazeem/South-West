@@ -78,7 +78,9 @@ function createPayableService({ env = process.env, fetchImpl,
             !/^[A-Za-z0-9._~+/-]+=*$/.test(data.accessToken) ||
             !['number', 'string'].includes(typeof ttl) || !/^\d+$/.test(String(ttl)) ||
             !Number.isSafeInteger(Number(ttl)) || Number(ttl) <= 0 ||
-            (data.environment !== undefined && ![config.environment, config.stage].includes(data.environment))) {
+            (data.environment !== undefined &&
+                !(typeof data.environment === 'string' &&
+                  [config.environment, config.stage].includes(data.environment.toLowerCase())))) {
             throw providerError('INVALID_RESPONSE');
         }
         const expires = start + Math.min(Number(ttl), 300) * 1000;

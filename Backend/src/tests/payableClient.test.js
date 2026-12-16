@@ -98,6 +98,33 @@ for (const status of [404, 401]) {
     });
 }
 
+test('Direct authentication accepts uppercase SANDBOX from PAYable', async () => {
+    const { service, calls } = fixture(() =>
+        Response.json({ ...auth, environment: 'SANDBOX' })
+    );
+
+    assert.equal(await service.authenticateDirect(), auth.accessToken);
+    assert.equal(calls.length, 1);
+});
+
+test('Direct authentication rejects mismatched or malformed environments', async () => {
+    for (const environment of [
+        'LIVE', 'PRO', 'production', 'unknown',
+        ' SANDBOX ', '', null, 123, {}
+    ]) {
+        const { service, calls } = fixture(() =>
+            Response.json({ ...auth, environment })
+        );
+
+        await assert.rejects(
+            service.authenticateDirect(),
+            { code: 'INVALID_RESPONSE' }
+        );
+
+        assert.equal(calls.length, 1);
+    }
+});
+
 test('invalid authentication responses fail closed', async () => {
     for (const response of [new Response('bad JSON'), Response.json(null), Response.json({ ...auth, accessToken: '' }),
         Response.json({ ...auth, expiresIn: 0 }), Response.json({ ...auth, environment: 'live' })]) {
