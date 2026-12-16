@@ -487,3 +487,189 @@ test('Staging Direct diagnostic logger failure preserves original HTTP outcome',
         console.error = originalError;
     }
 });
+
+
+test('Staging Direct transport failure diagnostics distinguish failure stages', async () => {
+    const scenarios = [
+        {
+            name: 'authentication timeout',
+            operation: 'direct_auth',
+            code: 'TIMEOUT',
+            headersReceived: false,
+            httpStatus: null,
+            requests: 1,
+            handler: () => new Promise(() => {})
+        },
+        {
+            name: 'session timeout before headers',
+            operation: 'session_creation',
+            code: 'TIMEOUT',
+            headersReceived: false,
+            httpStatus: null,
+            requests: 2,
+            handler: n => n === 1
+                ? Response.json(auth)
+                : new Promise(() => {})
+        },
+        {
+            name: 'session timeout after headers',
+            operation: 'session_creation',
+            code: 'TIMEOUT',
+            headersReceived: true,
+            httpStatus: 200,
+            requests: 2,
+            handler: n => n === 1
+                ? Response.json(auth)
+                : {
+                    ok: true,
+                    status: 200,
+                    json: () => new Promise(() => {})
+                }
+        },
+        {
+            name: 'session network failure',
+            operation: 'session_creation',
+            code: 'NETWORK_ERROR',
+            headersReceived: false,
+            httpStatus: null,
+            requests: 2,
+            handler: n => {
+                if (n === 1) return Response.json(auth);
+                throw new Error(
+                    'merchant-secret business-secret test@example.org'
+                );
+            }
+        },
+        {
+            name: 'session invalid JSON',
+            operation: 'session_creation',
+            code: 'INVALID_RESPONSE',
+            headersReceived: true,
+            httpStatus: 200,
+            requests: 2,
+            handler: n => n === 1
+                ? Response.json(auth)
+                : new Response(
+                    'merchant-secret business-secret test@example.org',
+                    { status: 200 }
+                )
+        }
+    ];
+
+    const messages = [];
+    const originalError = console.error;
+
+    console.error = (...args) => messages.push(args.join(' '));
+
+    try {
+        for (const scenario of scenarios) {
+            messages.length = 0;
+
+            const { service, calls } = fixture(
+                scenario.handler,
+                {
+                    env: directDiagnosticEnv,
+                    checkout: true,
+                    timeoutMs: 100
+                }
+            );
+
+            await assert.rejects(
+                service.createHostedPaymentSession(input),
+                { code: scenario.code },
+                scenario.name
+            );
+
+            assert.equal(
+                calls.length,
+                scenario.requests,
+                scenario.name
+            );
+
+            assert.equal(messages.length, 1);
+
+            const prefix = 'PAYABLE_DIRECT_DIAG ';
+
+            assert.ok(messages[0].startsWith(prefix));
+
+            const diagnostic = JSON.parse(
+                messages[0].slice(prefix.length)
+            );
+
+            assert.ok(Number.isInteger(diagnostic.elapsedMs));
+            assert.ok(diagnostic.elapsedMs >= 0);
+
+            const { elapsedMs, ...metadata } = diagnostic;
+
+            assert.deepEqual(metadata, {
+                event: scenario.code,
+                operation: scenario.operation,
+                headersReceived: scenario.headersReceived,
+                bodyParsed: false,
+                httpStatus: scenario.httpStatus,
+                ...(scenario.operation === 'session_creation'
+                    ? { merchantInvoiceRef: input.invoiceId }
+                    : {})
+            });
+
+            assert.doesNotMatch(
+                messages[0],
+                /merchant-secret|business-secret|test@example.org/
+            );
+        }
+    } finally {
+        console.error = originalError;
+    }
+});
+
+test('Extended transport diagnostics remain disabled outside staging', async () => {
+    const messages = [];
+    const originalError = console.error;
+
+    console.error = (...args) => messages.push(args.join(' '));
+
+    try {
+        const { service, calls } = fixture(
+            () => new Promise(() => {}),
+            { timeoutMs: 20 }
+        );
+
+        await assert.rejects(
+            service.authenticateDirect(),
+            { code: 'TIMEOUT' }
+        );
+
+        assert.equal(calls.length, 1);
+        assert.equal(messages.length, 0);
+    } finally {
+        console.error = originalError;
+    }
+});
+
+test('Extended diagnostic logger failure preserves timeout outcome', async () => {
+    const originalError = console.error;
+
+    console.error = () => {
+        throw new Error('Synthetic logger failure');
+    };
+
+    try {
+        const { service, calls } = fixture(
+            () => new Promise(() => {}),
+            {
+                env: directDiagnosticEnv,
+                checkout: true,
+                timeoutMs: 20
+            }
+        );
+
+        await assert.rejects(
+            service.authenticateDirect(),
+            { code: 'TIMEOUT' }
+        );
+
+        assert.equal(calls.length, 1);
+    } finally {
+        console.error = originalError;
+    }
+});

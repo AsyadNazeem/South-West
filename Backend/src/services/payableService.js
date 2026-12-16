@@ -82,7 +82,47 @@ function createPayableService({ env = process.env, fetchImpl,
         }
     }
 
+    function reportTransportFailure(url, payload, metadata) {
+        try {
+            if (env.APP_ENV !== 'staging' ||
+                config.environment !== 'sandbox' ||
+                env.PAYABLE_TRANSPORT !== 'direct_api' ||
+                env.PAYABLE_STAGING_DIRECT_API_ENABLED !== 'true' ||
+                env.PAYABLE_LIVE_ENABLED !== 'false') return;
+
+            const operation =
+                url === config.endpoints.directAuth ? 'direct_auth' :
+                url === config.endpoints.session ? 'session_creation' :
+                null;
+
+            if (!operation) return;
+
+            const diagnostic = {
+                event: metadata.code,
+                operation,
+                elapsedMs: metadata.elapsedMs,
+                headersReceived: metadata.headersReceived,
+                bodyParsed: metadata.bodyParsed,
+                httpStatus: metadata.httpStatus
+            };
+
+            if (operation === 'session_creation' &&
+                typeof payload.invoiceId === 'string' &&
+                /^[A-Za-z0-9_.:-]{1,100}$/.test(payload.invoiceId)) {
+                diagnostic.merchantInvoiceRef = payload.invoiceId;
+            }
+
+            console.error(
+                'PAYABLE_DIRECT_DIAG ' + JSON.stringify(diagnostic)
+            );
+        } catch {
+            // Diagnostics must not change payment outcomes.
+        }
+    }
+
     async function post(url, authorization, payload) {
+        const startedAt = require('node:perf_hooks').performance.now();
+        let bodyParsed = false;
         const controller = new AbortController();
         let timer;
         let response;
@@ -105,15 +145,37 @@ function createPayableService({ env = process.env, fetchImpl,
                     await response.body?.cancel();
                     return { httpError: response.status };
                 }
-                return { data: await response.json() };
+                const data = await response.json();
+                bodyParsed = true;
+                return { data };
             })()]).then(result => {
                 if (Object.hasOwn(result, 'httpError')) throw providerError('HTTP_ERROR', result.httpError);
                 return result.data;
             });
         } catch (error) {
-            if (controller.signal.aborted) throw providerError('TIMEOUT');
-            if (response && !response.ok) throw providerError('HTTP_ERROR', response.status);
-            throw providerError(response ? 'INVALID_RESPONSE' : 'NETWORK_ERROR');
+            const code = controller.signal.aborted ? 'TIMEOUT' :
+                response && !response.ok ? 'HTTP_ERROR' :
+                response ? 'INVALID_RESPONSE' : 'NETWORK_ERROR';
+
+            if (code !== 'HTTP_ERROR') {
+                reportTransportFailure(url, payload, {
+                    code,
+                    elapsedMs: Math.round(
+                        require('node:perf_hooks').performance.now() - startedAt
+                    ),
+                    headersReceived: Boolean(response),
+                    bodyParsed,
+                    httpStatus: Number.isInteger(response?.status) &&
+                        response.status >= 100 && response.status <= 599
+                        ? response.status : null
+                });
+            }
+
+            if (code === 'HTTP_ERROR') {
+                throw providerError(code, response.status);
+            }
+
+            throw providerError(code);
         } finally {
             clearTimeout(timer);
         }
