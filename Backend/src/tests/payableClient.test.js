@@ -262,3 +262,228 @@ test('hosted identifiers rejected by the browser are rejected before the attempt
         await assert.rejects(service.createHostedPaymentSession(input), { code: 'INVALID_RESPONSE' });
     }
 });
+
+
+test('Incomplete staging diagnostic configuration remains disabled', async () => {
+    const diagnosticEnv = {
+        ...env,
+        APP_ENV: 'staging',
+        PAYABLE_TRANSPORT: 'direct_api',
+        PAYABLE_STAGING_DIRECT_API_ENABLED: 'true',
+        PAYABLE_LIVE_ENABLED: 'false'
+    };
+
+    // Synthetic configuration cannot satisfy actual staging guards.
+    const { requiresStagingProtection } =
+        require('../config/stagingEnvironment');
+
+    assert.equal(requiresStagingProtection(diagnosticEnv), true);
+
+    const { service, calls } = fixture(assert.fail, {
+        env: diagnosticEnv,
+        checkout: true
+    });
+
+    await assert.rejects(
+        service.createHostedPaymentSession(input),
+        /disabled/
+    );
+
+    assert.equal(calls.length, 0);
+});
+
+test('Direct HTTP failures outside staging remain sanitized and are never retried', async () => {
+    const messages = [];
+    const originalError = console.error;
+
+    console.error = (...args) => messages.push(args.join(' '));
+
+    try {
+        const { service, calls } = fixture(n =>
+            n === 1
+                ? Response.json(auth)
+                : new Response(
+                    'merchant-secret business-secret test@example.org',
+                    {
+                        status: 422,
+                        headers: {
+                            'content-type': 'text/html'
+                        }
+                    }
+                )
+        );
+
+        await assert.rejects(
+            service.createHostedPaymentSession(input),
+            error => {
+                assert.equal(error.code, 'HTTP_ERROR');
+                assert.equal(error.status, 422);
+                assert.doesNotMatch(
+                    inspect(error),
+                    /merchant-secret|business-secret|test@example.org/
+                );
+                return true;
+            }
+        );
+
+        assert.equal(calls.length, 2);
+        assert.equal(messages.length, 0);
+    } finally {
+        console.error = originalError;
+    }
+});
+
+
+const directDiagnosticEnv = {
+    ...env,
+    APP_ENV: 'staging',
+    NODE_ENV: 'production',
+    DB_HOST: 'localhost',
+    DB_PORT: '3306',
+    DB_NAME: 'southwes_staging',
+    DB_USER: 'southwes_stgapp',
+
+    PAYABLE_TRANSPORT: 'direct_api',
+    PAYABLE_ENABLED: 'true',
+    PAYABLE_APPLICATION_ENABLED: 'true',
+    PAYABLE_SDK_ENABLED: 'false',
+    PAYABLE_STAGING_SDK_ENABLED: 'false',
+    PAYABLE_STAGING_DIRECT_API_ENABLED: 'true',
+    PAYABLE_SANDBOX_CHECKOUT_ENABLED: 'true',
+    PAYABLE_SANDBOX_SETTLEMENT_ENABLED: 'false',
+    PAYABLE_TEST_ACTUAL_SETTLEMENT: 'false',
+    PAYABLE_LIVE_ENABLED: 'false',
+    PAYABLE_ADMIN_ENABLED: 'false',
+    SANDBOX_DISABLE_EMAILS: 'true',
+    LOCAL_CARD_PREVIEW: 'false',
+
+    CUSTOMER_APP_URL: 'https://staging.southwest.lk',
+    PUBLIC_API_URL: 'https://api-staging.southwest.lk',
+
+    PAYABLE_ORIGIN_DOMAIN: 'https://staging.southwest.lk',
+    PAYABLE_SANDBOX_CALLBACK_ORIGIN: 'https://staging.southwest.lk',
+    PAYABLE_RETURN_URL: 'https://staging.southwest.lk/payment-result',
+    PAYABLE_WEBHOOK_URL: 'https://api-staging.southwest.lk/api/gateway/webhooks/payment',
+    PAYABLE_LOGO_URL: 'https://staging.southwest.lk/SWLogo.png',
+    PAYABLE_CANCEL_URL: '',
+    PAYABLE_REFUND_WEBHOOK_URL: ''
+};
+
+test('Staging Direct authentication logs only approved HTTP metadata', async () => {
+    const { payableStagingDirectApiEnabled } =
+        require('../config/payableStagingSdkGate');
+
+    assert.equal(
+        payableStagingDirectApiEnabled(directDiagnosticEnv),
+        true
+    );
+
+    const messages = [];
+    const originalError = console.error;
+
+    console.error = (...args) => messages.push(args.join(' '));
+
+    try {
+        const { service, calls } = fixture(() =>
+            Response.json({
+                error: 'business-secret merchant-secret test@example.org'
+            }, { status: 401 }),
+            {
+                env: directDiagnosticEnv,
+                checkout: true
+            }
+        );
+
+        await assert.rejects(
+            service.authenticateDirect(),
+            { code: 'HTTP_ERROR', status: 401 }
+        );
+
+        assert.equal(calls.length, 1);
+        assert.deepEqual(messages, [
+            'PAYABLE_DIRECT_DIAG ' + JSON.stringify({
+                event: 'HTTP_ERROR',
+                operation: 'direct_auth',
+                httpStatus: 401,
+                contentType: 'json'
+            })
+        ]);
+    } finally {
+        console.error = originalError;
+    }
+});
+
+test('Staging Direct session rejection logs correlation without sensitive data', async () => {
+    const messages = [];
+    const originalError = console.error;
+
+    console.error = (...args) => messages.push(args.join(' '));
+
+    try {
+        const { service, calls } = fixture(n =>
+            n === 1
+                ? Response.json(auth)
+                : new Response(
+                    'merchant-secret business-secret test@example.org',
+                    {
+                        status: 422,
+                        headers: {
+                            'content-type': 'text/html; charset=utf-8'
+                        }
+                    }
+                ),
+            {
+                env: directDiagnosticEnv,
+                checkout: true
+            }
+        );
+
+        await assert.rejects(
+            service.createHostedPaymentSession(input),
+            { code: 'HTTP_ERROR', status: 422 }
+        );
+
+        assert.equal(calls.length, 2);
+
+        assert.deepEqual(messages, [
+            'PAYABLE_DIRECT_DIAG ' + JSON.stringify({
+                event: 'HTTP_ERROR',
+                operation: 'session_creation',
+                httpStatus: 422,
+                contentType: 'html',
+                merchantInvoiceRef: input.invoiceId
+            })
+        ]);
+    } finally {
+        console.error = originalError;
+    }
+});
+
+test('Staging Direct diagnostic logger failure preserves original HTTP outcome', async () => {
+    const originalError = console.error;
+
+    console.error = () => {
+        throw new Error('Synthetic logger failure');
+    };
+
+    try {
+        const { service, calls } = fixture(n =>
+            n === 1
+                ? Response.json(auth)
+                : Response.json({}, { status: 503 }),
+            {
+                env: directDiagnosticEnv,
+                checkout: true
+            }
+        );
+
+        await assert.rejects(
+            service.createHostedPaymentSession(input),
+            { code: 'HTTP_ERROR', status: 503 }
+        );
+
+        assert.equal(calls.length, 2);
+    } finally {
+        console.error = originalError;
+    }
+});

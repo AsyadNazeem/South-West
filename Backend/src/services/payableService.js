@@ -31,6 +31,57 @@ function createPayableService({ env = process.env, fetchImpl,
         if (!config.refundWebhookUrl) throw new Error('PAYable refund webhook is not configured');
     }
 
+    function reportHttpFailure(url, response, payload) {
+        if (env.APP_ENV !== 'staging' ||
+            config.environment !== 'sandbox' ||
+            env.PAYABLE_TRANSPORT !== 'direct_api' ||
+            env.PAYABLE_STAGING_DIRECT_API_ENABLED !== 'true' ||
+            env.PAYABLE_LIVE_ENABLED !== 'false') return;
+
+        const operation =
+            url === config.endpoints.directAuth ? 'direct_auth' :
+            url === config.endpoints.session ? 'session_creation' :
+            null;
+
+        if (!operation) return;
+
+        try {
+            const rawType = response.headers?.get('content-type') || '';
+            const mime = rawType.split(';')[0].trim().toLowerCase();
+
+            const contentType =
+                mime === 'application/json' ||
+                mime === 'application/problem+json' ? 'json' :
+                mime === 'text/html' ? 'html' :
+                mime === 'text/plain' ? 'text' : 'other';
+
+            const httpStatus =
+                Number.isInteger(response.status) &&
+                response.status >= 100 &&
+                response.status <= 599
+                    ? response.status : null;
+
+            const diagnostic = {
+                event: 'HTTP_ERROR',
+                operation,
+                httpStatus,
+                contentType
+            };
+
+            if (operation === 'session_creation' &&
+                typeof payload.invoiceId === 'string' &&
+                /^[A-Za-z0-9_.:-]{1,100}$/.test(payload.invoiceId)) {
+                diagnostic.merchantInvoiceRef = payload.invoiceId;
+            }
+
+            console.error(
+                'PAYABLE_DIRECT_DIAG ' + JSON.stringify(diagnostic)
+            );
+        } catch {
+            // Diagnostics must not change payment outcomes.
+        }
+    }
+
     async function post(url, authorization, payload) {
         const controller = new AbortController();
         let timer;
@@ -50,6 +101,7 @@ function createPayableService({ env = process.env, fetchImpl,
                 });
                 if (response.redirected) throw providerError('INVALID_RESPONSE');
                 if (!response.ok) {
+                    reportHttpFailure(url, response, payload);
                     await response.body?.cancel();
                     return { httpError: response.status };
                 }
