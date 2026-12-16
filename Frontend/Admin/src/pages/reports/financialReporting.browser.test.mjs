@@ -311,7 +311,7 @@ test('compiled gateway financial reporting', options, async t => {
   await category('Payments')
 
   // FR-01: All six financial metrics.
-  await panel.getByText('SDK Sandbox', {
+  await panel.getByText('PAYable Sandbox', {
     exact: true
   }).waitFor()
 

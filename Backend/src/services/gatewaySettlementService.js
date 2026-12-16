@@ -98,8 +98,9 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
         environment: config.environment
     });
 
-    // Live settlement remains blocked pending acceptance.
-    if (live && !isolatedLive) {
+    // The production gate is independent of the isolated live simulation.
+    if (live && !isolatedLive &&
+        (simulateDirectApi || !payableLiveSettlementEnabled(env))) {
         throw new Error('LIVE_SETTLEMENT_NOT_ACCEPTED');
     }
     const actualSandboxEnabled = payableSandboxSettlementEnabled(env);
@@ -261,7 +262,9 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
         if (staging && !actualSandboxEnabled && !actualDirectEnabled) {
             throw new Error('STAGING_SETTLEMENT_DISABLED');
         }
-        if (actualDirectEnabled) {
+        if (live && !isolatedLive) {
+            await verifyPayableLiveDatabaseIdentity(sequelize, env);
+        } else if (actualDirectEnabled) {
             await verifyTransaction();
         } else if (actualSandboxEnabled) {
             await verifySandboxDatabaseIdentity(sequelize, env);

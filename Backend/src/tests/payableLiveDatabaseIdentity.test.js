@@ -56,6 +56,7 @@ test('verifies identity using the supplied transaction', async () => {
         }
     };
 
+    transaction.sequelize = sequelize;
     assert.equal(
         await verifyPayableLiveDatabaseIdentity(
             sequelize, env, transaction
@@ -112,4 +113,12 @@ test('rejects unsafe configuration before querying', async () => {
     );
 
     assert.equal(calls, 0);
+});
+
+test('rejects foreign or finished live transactions before querying', async () => {
+    const sequelize = { query: assert.fail };
+    for (const transaction of [{}, { sequelize, finished: 'commit' }]) {
+        await assert.rejects(verifyPayableLiveDatabaseIdentity(sequelize, env, transaction),
+            /LIVE_DATABASE_TRANSACTION_MISMATCH/);
+    }
 });

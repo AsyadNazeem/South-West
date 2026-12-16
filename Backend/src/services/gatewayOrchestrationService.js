@@ -53,17 +53,15 @@ function createGatewayOrchestration({
     const useSdk = payableTransport(env) === 'jsdk';
     const live = config.environment === 'live';
 
-    // Live dispatch remains blocked until database identity
-    // and production lifecycle acceptance are implemented.
-    if (live) {
-        throw new Error('LIVE_DATABASE_IDENTITY_NOT_ACCEPTED');
+    if (live && (staging || useSdk)) {
+        throw new Error('LIVE_TRANSPORT_NOT_AUTHORIZED');
     }
     const genuineDirect = !useSdk && staging &&
         require('../config/payableStagingSdkGate').payableStagingDirectApiEnabled(env);
-    const replacementEnabled = allowSyntheticReplacement && !useSdk && !staging &&
+    const replacementEnabled = allowSyntheticReplacement && !live && !useSdk && !staging &&
         fetchImpl !== globalThis.fetch && isolatedReplacementEnabled(env);
 
-    if ((staging && !useSdk && !genuineDirect) || (!staging && !useSdk && fetchImpl === globalThis.fetch)) {
+    if ((staging && !useSdk && !genuineDirect) || (!live && !staging && !useSdk && fetchImpl === globalThis.fetch)) {
         throw new Error('STAGING_SDK_REQUIRED');
     }
 
@@ -232,7 +230,7 @@ function createGatewayOrchestration({
         if (logo.protocol !== 'https:' ||
             logo.username || logo.password || logo.hash ||
             logo.origin !== config.originDomain || logo.search ||
-            (staging && input.logoUrl !== env.PAYABLE_LOGO_URL)) {
+            ((staging || live) && input.logoUrl !== env.PAYABLE_LOGO_URL)) {
             throw new Error('Invalid session logo URL');
         }
 
@@ -247,7 +245,7 @@ function createGatewayOrchestration({
         if (replacementEnabled) {
             await require('./gatewaySettlementService').assertDisposableDatabase(sequelize);
         }
-        if (genuineDirect) {
+        if (genuineDirect || live) {
             require('./gatewaySessionCrypto').readKey(env);
         }
 
@@ -281,7 +279,7 @@ function createGatewayOrchestration({
                 : await client.createHostedPaymentSession(sessionInput);
 
             // uid is not assumed to be a settlement order ID.
-            if (genuineDirect) {
+            if (genuineDirect || live) {
                 const persisted = await lifecycle.persistDirectSession(
                     attempt.id, session, env
                 );

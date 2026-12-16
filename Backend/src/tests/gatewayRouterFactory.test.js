@@ -116,13 +116,10 @@ test('admin router uses existing payment permission', () => {
     ]);
 });
 
-test('admin activation is independent of provider credentials', () => {
+test('admin activation is independent of provider credentials but requires production configuration', () => {
+    const { liveEnv } = require('./fixtures/payableLiveFixture');
     const result = createGatewayRouters({
-        env: {
-            NODE_ENV: 'production',
-            PAYABLE_ENABLED: 'false',
-            PAYABLE_ADMIN_ENABLED: 'true'
-        },
+        env: liveEnv({ PAYABLE_ENABLED: 'false', PAYABLE_ADMIN_ENABLED: 'true' }),
         models: {},
         authenticate(req, res, next) {
             next();
@@ -134,4 +131,31 @@ test('admin activation is independent of provider credentials', () => {
 
     assert.equal(result.adminEnabled, true);
     assert.equal(result.customerEnabled, false);
+});
+
+test('production admin refuses an unknown database configuration', () => {
+    const { liveEnv } = require('./fixtures/payableLiveFixture');
+    const result = createGatewayRouters({
+        env: liveEnv({ DB_NAME: 'unexpected', PAYABLE_ENABLED: 'false', PAYABLE_ADMIN_ENABLED: 'true' }),
+        models: {}
+    });
+    assert.equal(result.adminEnabled, false);
+});
+
+test('live processing remains mounted with new checkout disabled', () => {
+    const { liveEnv } = require('./fixtures/payableLiveFixture');
+    const result = createGatewayRouters({
+        env: liveEnv({ PAYABLE_LIVE_CHECKOUT_ENABLED: 'false' }),
+        models: { sequelize: {} },
+        customerAuth(req, res, next) { next(); }
+    });
+    assert.equal(result.customerEnabled, true);
+    const availability = result.customer.stack.find(layer => layer.route?.path === '/availability');
+    assert.ok(availability);
+    let data;
+    const res = { set() { return this; }, json(value) { data = value; } };
+    availability.route.stack[0].handle({}, res);
+    assert.deepEqual(data, { card: false });
+    assert.ok(result.customer.stack.some(layer => layer.route?.path === '/webhooks/payment'));
+    assert.ok(result.customer.stack.some(layer => layer.route?.path === '/customer/orders/:orderId/status'));
 });

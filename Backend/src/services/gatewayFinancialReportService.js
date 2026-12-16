@@ -3,7 +3,7 @@
 const { QueryTypes } = require('sequelize');
 
 async function getVerifiedCollections({
-    sequelize, range, scope
+    sequelize, range, scope, transaction
 }) {
     const allowedScopes = {
         synthetic: ['sandbox', 'synthetic_test'],
@@ -41,6 +41,17 @@ async function getVerifiedCollections({
                     WHEN a.id IS NOT NULL
                     AND a.status='confirmed'
                     AND a.currency='LKR'
+                    ${scope === 'live' ? `AND EXISTS (
+                        SELECT 1 FROM gateway_payment_evidence e
+                        WHERE e.provider=a.provider AND e.environment=a.environment
+                        AND BINARY e.merchant_invoice_ref=BINARY a.merchant_invoice_ref
+                        AND BINARY e.provider_order_id=BINARY a.provider_order_id
+                        AND BINARY e.provider_transaction_id=BINARY a.provider_transaction_id
+                        AND e.status='settled' AND e.signed_status_code='1'
+                        AND e.currency=a.currency
+                        AND e.signed_amount REGEXP '^0*[0-9]{1,13}([.][0-9]{1,2})?$'
+                        AND CAST(e.signed_amount AS DECIMAL(15,2))=a.expected_amount
+                    )` : ''}
                     AND a.expected_amount=p.amount
                     AND p.amount=o.total_amount
                     AND p.amount>0
@@ -169,7 +180,8 @@ async function getVerifiedCollections({
             range.start,
             range.endExclusive
         ],
-        type: QueryTypes.SELECT
+        type: QueryTypes.SELECT,
+        ...(transaction ? { transaction } : {})
     });
 
     const row = rows[0];

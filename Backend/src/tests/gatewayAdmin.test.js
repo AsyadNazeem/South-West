@@ -414,7 +414,7 @@ test('invalid queue filters never query database', async () => {
     }
 });
 
-async function httpFixture(t, enabled = true) {
+async function httpFixture(t, enabled = true, liveOperationsOnly = false) {
     const calls = [];
 
     const service = {
@@ -446,6 +446,7 @@ async function httpFixture(t, enabled = true) {
     app.use(createGatewayAdminRouter({
         enabled,
         terminalRecoveryEnabled: true,
+        liveOperationsOnly,
         service,
         authenticate(req, res, next) {
             if (!req.get('Authorization')) {
@@ -922,4 +923,22 @@ test('terminal release authorizes only payment operators and takes identity from
         method: 'POST', headers: { Authorization: 'admin' }, body: '{"adminId":99,"outcome":"irreversible_failure"}'
     })).status, 200);
     assert.deepEqual(f.calls, [['terminal', { digest, adminId: 17 }]]);
+});
+
+test('live admin allows scoped reads but blocks financial mutations', async t => {
+    const f = await httpFixture(t, true, true);
+    const headers = { Authorization: 'admin' };
+    assert.equal((await f.request('/payments/1', { headers })).status, 200);
+    assert.equal((await f.request('/reconciliation?environment=live', { headers })).status, 200);
+    assert.equal((await f.request('/reconciliation?environment=sandbox', { headers })).status, 400);
+    for (const path of [
+        '/payment-evidence/' + 'a'.repeat(64) + '/recover',
+        '/payment-evidence/' + 'a'.repeat(64) + '/release-terminal-failure',
+        '/refund-workflow/payments/1',
+        '/notification-retries/1'
+    ]) {
+        const response = await f.request(path, { method: 'POST', headers });
+        assert.equal(response.status, 403);
+        assert.equal((await response.json()).code, 'GATEWAY_LIVE_FINANCIAL_ACTION_DISABLED');
+    }
 });

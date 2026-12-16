@@ -38,14 +38,16 @@ const tableColumns = {
 }
 export function useGatewayOperations(sectionName) {
 const section = computed(() => sectionName)
-const columns = computed(() => tableColumns[section.value] ?? [])
+const liveScope = globalThis.location?.origin === 'https://admin.southwest.lk'
+const columns = computed(() => (tableColumns[section.value] ?? [])
+  .filter(key => !liveScope || !['signedDecline', 'terminalOutcome'].includes(key)))
 const refundStatuses = ['pending', 'unknown', 'completed', 'failed', 'cancelled']
 const supportsBacklog = computed(() => backlogSections.includes(section.value))
 const sectionFilters = computed(() => section.value === 'unresolved' ? {
-  ...filterSelects, environment: ['sandbox', 'unclassified'], inactivity: ['inactive', 'recent'],
+  ...filterSelects, environment: liveScope ? ['live', 'unclassified'] : ['sandbox', 'unclassified'], inactivity: ['inactive', 'recent'],
   reservationState: ['none', 'reserved', 'released', 'consumed', 'mixed'], age: Object.keys(ageLabels),
-  provenance: ['payable_sdk_sandbox', 'payable_direct_sandbox', 'synthetic_test', 'legacy_unknown', 'unclassified']
-} : filterSelects)
+  provenance: liveScope ? ['live_provider', 'unclassified'] : ['payable_sdk_sandbox', 'payable_direct_sandbox', 'synthetic_test', 'legacy_unknown', 'unclassified']
+} : liveScope ? { ...filterSelects, provenance: ['live_provider'] } : filterSelects)
 const advanced = computed(() => !['overview', 'audit', 'integration'].includes(section.value))
 const canReview = computed(() => hasPermission('payments.update'))
 const result = ref(null)
@@ -146,11 +148,11 @@ function closeDetail() {
   detailLoading.value = false
 }
 async function openPayment(row) {
-  if (section.value === 'notifications') {
+  if (section.value === 'notifications' && !liveScope) {
     notificationPaymentId.value = String(row.paymentId)
     return
   }
-  if (section.value === 'refunds') refundPaymentId.value = String(row.paymentId)
+  if (section.value === 'refunds' && !liveScope) refundPaymentId.value = String(row.paymentId)
   const sequence = ++detailRequest
   detail.value = null
   detailError.value = ''
@@ -199,7 +201,7 @@ onBeforeUnmount(() => {
 })
 
 return {
-  section, columns, refundStatuses, supportsBacklog,
+  section, columns, refundStatuses, supportsBacklog, liveScope,
   sectionFilters, advanced, canReview, filterLabels,
   result, error, loading, filters, page,
   refundPaymentId, notificationPaymentId,

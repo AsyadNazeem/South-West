@@ -265,3 +265,27 @@ test('service exposes no financial mutation operation', () => {
 
     assert.equal(Object.isFrozen(service), true);
 });
+
+test('live journal accepts only payment evidence on a verified transaction', async () => {
+    const { liveEnv, identity } = require('./fixtures/payableLiveFixture');
+    const calls = [];
+    const db = { async query(sql, options) {
+        calls.push({ sql, options });
+        if (sql.includes('CURRENT_USER')) return [[identity], {}];
+        if (sql.includes('SELECT id')) return [{ id: 1 }];
+        return [];
+    } };
+    const tx = { sequelize: db };
+    const journal = createGatewayReconciliation({
+        enabled: true, environment: 'live', env: liveEnv(), sequelize: db
+    });
+    assert.equal((await journal.record(input({ transaction: tx }))).status, 'needs_reconciliation');
+    assert.equal(calls.length, 3);
+    assert.equal(calls[1].options.replacements.environment, 'live');
+    assert.ok(calls.every(call => call.options.transaction === tx));
+    await assert.rejects(journal.record(input({ kind: 'refund', transaction: tx })),
+        { code: 'RECONCILIATION_UNAVAILABLE' });
+    await assert.rejects(journal.record(input({ transaction: {} })),
+        { code: 'RECONCILIATION_UNAVAILABLE' });
+    assert.equal(calls.length, 3);
+});

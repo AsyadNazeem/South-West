@@ -16,6 +16,8 @@ const integrationLabels = {
   application: 'Application environment', environment: 'Gateway environment', transport: 'Selected transport',
   applicationEnabled: 'Gateway application flags enabled', sandboxCheckoutFlag: 'Sandbox checkout flag',
   sandboxSettlementFlag: 'Sandbox settlement flag', livePaymentFlag: 'Live payment flag',
+  liveCheckoutConfigured: 'Live checkout configured', liveSettlementConfigured: 'Live settlement configured',
+  liveOutboxConfigured: 'Live invoice delivery configured',
   merchantCredentialsPresent: 'Merchant credentials present', businessCredentialsPresent: 'Business credentials present',
   returnOrigin: 'Return origin', webhookOrigin: 'Webhook origin', workerRegistered: 'Notification worker registered',
   externalTransportRegistered: 'External transport registered', authoritativeInquiryAvailable: 'Authoritative provider inquiry'

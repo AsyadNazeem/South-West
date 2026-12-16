@@ -9,7 +9,8 @@ function createGatewayAdminRouter({
     enabled = false,
     terminalRecoveryEnabled = false,
     terminalRecoveryOnly = false,
-    stagingReadOnly = false
+    stagingReadOnly = false,
+    liveOperationsOnly = false
 } = {}) {
     const router = express.Router();
 
@@ -79,7 +80,7 @@ function createGatewayAdminRouter({
         });
     }
 
-    if (terminalRecoveryEnabled) {
+    if (terminalRecoveryEnabled && !liveOperationsOnly) {
         router.post(
             '/payment-evidence/:digest/release-terminal-failure',
             requirePermission('payments.update'),
@@ -96,7 +97,7 @@ function createGatewayAdminRouter({
         );
     }
 
-    if (stagingReadOnly) {
+    if (stagingReadOnly || liveOperationsOnly) {
         const sections = new Set([
             'overview',
             'transactions',
@@ -135,8 +136,35 @@ function createGatewayAdminRouter({
             }
         });
 
+        if (liveOperationsOnly) {
+            router.get('/payments/:paymentId', async (req, res) => {
+                try {
+                    return res.json(await service.getPaymentOverview(req.params.paymentId));
+                } catch (error) { return handleError(res, error); }
+            });
+            router.get('/reconciliation', async (req, res) => {
+                try {
+                    const raw = req.query.limit ?? '50';
+                    if ((req.query.environment ?? 'live') !== 'live' ||
+                        typeof raw !== 'string' || !/^[1-9][0-9]{0,2}$/.test(raw)) {
+                        return res.status(400).json({ code: 'INVALID_FILTER' });
+                    }
+                    return res.json(await service.getReconciliationQueue({
+                        environment: 'live', limit: Number(raw)
+                    }));
+                } catch (error) { return handleError(res, error); }
+            });
+            router.post('/operations/reconciliation/:caseId/review',
+                requirePermission('payments.update'), async (req, res) => {
+                    try {
+                        return res.json(await service.operations.review(
+                            req.params.caseId, req.user?.id, req.body
+                        ));
+                    } catch (error) { return handleError(res, error); }
+                });
+        }
         router.use((_req, res) => res.status(403).json({
-            code: 'GATEWAY_STAGING_READ_ONLY'
+            code: liveOperationsOnly ? 'GATEWAY_LIVE_FINANCIAL_ACTION_DISABLED' : 'GATEWAY_STAGING_READ_ONLY'
         }));
 
         return router;

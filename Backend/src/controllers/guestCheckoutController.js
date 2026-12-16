@@ -1297,6 +1297,10 @@ async function checkoutGuest(req, res) {
         }
 
         transaction = await sequelize.transaction();
+        if (paymentMethod === 'card' && process.env.PAYABLE_ENVIRONMENT === 'live') {
+            await require('../config/payableLiveDatabaseIdentity')
+                .verifyPayableLiveDatabaseIdentity(sequelize, process.env, transaction);
+        }
 
         const session = await GuestCheckoutSession.findOne({
             where: {

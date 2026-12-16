@@ -220,3 +220,41 @@ test('supervised worker requires explicit transport and finishes the claimed eve
     }), 'stopped');
     assert.equal(f.final()[0], 'sent');
 });
+
+test('production-shaped claim scopes live rows and never replays uncertain SMTP', async () => {
+    const { liveEnv, identity } = require('./fixtures/payableLiveFixture');
+    const original = process.env;
+    process.env = liveEnv();
+    try {
+        const calls = [];
+        const tx = {};
+        let final;
+        const db = {
+            async transaction(fn) { return fn(tx); },
+            async query(sql, options) {
+                calls.push({ sql, options });
+                if (sql.includes('CURRENT_USER')) return [[identity], {}];
+                if (sql.includes('SELECT payment_id')) {
+                    assert.match(sql, /a.environment='live'/);
+                    assert.match(sql, /a.provenance='live_provider'/);
+                    return [{ payment_id: '10', invoice_id: '20', attempts: 1, status: 'pending' }];
+                }
+                if (sql.includes('sent_at=IF')) {
+                    final = options.replacements;
+                    assert.equal(options.transaction, tx);
+                    return [undefined, 1];
+                }
+                return [];
+            }
+        };
+        tx.sequelize = db;
+        assert.equal(await deliverNext({
+            sequelize: db, liveOnly: true, deduplicates: true,
+            transport: async () => { throw new Error('Unknown acceptance'); }
+        }), 'failed');
+        assert.equal(final[3], 'acceptance_unknown');
+        assert.equal(calls.filter(call => call.sql.includes('CURRENT_USER')).length, 3);
+    } finally {
+        process.env = original;
+    }
+});

@@ -128,8 +128,9 @@ function fixture(options = {}) {
                 status: 'PENDING',
                 uid: 'session-ref',
                 statusIndicator: 'indicator',
-                paymentPage: origin +
-                    '/ipg/sandbox/?uid=session-ref'
+                paymentPage: options.env?.PAYABLE_ENVIRONMENT === 'live'
+                    ? 'https://ipgpayment.payable.lk/ipg/pro/?uid=session-ref'
+                    : origin + '/ipg/sandbox/?uid=session-ref'
             });
         }
     });
@@ -413,4 +414,42 @@ test('staging Direct dispatch checks runtime database identity and persists sepa
     await assert.rejects(wrongDb.run(), /STAGING_DATABASE_IDENTITY_MISMATCH/);
     assert.equal(wrongDb.calls.length, 0);
     assert.equal(wrongDb.attempt(), undefined);
+});
+
+test('production-shaped mock persists encrypted live session and refuses redispatch', async () => {
+    const { liveEnv, identity } = require('./fixtures/payableLiveFixture');
+    const configuration = liveEnv();
+    const f = fixture({
+        env: configuration,
+        customerDetails: { ...customerDetails, logoUrl: configuration.PAYABLE_LOGO_URL },
+        database: { async query(sql) {
+            assert.match(sql, /CURRENT_USER/);
+            return [[identity], {}];
+        } }
+    });
+    assert.equal((await f.run()).status, 'awaiting_payment');
+    assert.equal(f.attempt().provenance, 'live_provider');
+    assert.equal(f.attempt().environment, 'live');
+    assert.equal(f.attempt().provider_order_id, undefined);
+    assert.equal(f.attempt().provider_session_uid, 'session-ref');
+    assert.equal(require('../services/gatewaySessionCrypto').decryptIndicator(
+        f.attempt().provider_status_indicator, 'payable:live:1:session-ref', configuration), 'indicator');
+    assert.equal(f.calls.length, 2);
+    assert.equal(f.calls[1].url, 'https://ipgpayment.payable.lk/ipg/pro/direct-api');
+    assert.equal(f.payment.payment_status, 'pending');
+    await assert.rejects(f.run(), /Existing attempt/);
+    assert.equal(f.calls.length, 2);
+});
+
+test('production-shaped mock with wrong runtime identity does not reserve or dispatch', async () => {
+    const { liveEnv, identity } = require('./fixtures/payableLiveFixture');
+    const configuration = liveEnv();
+    const f = fixture({
+        env: configuration,
+        customerDetails: { ...customerDetails, logoUrl: configuration.PAYABLE_LOGO_URL },
+        database: { async query() { return [[{ ...identity, database_name: 'wrong' }], {}]; } }
+    });
+    await assert.rejects(f.run(), /LIVE_DATABASE_IDENTITY_MISMATCH/);
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.attempt(), undefined);
 });

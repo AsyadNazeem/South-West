@@ -10,6 +10,7 @@ function createGatewayApplicationRouter({
     customerAuth,
     enabled = false,
     stagingAvailability = false,
+    checkoutEnabled = enabled,
     requestLimit = 60,
     recoveryIssueLimit = 10
 } = {}) {
@@ -17,7 +18,7 @@ function createGatewayApplicationRouter({
 
     if (stagingAvailability) {
         router.get('/availability', (_req, res) => {
-            res.set('Cache-Control', 'no-store').json({ card: enabled === true });
+            res.set('Cache-Control', 'no-store').json({ card: enabled === true && checkoutEnabled === true });
         });
     }
 

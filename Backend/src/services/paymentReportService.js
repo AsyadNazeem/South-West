@@ -7,20 +7,31 @@ const {
 } = require('./gatewayFinancialReportService');
 
 async function gatewayCollections(range) {
+    const live = process.env.NODE_ENV === 'production' &&
+        !require('../config/stagingEnvironment').requiresStagingProtection(process.env);
+    const scope = live ? 'live' : 'sandbox';
+    const sequelize = Payment.sequelize;
     try {
-        const result = await getVerifiedCollections({
-            sequelize: Payment.sequelize,
-            range,
-            scope: 'sandbox'
-        });
+        const result = live
+            ? await sequelize.transaction(async transaction => {
+                await require('../config/payableLiveDatabaseIdentity')
+                    .verifyPayableLiveDatabaseIdentity(sequelize, process.env, transaction);
+                return getVerifiedCollections({ sequelize, range, scope, transaction });
+            })
+            : await getVerifiedCollections({ sequelize, range, scope });
 
         return {
             available: true,
             ...result,
-            verificationBasis: 'internal_record_consistency',
-            note: 'SDK sandbox records only. Internal consistency is not bank settlement. Review provider evidence discrepancies separately.'
+            verificationBasis: live ? 'signed_evidence_and_internal_consistency' : 'internal_record_consistency',
+            note: live
+                ? 'Live PAYable records with stored signed success evidence and internal consistency. Not independently verified bank settlement.'
+                : 'SDK and Direct API sandbox records only. Internal consistency is not bank settlement. Review provider evidence discrepancies separately.'
         };
     } catch (error) {
+        if (live && /^LIVE_DATABASE_/.test(error.message)) {
+            return { available: false, reportingScope: scope, reason: 'REPORTING_DATABASE_UNAVAILABLE' };
+        }
         if (error.original?.code !== 'ER_NO_SUCH_TABLE' &&
             error.original?.code !== 'ER_BAD_FIELD_ERROR') {
             throw error;
@@ -28,7 +39,7 @@ async function gatewayCollections(range) {
 
         return {
             available: false,
-            reportingScope: 'sandbox',
+            reportingScope: scope,
             reason: 'REPORTING_SCHEMA_UNAVAILABLE'
         };
     }

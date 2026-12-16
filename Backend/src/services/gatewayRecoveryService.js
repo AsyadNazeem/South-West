@@ -46,7 +46,8 @@ function digest(token) {
 function createGatewayRecovery({
     models,
     enabled = false,
-    now = Date.now
+    now = Date.now,
+    verifyTransaction
 } = {}) {
     if (enabled !== true || !models?.sequelize) {
         throw recoveryError();
@@ -68,6 +69,7 @@ function createGatewayRecovery({
         try {
             return await sequelize.transaction(
                 async transaction => {
+                    if (verifyTransaction) await verifyTransaction(transaction);
                     const order = await Order.findByPk(
                         orderId,
                         {

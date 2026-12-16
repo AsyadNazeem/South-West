@@ -57,18 +57,33 @@ async function attemptDelivery(transport, payload, timeoutMs) {
     }
 }
 
-async function deliverNext({ sequelize, transport, deduplicates = false, policy }) {
+async function deliverNext({ sequelize, transport, deduplicates = false, policy, liveOnly = false }) {
     if (typeof transport !== 'function') return 'disabled';
+    const verifyLive = async transaction => {
+        if (!require('../config/payableLiveGate').payableLiveOutboxEnabled()) {
+            throw new Error('LIVE_OUTBOX_DISABLED');
+        }
+        await require('../config/payableLiveDatabaseIdentity')
+            .verifyPayableLiveDatabaseIdentity(sequelize, process.env, transaction);
+    };
+    if (liveOnly) await verifyLive();
 
     const { maxAttempts, baseDelaySeconds, timeoutMs } = deliveryPolicy(policy);
-    const canReplay = deduplicates === true;
+    const canReplay = !liveOnly && deduplicates === true;
     const token = randomUUID();
     const row = await sequelize.transaction(async transaction => {
+        if (liveOnly) await verifyLive(transaction);
         const [next] = await sequelize.query(`
             SELECT payment_id, invoice_id, attempts, status, manual_retry_attempt
             FROM gateway_payment_outbox
             WHERE status IN ('pending','processing')
               AND available_at <= CURRENT_TIMESTAMP(3)
+              ${liveOnly ? `AND EXISTS (
+                SELECT 1 FROM gateway_payment_attempts a
+                WHERE a.payment_id=gateway_payment_outbox.payment_id
+                  AND a.provider='payable' AND a.environment='live'
+                  AND a.provenance='live_provider'
+              )` : ''}
             ORDER BY available_at, payment_id
             LIMIT 1 FOR UPDATE SKIP LOCKED`,
         { type: QueryTypes.SELECT, transaction });
@@ -119,7 +134,7 @@ async function deliverNext({ sequelize, transport, deduplicates = false, policy 
         (category !== 'acceptance_unknown' || canReplay);
     const status = !category ? 'sent' : retryable && attempts < row.attemptLimit ? 'pending' : 'failed';
     const delay = Math.min(3600, baseDelaySeconds * 2 ** (attempts - 1));
-    const [, affected] = await sequelize.query(`
+    const finalize = transaction => sequelize.query(`
         UPDATE gateway_payment_outbox
         SET status=?, sent_at=IF(?='sent', CURRENT_TIMESTAMP(3), NULL),
             available_at=TIMESTAMPADD(SECOND, ?, CURRENT_TIMESTAMP(3)),
@@ -128,8 +143,19 @@ async function deliverNext({ sequelize, transport, deduplicates = false, policy 
         WHERE payment_id=? AND status='processing' AND claim_token=?`,
     {
         replacements: [status, status, status === 'pending' ? delay : 0, category, reference, row.payment_id, token],
-        type: QueryTypes.UPDATE
+        type: QueryTypes.UPDATE,
+        ...(transaction ? { transaction } : {})
     });
+    const [, affected] = liveOnly
+        ? await sequelize.transaction(async transaction => {
+            if (!require('../config/payableLiveGate').payableLiveOutboxEnabled()) {
+                // A lost lease must never cause an uncertain SMTP delivery to be replayed.
+                throw new Error('LIVE_OUTBOX_DISABLED');
+            }
+            await verifyLive(transaction);
+            return finalize(transaction);
+        })
+        : await finalize();
 
     if (!affected) return 'lease_lost';
     return status === 'pending' ? 'retry' : status;
@@ -168,12 +194,23 @@ async function readDeliveryData(read) {
     }
 }
 
-async function checkPaymentOutcome(models, order, payment, transaction) {
+async function checkPaymentOutcome(models, order, payment, transaction, requiredEnvironment) {
     const attempts = await models.GatewayPaymentAttempt.findAll({
         where: { [Op.or]: [{ order_id: order.id }, { payment_id: payment.id }] }, limit: 2, transaction
     });
     const [attempt] = attempts;
-    if (attempts.length === 1 && attempt.provenance === 'synthetic_test') {
+    const live = attempts.length === 1 && attempt.environment === 'live' &&
+        attempt.provenance === 'live_provider';
+    if (requiredEnvironment === 'live' && !live) {
+        throw new DeliveryFailure('financial_state_conflict');
+    }
+    if (live) {
+        if (!require('../config/payableLiveGate').payableLiveOutboxEnabled()) {
+            throw new DeliveryFailure('financial_state_conflict');
+        }
+        await require('../config/payableLiveDatabaseIdentity')
+            .verifyPayableLiveDatabaseIdentity(models.sequelize, process.env, transaction);
+    } else if (attempts.length === 1 && attempt.provenance === 'synthetic_test') {
         if (process.env.NODE_ENV !== 'test' || process.env.GATEWAY_DISPOSABLE_TEST_RUNNER !== 'true' ||
             requiresStagingProtection()) throw new DeliveryFailure('financial_state_conflict');
         await require('./gatewaySettlementService').assertDisposableDatabase(models.sequelize);
@@ -181,13 +218,14 @@ async function checkPaymentOutcome(models, order, payment, transaction) {
         throw new DeliveryFailure('financial_state_conflict');
     }
     const outcome = await readPaymentOutcome({
-        sequelize: models.sequelize, order, payment, attempts, transaction, staging: requiresStagingProtection()
+        sequelize: models.sequelize, order, payment, attempts, transaction,
+        staging: requiresStagingProtection(), environment: live ? 'live' : 'sandbox'
     });
     if (outcome.gatewayStatus !== 'confirmed' || outcome.reconciliationRequired) return outcome;
 
     const [evidence] = await models.sequelize.query(`
         SELECT id FROM gateway_payment_evidence
-        WHERE provider='payable' AND environment='sandbox' AND status='settled'
+        WHERE provider='payable' AND environment=:environment AND status='settled'
           AND merchant_invoice_ref=:merchantReference AND provider_order_id=:providerOrder
           AND provider_transaction_id=:providerTransaction AND currency='LKR'
           AND (signed_status_code='1' OR (:synthetic = 1 AND signed_status_code='9001'))
@@ -196,6 +234,7 @@ async function checkPaymentOutcome(models, order, payment, transaction) {
         LIMIT 1`, {
         type: QueryTypes.SELECT, transaction, logging: false,
         replacements: {
+            environment: live ? 'live' : 'sandbox',
             merchantReference: attempt.merchant_invoice_ref, providerOrder: attempt.provider_order_id ?? null,
             providerTransaction: attempt.provider_transaction_id, amount: payment.amount,
             synthetic: Number(attempt.provenance === 'synthetic_test')
@@ -226,7 +265,8 @@ function paidInvoiceTerms(order, paymentId, invoiceId) {
 
 async function preparePaidInvoice({ models, paymentId, invoiceId, transaction,
     loadOrder = require('./invoicePdfService').loadOrderInvoiceData,
-    render = require('./invoicePdfService').generateInvoiceDocument, checkOutcome = checkPaymentOutcome }) {
+    render = require('./invoicePdfService').generateInvoiceDocument, checkOutcome = checkPaymentOutcome,
+    liveOnly = false }) {
     const record = await readDeliveryData(async () => {
         const paymentRecord = await models.Payment.findByPk(paymentId, { transaction });
         return paymentRecord && await loadOrder(paymentRecord.order_id, transaction);
@@ -268,7 +308,8 @@ async function preparePaidInvoice({ models, paymentId, invoiceId, transaction,
             throw new DeliveryFailure('financial_state_conflict');
         }
     }
-    const outcome = await readDeliveryData(() => checkOutcome(models, latest, latestPayment, transaction));
+    const outcome = await readDeliveryData(() => (liveOnly ? checkPaymentOutcome : checkOutcome)(
+        models, latest, latestPayment, transaction, liveOnly ? 'live' : undefined));
     if (outcome?.gatewayStatus !== 'confirmed' || outcome.reconciliationRequired !== false) {
         throw new DeliveryFailure('reconciliation_required');
     }
@@ -282,13 +323,20 @@ async function preparePaidInvoice({ models, paymentId, invoiceId, transaction,
     };
 }
 
-async function deliverNextPaidInvoice({ models, transport, deduplicates, policy, ...preparation }) {
+async function deliverNextPaidInvoice({ models, transport, deduplicates, policy, liveOnly = false, ...preparation }) {
     if (typeof transport !== 'function') return 'disabled';
 
     return deliverNext({
-        sequelize: models.sequelize, deduplicates, policy,
+        sequelize: models.sequelize, deduplicates, policy, liveOnly,
         transport: async ({ paymentId, invoiceId, idempotencyKey }, context) => {
-            const message = await preparePaidInvoice({ ...preparation, models, paymentId, invoiceId });
+            const message = await preparePaidInvoice({ ...preparation, models, paymentId, invoiceId, liveOnly });
+            if (liveOnly) {
+                if (!require('../config/payableLiveGate').payableLiveOutboxEnabled()) {
+                    throw new DeliveryFailure('not_accepted');
+                }
+                await require('../config/payableLiveDatabaseIdentity')
+                    .verifyPayableLiveDatabaseIdentity(models.sequelize);
+            }
             if (context.signal.aborted) throw new DeliveryFailure('not_accepted');
             return transport({ ...message, idempotencyKey, paymentId, invoiceId }, context);
         }

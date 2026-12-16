@@ -9,7 +9,7 @@ import NotificationRetry from '@/pages/sales/NotificationRetry.vue'
 const {
   section, columns, refundStatuses, supportsBacklog,
   sectionFilters, advanced, canReview, filterLabels,
-  result, error, loading, filters, page,
+  result, error, loading, filters, page, liveScope,
   refundPaymentId, notificationPaymentId,
   detail, detailError, detailLoading,
   review, reviewError, reviewSaving, feedback,
@@ -68,7 +68,7 @@ function changePage(nextPage) {
   </template>
 
   <NotificationRetry
-    v-if="notificationPaymentId"
+    v-if="notificationPaymentId && !liveScope"
     :payment-id="notificationPaymentId"
     @changed="load"
   />

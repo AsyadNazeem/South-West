@@ -804,6 +804,23 @@ test('settlement on disposable MySQL', {
             for (const [environment, provenance] of [['sandbox', 'payable_sdk_sandbox'], ['live', 'live_provider']]) {
                 const f = await paidFixture();
                 await f.attempt.update({ environment, provenance });
+
+                if (environment === 'live') {
+                    // Create correctly signed live-shaped evidence
+                    // using disposable test credentials.
+                    const liveData = notification(
+                        f.attempt.merchant_invoice_ref,
+                        { ...f.data, statusCode: '1' }
+                    );
+
+                    const evidence = await ingestion.ingest(liveData);
+
+                    await db.query(
+                        "UPDATE gateway_payment_evidence SET environment='live', status='settled' WHERE event_digest=? AND environment='sandbox'",
+                        { replacements: [evidence.digest] }
+                    );
+                }
+
                 await f.payment.update({ payment_date: new Date('2018-04-01T12:00:00Z') });
             }
             const range = { start: '2018-04-01 00:00:00', endExclusive: '2018-04-02 00:00:00' };

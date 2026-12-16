@@ -6,7 +6,7 @@ import GatewayFilters from '@/components/gateway/GatewayFilters.vue'
 const {
   section, columns, refundStatuses, supportsBacklog,
   sectionFilters, advanced, canReview, filterLabels,
-  result, error, loading, filters, page,
+  result, error, loading, filters, page, liveScope,
   refundPaymentId, notificationPaymentId,
   detail, detailError, detailLoading,
   review, reviewError, reviewSaving, feedback,
@@ -15,14 +15,14 @@ const {
 } = useGatewayOperations('overview')
 const historicalMetrics = {
   attempts: 'Attempts', attemptedOrders: 'Orders with attempts', settledPayments: 'Settled payments',
-  settledValue: 'Gross card payments settled · SDK sandbox', syntheticSettledPayments: 'Settled fixture payments',
+  settledValue: liveScope ? 'Recorded gross verified card payments · Live' : 'Gross card payments settled · PAYable sandbox', syntheticSettledPayments: 'Settled fixture payments',
   syntheticSettledValue: 'Gross fixture payments settled', signedDeclines: 'Attempts with signed declines',
   verifiedFailures: 'Verified terminal failures', verifiedCancellations: 'Verified terminal cancellations'
 }
 const backlogMetrics = {
   unresolvedPayments: 'Unresolved payments', inactivePayments: 'Inactive unresolved payments',
   oldestUnresolvedMinutes: 'Oldest unresolved checkout', heldInventoryPayments: 'Unresolved payments holding inventory',
-  unresolvedSdkValue: 'Recorded unresolved value · SDK sandbox', excludedValuePayments: 'Payments excluded from value',
+  unresolvedSdkValue: liveScope ? 'Recorded unresolved value · Live' : 'Recorded unresolved value · PAYable sandbox', excludedValuePayments: 'Payments excluded from value',
   reconciliationCases: 'Open financial reconciliation cases', deliveryFailures: 'Notifications requiring review',
   ambiguousDeliveries: 'Ambiguous transport acceptance', pendingRefunds: 'Pending or unknown refunds'
 }
@@ -57,7 +57,7 @@ const backlogMetrics = {
   <template v-else-if="result">
       <div class="overview">
         <h2>Current operational backlog · all ages</h2>
-        <p>Recorded unresolved value covers matching SDK sandbox payments only. It is separate from collections and bank settlement.</p>
+        <p>Recorded unresolved value covers matching {{ liveScope ? 'live' : 'sandbox' }} PAYable payments only. It is separate from collections and bank settlement.</p>
         <div class="metrics">
           <article v-for="(name, key) in backlogMetrics" :key="key" class="panel metric">
             <p>{{ name }}</p><strong>{{ display(key, result[key]) }}</strong>
@@ -65,7 +65,7 @@ const backlogMetrics = {
         </div>
         <h2>Historical payment activity · selected dates</h2>
         <div class="metrics">
-          <article v-for="(name, key) in historicalMetrics" :key="key" class="panel metric">
+          <article v-for="(name, key) in (liveScope ? Object.fromEntries(Object.entries(historicalMetrics).filter(([key]) => !['syntheticSettledPayments', 'syntheticSettledValue', 'signedDeclines', 'verifiedFailures', 'verifiedCancellations'].includes(key))) : historicalMetrics)" :key="key" class="panel metric">
             <p>{{ name }}</p><strong>{{ display(key, result[key]) }}</strong>
           </article>
           <article class="panel metric"><p>Gateway application</p><strong>{{ result.applicationEnabled ? 'Enabled by flags' : 'Disabled by flags' }}</strong></article>

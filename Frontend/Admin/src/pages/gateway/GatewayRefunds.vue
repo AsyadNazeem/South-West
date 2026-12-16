@@ -9,7 +9,7 @@ import RefundWorkflow from '@/pages/sales/RefundWorkflow.vue'
 const {
   section, columns, refundStatuses, supportsBacklog,
   sectionFilters, advanced, canReview, filterLabels,
-  result, error, loading, filters, page,
+  result, error, loading, filters, page, liveScope,
   refundPaymentId, notificationPaymentId,
   detail, detailError, detailLoading,
   review, reviewError, reviewSaving, feedback,
@@ -29,10 +29,10 @@ function changePage(nextPage) {
   <header class="page-header">
     <p class="eyebrow">Payment Gateway</p>
     <h1>Refund Management</h1>
-    <p>Review sandbox refund history and record operational decisions. The ledger status includes reservations held for approval.</p>
+    <p>{{ liveScope ? 'Live refund history is read-only. Refund initiation is not enabled.' : 'Review sandbox refund history and record operational decisions. The ledger status includes reservations held for approval.' }}</p>
   </header>
 
-  <RefundWorkflow :payment-id="refundPaymentId" @changed="load" />
+  <RefundWorkflow v-if="!liveScope" :payment-id="refundPaymentId" @changed="load" />
 
   <GatewayFilters
     :section="section"

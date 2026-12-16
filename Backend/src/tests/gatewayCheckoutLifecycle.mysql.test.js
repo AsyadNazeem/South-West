@@ -1599,4 +1599,90 @@ test('gateway checkout routes through settlement on disposable MySQL', {
         assert.deepEqual(afterRefunds, refunds);
     });
 
+    await t.test('live operations isolate sandbox records and require matching success evidence', async () => {
+        const db = models.sequelize;
+        const { liveEnv } = require('./fixtures/payableLiveFixture');
+        const identity = require('../config/payableLiveDatabaseIdentity');
+        const original = identity.verifyPayableLiveDatabaseIdentity;
+        let checks = 0;
+        identity.verifyPayableLiveDatabaseIdentity = async (connection, configuration, transaction) => {
+            assert.equal(connection, db);
+            assert.equal(configuration.DB_NAME, 'southwes_prod');
+            assert.equal(transaction.sequelize, db);
+            assert.ok(!transaction.finished);
+            checks++;
+            return true;
+        };
+        try {
+            // Only in the disposable database: reclassify a known settled fixture.
+            const [candidates] = await db.query(`SELECT a.id, a.payment_id, a.merchant_invoice_ref,
+                e.id evidence_id, p.payment_reference, p.amount
+                FROM gateway_payment_attempts a JOIN gateway_payment_evidence e
+                    ON e.provider=a.provider AND e.environment=a.environment
+                    AND e.merchant_invoice_ref=a.merchant_invoice_ref
+                    AND e.provider_transaction_id=a.provider_transaction_id
+                JOIN payments p ON p.id=a.payment_id JOIN orders o ON o.id=a.order_id
+                JOIN invoices i ON i.order_id=o.id
+                WHERE a.provenance='synthetic_test' AND a.status='confirmed' AND e.status='settled'
+                    AND p.payment_status='paid' AND o.payment_status='paid'
+                    AND i.status='paid' AND i.balance_amount=0 AND i.paid_amount=p.amount
+                    AND i.total_amount=p.amount AND BINARY i.invoice_number=BINARY o.invoice_number
+                    AND (i.customer_id <=> o.customer_id)
+                    AND (SELECT COUNT(*) FROM invoices i2 WHERE i2.order_id=o.id)=1
+                    AND (SELECT COUNT(*) FROM payments p2 WHERE p2.order_id=o.id)=1
+                    AND (SELECT COUNT(*) FROM gateway_payment_attempts other
+                        WHERE other.payment_id=p.id OR other.order_id=o.id)=1
+                    AND NOT EXISTS (SELECT 1 FROM gateway_refunds rf WHERE rf.attempt_id=a.id)
+                LIMIT 1`);
+            assert.equal(candidates.length, 1);
+            const f = candidates[0];
+            await db.query("UPDATE gateway_payment_attempts SET environment='live', provenance='live_provider' WHERE id=?",
+                { replacements: [f.id] });
+            await db.query("UPDATE gateway_payment_evidence SET environment='live' WHERE id=?",
+                { replacements: [f.evidence_id] });
+            const service = require('../services/gatewayOperationsService').createGatewayOperations({
+                models, env: liveEnv()
+            });
+            const attempts = await service.list('attempts', { reference: f.merchant_invoice_ref });
+            assert.equal(attempts.reportingScope, 'live');
+            assert.equal(attempts.rows.length, 1);
+            assert.equal(attempts.rows[0].provenance, 'live_provider');
+            const sandbox = await service.list('attempts', { provenance: 'synthetic_test' });
+            assert.equal(sandbox.rows.length, 0);
+            const detail = await service.detail(String(f.payment_id));
+            assert.equal(detail.evidence.length, 1);
+            assert.equal(detail.evidence[0].status, 'settled');
+            const [other] = await db.query(`SELECT payment_id FROM gateway_payment_attempts
+                WHERE environment='sandbox' AND payment_id<>?
+                AND NOT EXISTS (SELECT 1 FROM gateway_payment_attempts live
+                    WHERE live.environment='live' AND live.payment_id=gateway_payment_attempts.payment_id)
+                LIMIT 1`, { replacements: [f.payment_id] });
+            assert.equal(other.length, 1);
+            await assert.rejects(service.detail(String(other[0].payment_id)), { code: 'PAYMENT_UNAVAILABLE' });
+            const report = () => require('../services/gatewayFinancialReportService').getVerifiedCollections({
+                sequelize: db, scope: 'live', range: { start: '2000-01-01', endExclusive: '2099-01-01' }
+            });
+            const collected = await report();
+            assert.equal(collected.verifiedPaymentCount, 1);
+            assert.equal(Number(collected.grossCollectedAmount), Number(f.amount));
+            const overview = await service.list('overview', {});
+            assert.equal(overview.reportingScope, 'live');
+            for (const name of ['transactions', 'unresolved', 'reconciliation', 'refunds', 'notifications', 'audit', 'integration']) {
+                const result = await service.list(name, {});
+                assert.equal(result.reportingScope, 'live');
+            }
+            await db.query("UPDATE gateway_payment_evidence SET status='needs_reconciliation' WHERE id=?",
+                { replacements: [f.evidence_id] });
+            const excluded = await report();
+            assert.equal(excluded.verifiedPaymentCount, 0);
+            assert.equal(excluded.reconciliationCount, 1);
+            assert.equal(Number(excluded.grossCollectedAmount), 0);
+            assert.ok(checks >= 10);
+            identity.verifyPayableLiveDatabaseIdentity = async () => { throw new Error('LIVE_DATABASE_IDENTITY_MISMATCH'); };
+            await assert.rejects(service.list('attempts', {}), /LIVE_DATABASE_IDENTITY_MISMATCH/);
+        } finally {
+            identity.verifyPayableLiveDatabaseIdentity = original;
+        }
+    });
+
 });

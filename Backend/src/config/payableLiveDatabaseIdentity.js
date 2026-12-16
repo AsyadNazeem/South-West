@@ -25,12 +25,17 @@ async function verifyPayableLiveDatabaseIdentity(
         throw new Error('LIVE_DATABASE_CONFIGURATION_MISMATCH');
     }
 
+    if (transaction !== undefined &&
+        (!transaction || transaction.finished || transaction.sequelize !== sequelize)) {
+        throw new Error('LIVE_DATABASE_TRANSACTION_MISMATCH');
+    }
+
     const [rows] = await sequelize.query(
         `SELECT DATABASE() AS database_name,
                 CURRENT_USER() AS authenticated_user,
                 @@port AS server_port,
                 @@skip_networking AS isolated`,
-        { transaction }
+        { transaction, logging: false }
     );
 
     if (

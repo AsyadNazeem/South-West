@@ -8,8 +8,7 @@ const colomboDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Colombo',
 const sections = new Set(['overview', 'transactions', 'attempts', 'unresolved', 'reconciliation', 'notifications', 'refunds', 'audit', 'integration']);
 const decisions = new Set(['acknowledged', 'investigating', 'escalated', 'review_complete']);
 const reasons = new Set(['evidence_reviewed', 'provider_clarification_needed', 'finance_review_needed', 'observation_recorded']);
-const scope = "a.provider = 'payable' AND a.environment = 'sandbox'";
-const terminal = `((a.error_code='VERIFIED_TERMINAL_FAILURE' AND a.status='failed' AND p.payment_status='failed')
+const sandboxTerminal = `((a.error_code='VERIFIED_TERMINAL_FAILURE' AND a.status='failed' AND p.payment_status='failed')
     OR (a.error_code='VERIFIED_TERMINAL_CANCELLATION' AND a.status='cancelled' AND p.payment_status='cancelled')
     OR (a.provenance='synthetic_test' AND a.error_code='VERIFIED_TERMINAL_EXPIRY'
         AND a.status='expired' AND p.payment_status='failed'))
@@ -28,30 +27,16 @@ const sandboxOrUnclassified = `(a.id IS NOT NULL OR NOT EXISTS (
     SELECT 1 FROM gateway_payment_attempts other WHERE ${relatedAttempt}))`;
 const unresolved = `p.payment_status IN ('unpaid','pending','authorized','partially_paid','failed','cancelled')
     AND o.payment_status IN ('unpaid','partially_paid')`;
-const unresolvedBacklog = `(${unresolved}) AND NOT COALESCE((${terminal}),FALSE)`;
 const notificationReview = "(n.status='failed' OR n.failure_category='acceptance_unknown' OR (n.status='processing' AND n.available_at<=CURRENT_TIMESTAMP(3)))";
-const confirmed = `a.status = 'confirmed' AND p.payment_status IN ('paid','refunded','partially_refunded')
+const consistent = `a.status = 'confirmed' AND p.payment_status IN ('paid','refunded','partially_refunded')
     AND o.payment_status=p.payment_status AND a.provider_transaction_id=p.transaction_reference
     AND a.expected_amount=p.amount AND o.total_amount=p.amount AND a.currency='LKR'`;
-const reconciliation = `EXISTS (SELECT 1 FROM gateway_payment_evidence e JOIN gateway_reconciliation r
-    ON r.event_digest=e.event_digest AND r.provider=e.provider AND r.environment=e.environment
-    WHERE r.evidence_kind='payment' AND r.reason_code<>'UNMAPPED_PROVIDER_STATUS'
-      AND e.provider=a.provider AND e.environment=a.environment AND e.merchant_invoice_ref=a.merchant_invoice_ref)`;
-const paymentReconciliation = `EXISTS (SELECT 1 FROM gateway_payment_attempts previous
-    JOIN gateway_payment_evidence e ON e.provider=previous.provider AND e.environment=previous.environment
-      AND e.merchant_invoice_ref=previous.merchant_invoice_ref
-    JOIN gateway_reconciliation r ON r.event_digest=e.event_digest AND r.provider=e.provider AND r.environment=e.environment
-    WHERE previous.payment_id=p.id AND previous.order_id=o.id AND previous.provider='payable'
-      AND previous.environment='sandbox' AND r.evidence_kind='payment' AND r.reason_code<>'UNMAPPED_PROVIDER_STATUS')`;
 const reservation = `(SELECT CASE WHEN COUNT(*)=0 THEN 'none'
     WHEN COUNT(DISTINCT stock.status)>1 THEN 'mixed' ELSE MIN(stock.status) END
     FROM order_stock_reservations stock WHERE stock.order_id=o.id)`;
 const attemptsFrom = `gateway_payment_attempts a JOIN payments p ON p.id=a.payment_id AND p.order_id=a.order_id
     JOIN orders o ON o.id=a.order_id AND o.order_type='online'`;
-const transactionFrom = `payments p JOIN orders o ON o.id=p.order_id AND o.order_type='online'
-    LEFT JOIN gateway_payment_attempts a ON a.id=(
-        SELECT MAX(a2.id) FROM gateway_payment_attempts a2
-        WHERE a2.payment_id=p.id AND a2.order_id=o.id AND a2.provider='payable' AND a2.environment='sandbox')`;
+
 
 function fault(code = 'INVALID_FILTER') {
     return Object.assign(new Error(code), { code });
@@ -86,7 +71,7 @@ function parseFilters(query, now = new Date()) {
     const choices = {
         mode: ['backlog', 'history'], age: ['under_day', 'days_1_7', 'days_8_30', 'days_31_90', 'over_90_days'],
         inactivity: ['inactive', 'recent'], reservationState: ['none', 'reserved', 'released', 'consumed', 'mixed'],
-        environment: ['sandbox', 'unclassified'],
+        environment: ['sandbox', 'live', 'unclassified'],
         refundStatus: ['pending', 'unknown', 'completed', 'failed', 'cancelled'],
         sort: ['newest', 'oldest'],
         paymentStatus: ['unpaid', 'pending', 'authorized', 'partially_paid', 'paid', 'failed', 'cancelled', 'refunded', 'partially_refunded'],
@@ -108,7 +93,7 @@ function parseFilters(query, now = new Date()) {
             ? 'ASC' : 'DESC' };
 }
 
-function addFilters(filters, conditions, conflict = reconciliation) {
+function addFilters(filters, conditions, conflict) {
     if (filters.reference) conditions.push('(o.order_number=:reference OR p.payment_reference=:reference OR a.merchant_invoice_ref=:reference)');
     if (filters.paymentStatus) conditions.push('p.payment_status=:paymentStatus');
     if (filters.attemptStatus) conditions.push("COALESCE(a.status,'not_started')=:attemptStatus");
@@ -141,6 +126,9 @@ function integrationStatus(env) {
         sandboxCheckoutFlag: env.PAYABLE_SANDBOX_CHECKOUT_ENABLED === 'true',
         sandboxSettlementFlag: env.PAYABLE_SANDBOX_SETTLEMENT_ENABLED === 'true',
         livePaymentFlag: env.PAYABLE_LIVE_ENABLED === 'true',
+        liveCheckoutConfigured: require('../config/payableLiveGate').payableLiveCheckoutEnabled(env),
+        liveSettlementConfigured: require('../config/payableLiveGate').payableLiveSettlementEnabled(env),
+        liveOutboxConfigured: require('../config/payableLiveGate').payableLiveOutboxEnabled(env),
         merchantCredentialsPresent: Boolean(env.PAYABLE_MERCHANT_KEY && env.PAYABLE_MERCHANT_TOKEN),
         businessCredentialsPresent: Boolean(env.PAYABLE_BUSINESS_KEY && env.PAYABLE_BUSINESS_TOKEN),
         returnOrigin: host(env.PAYABLE_RETURN_URL), webhookOrigin: host(env.PAYABLE_WEBHOOK_URL),
@@ -150,14 +138,62 @@ function integrationStatus(env) {
 
 function createGatewayOperations({ models, env }) {
     const { sequelize } = models;
-    const select = (sql, replacements, transaction) => sequelize.query(sql, {
-        type: QueryTypes.SELECT, replacements, transaction, logging: false
-    });
+    const live = env.NODE_ENV === 'production' &&
+        !require('../config/stagingEnvironment').requiresStagingProtection(env);
+    const environment = live ? 'live' : 'sandbox';
+    const scope = `a.provider = 'payable' AND a.environment = '${environment}'`;
+    const terminal = live ? 'FALSE' : sandboxTerminal;
+    const unresolvedBacklog = `(${unresolved}) AND NOT COALESCE((${terminal}),FALSE)`;
+    const provenance = live ? "a.provenance='live_provider'"
+        : "a.provenance IN ('payable_sdk_sandbox','payable_direct_sandbox')";
+    const synthetic = live ? 'FALSE' : "a.provenance='synthetic_test'";
+    const reasonScope = live ? '' : "AND r.reason_code<>'UNMAPPED_PROVIDER_STATUS'";
+    const confirmed = live ? `(${consistent}) AND ${provenance}
+        AND a.provider_order_id IS NOT NULL
+        AND a.provider_transaction_id IS NOT NULL
+        AND (SELECT COUNT(*) FROM gateway_payment_attempts other
+            WHERE other.payment_id=p.id OR other.order_id=o.id)=1
+        AND EXISTS (SELECT 1 FROM gateway_payment_evidence e
+            WHERE e.provider=a.provider AND e.environment=a.environment
+            AND BINARY e.merchant_invoice_ref=BINARY a.merchant_invoice_ref
+            AND BINARY e.provider_order_id=BINARY a.provider_order_id
+            AND BINARY e.provider_transaction_id=BINARY a.provider_transaction_id
+            AND e.status='settled' AND e.signed_status_code='1' AND e.currency=a.currency
+            AND e.signed_amount REGEXP '^0*[0-9]{1,13}([.][0-9]{1,2})?$'
+            AND CAST(e.signed_amount AS DECIMAL(15,2))=a.expected_amount)` : consistent;
+    const reconciliation = `EXISTS (SELECT 1 FROM gateway_payment_evidence e JOIN gateway_reconciliation r
+        ON r.event_digest=e.event_digest AND r.provider=e.provider AND r.environment=e.environment
+        WHERE r.evidence_kind='payment' ${reasonScope}
+          AND e.provider=a.provider AND e.environment=a.environment AND e.merchant_invoice_ref=a.merchant_invoice_ref)`;
+    const paymentReconciliation = `EXISTS (SELECT 1 FROM gateway_payment_attempts previous
+        JOIN gateway_payment_evidence e ON e.provider=previous.provider AND e.environment=previous.environment
+          AND e.merchant_invoice_ref=previous.merchant_invoice_ref
+        JOIN gateway_reconciliation r ON r.event_digest=e.event_digest AND r.provider=e.provider AND r.environment=e.environment
+        WHERE previous.payment_id=p.id AND previous.order_id=o.id AND previous.provider='payable'
+          AND previous.environment='${environment}' AND r.evidence_kind='payment' ${reasonScope})`;
+    const transactionFrom = `payments p JOIN orders o ON o.id=p.order_id AND o.order_type='online'
+        LEFT JOIN gateway_payment_attempts a ON a.id=(
+            SELECT MAX(a2.id) FROM gateway_payment_attempts a2
+            WHERE a2.payment_id=p.id AND a2.order_id=o.id AND a2.provider='payable' AND a2.environment='${environment}')`;
+    const verify = transaction => require('../config/payableLiveDatabaseIdentity')
+        .verifyPayableLiveDatabaseIdentity(sequelize, env, transaction);
+    const select = async (sql, replacements, transaction) => {
+        if (live && !transaction) {
+            return sequelize.transaction(tx => select(sql, replacements, tx));
+        }
+        if (live) await verify(transaction);
+        return sequelize.query(sql, {
+            type: QueryTypes.SELECT, replacements, transaction, logging: false
+        });
+    };
+    const scopedOrUnclassified = live ? `(a.id IS NOT NULL OR NOT EXISTS (
+        SELECT 1 FROM gateway_payment_attempts other
+        WHERE other.payment_id=p.id OR other.order_id=o.id))` : sandboxOrUnclassified;
     const inactivity = Number(env.PAYABLE_CHECKOUT_INACTIVITY_MINUTES);
     const inactiveMinutes = Number.isInteger(inactivity) && inactivity >= 1 && inactivity <= 10080 ? inactivity : 30;
     const checkoutAge = 'GREATEST(0,TIMESTAMPDIFF(MINUTE,o.created_at,CURRENT_TIMESTAMP(3)))';
     const held = "EXISTS (SELECT 1 FROM order_stock_reservations stock WHERE stock.order_id=o.id AND stock.status='reserved')";
-    const sdkValue = `a.provenance='payable_sdk_sandbox' AND a.currency='LKR' AND p.amount>0
+    const sdkValue = `${provenance} AND a.currency='LKR' AND p.amount>0
         AND a.expected_amount=p.amount AND o.total_amount=p.amount
         AND (SELECT COUNT(*) FROM gateway_payment_attempts other WHERE other.payment_id=p.id OR other.order_id=o.id)=1`;
     const inactive = "COALESCE(a.created_at,o.created_at) <= TIMESTAMPADD(MINUTE,0 - :inactiveMinutes,CURRENT_TIMESTAMP(3))";
@@ -184,21 +220,21 @@ function createGatewayOperations({ models, env }) {
         n.failure_category failureCategory, RIGHT(n.acceptance_reference,4) acceptanceSuffix`;
     const activity = `a.error_code dispatcherCode,
         EXISTS (SELECT 1 FROM gateway_payment_evidence e WHERE e.provider=a.provider AND e.environment=a.environment
-            AND e.merchant_invoice_ref=a.merchant_invoice_ref AND e.signed_status_code='2'
+            AND e.merchant_invoice_ref=a.merchant_invoice_ref AND e.signed_status_code='2' AND ${live ? 'FALSE' : 'TRUE'}
             AND e.currency=a.currency AND e.signed_amount REGEXP '^0*[0-9]{1,13}([.][0-9]{1,2})?$'
             AND CAST(e.signed_amount AS DECIMAL(15,2))=a.expected_amount
             AND (a.provider_order_id IS NULL OR a.provider_order_id=e.provider_order_id)
             AND (a.provider_transaction_id IS NULL OR a.provider_transaction_id=e.provider_transaction_id)) signedDecline`;
     const page = (rows, params) => ({ rows: rows.slice(0, params.limit), page: params.page, limit: params.limit,
-        hasMore: rows.length > params.limit && params.offset + params.limit <= 5000 });
+        reportingScope: environment, hasMore: rows.length > params.limit && params.offset + params.limit <= 5000 });
 
     const caseFrom = `gateway_reconciliation r
         LEFT JOIN gateway_payment_evidence e ON r.evidence_kind='payment' AND e.provider=r.provider
             AND e.environment=r.environment AND e.event_digest=r.event_digest
         LEFT JOIN gateway_refund_evidence re ON r.evidence_kind='refund' AND re.provider=r.provider
             AND re.environment=r.environment AND re.event_digest=r.event_digest`;
-    const caseScope = `r.provider='payable' AND r.environment='sandbox'
-        AND ((e.id IS NOT NULL AND r.reason_code<>'UNMAPPED_PROVIDER_STATUS') OR re.id IS NOT NULL)`;
+    const caseScope = `r.provider='payable' AND r.environment='${environment}'
+        AND ((e.id IS NOT NULL ${reasonScope}) OR re.id IS NOT NULL)`;
     const refundFields = `CAST(rf.id AS CHAR) id,
         CAST(a.id AS CHAR) attemptId,
         CAST(p.id AS CHAR) paymentId,
@@ -334,24 +370,27 @@ function createGatewayOperations({ models, env }) {
             `, params), f);
         }
 
-        if (section === 'integration') return integrationStatus(env);
+        if (section === 'integration') {
+            if (live) await sequelize.transaction(verify);
+            return { ...integrationStatus(env), reportingScope: environment };
+        }
         if (section === 'overview') {
             const [attempts] = await select(`SELECT COUNT(*) attempts, COUNT(DISTINCT a.order_id) attemptedOrders,
                 COALESCE(SUM((${terminal}) AND a.error_code='VERIFIED_TERMINAL_FAILURE'),0) verifiedFailures,
                 COALESCE(SUM((${terminal}) AND a.error_code='VERIFIED_TERMINAL_CANCELLATION'),0) verifiedCancellations,
                 COALESCE(SUM(EXISTS (SELECT 1 FROM gateway_payment_evidence e WHERE e.provider=a.provider
                     AND e.environment=a.environment AND e.merchant_invoice_ref=a.merchant_invoice_ref
-                    AND e.signed_status_code='2' AND e.currency=a.currency
+                    AND e.signed_status_code='2' AND e.currency=a.currency AND ${live ? 'FALSE' : 'TRUE'}
                     AND e.signed_amount REGEXP '^0*[0-9]{1,13}([.][0-9]{1,2})?$'
                     AND CAST(e.signed_amount AS DECIMAL(15,2))=a.expected_amount
                     AND (a.provider_order_id IS NULL OR a.provider_order_id=e.provider_order_id)
                     AND (a.provider_transaction_id IS NULL OR a.provider_transaction_id=e.provider_transaction_id))),0) signedDeclines
                 FROM ${attemptsFrom} WHERE ${scope} AND p.payment_method='card' AND ${dayRange('a.created_at')}`, params);
             const [settled] = await select(`SELECT
-                COUNT(CASE WHEN a.provenance='payable_sdk_sandbox' THEN 1 END) settledPayments,
-                COALESCE(SUM(CASE WHEN a.provenance='payable_sdk_sandbox' THEN p.amount END),0) settledValue,
-                COUNT(CASE WHEN a.provenance='synthetic_test' THEN 1 END) syntheticSettledPayments,
-                COALESCE(SUM(CASE WHEN a.provenance='synthetic_test' THEN p.amount END),0) syntheticSettledValue
+                COUNT(CASE WHEN ${provenance} THEN 1 END) settledPayments,
+                COALESCE(SUM(CASE WHEN ${provenance} THEN p.amount END),0) settledValue,
+                COUNT(CASE WHEN ${synthetic} THEN 1 END) syntheticSettledPayments,
+                COALESCE(SUM(CASE WHEN ${synthetic} THEN p.amount END),0) syntheticSettledValue
                 FROM ${transactionFrom}
                 WHERE p.payment_method='card' AND ${dayRange('p.payment_date')} AND ${confirmed}
                   AND NOT EXISTS (SELECT 1 FROM gateway_payment_attempts other
@@ -364,16 +403,16 @@ function createGatewayOperations({ models, env }) {
                 COALESCE(SUM(CASE WHEN ${sdkValue} THEN p.amount ELSE 0 END),0) unresolvedSdkValue,
                 COALESCE(SUM(NOT COALESCE((${sdkValue}),FALSE)),0) excludedValuePayments
                 FROM ${transactionFrom}
-                WHERE p.payment_method='card' AND ${sandboxOrUnclassified} AND ${unresolvedBacklog}`, params);
+                WHERE p.payment_method='card' AND ${scopedOrUnclassified} AND ${unresolvedBacklog}`, params);
             const [notifications] = await select(`SELECT COUNT(*) deliveryFailures,
                 COALESCE(SUM(n.failure_category='acceptance_unknown'),0) ambiguousDeliveries
                 FROM ${transactionFrom} JOIN gateway_payment_outbox n ON n.payment_id=p.id
-                WHERE p.payment_method='card' AND ${sandboxOrUnclassified} AND ${notificationReview}`, params);
+                WHERE p.payment_method='card' AND ${scopedOrUnclassified} AND ${notificationReview}`, params);
             const [refunds] = await select(`SELECT COUNT(*) pendingRefunds FROM ${refundFrom}
                 WHERE ${refundScope} AND rf.status IN ('pending','unknown')`, params);
             const [cases] = await select(`SELECT COUNT(*) reconciliationCases FROM ${caseFrom}
                 WHERE ${caseScope}`, params);
-            return { ...attempts, ...settled, ...operations, ...notifications, ...refunds, ...cases, ...integrationStatus(env) };
+            return { ...attempts, ...settled, ...operations, ...notifications, ...refunds, ...cases, ...integrationStatus(env), reportingScope: environment };
         }
         if (section === 'audit') {
             return page(await select(`SELECT * FROM (
@@ -383,6 +422,9 @@ function createGatewayOperations({ models, env }) {
                     CONVERT(JSON_UNQUOTE(JSON_EXTRACT(new_values,'$.reason')) USING utf8mb4) COLLATE utf8mb4_bin reason,
                     NULL paymentId, created_at occurredAt
                 FROM audit_logs WHERE module='payment_gateway_operations' AND ${dayRange('created_at')}
+                    ${live ? `AND entity_type='gateway_reconciliation' AND EXISTS (
+                        SELECT 1 FROM gateway_reconciliation r WHERE r.provider='payable'
+                        AND r.environment='live' AND audit_logs.entity_id=CAST(r.id AS CHAR CHARACTER SET ascii))` : ''}
                 UNION ALL
                 SELECT CONCAT('attempt-',a.id), NULL, 'attempt_created', NULL, NULL, CAST(a.payment_id AS CHAR), a.created_at
                 FROM gateway_payment_attempts a WHERE ${scope} AND ${dayRange('a.created_at')}
@@ -390,7 +432,7 @@ function createGatewayOperations({ models, env }) {
                 SELECT CONCAT('evidence-',e.id), NULL, 'verified_evidence_recorded', NULL, NULL, CAST(a.payment_id AS CHAR), e.created_at
                 FROM gateway_payment_evidence e LEFT JOIN gateway_payment_attempts a ON a.provider=e.provider
                     AND a.environment=e.environment AND a.merchant_invoice_ref=e.merchant_invoice_ref
-                WHERE e.provider='payable' AND e.environment='sandbox' AND ${dayRange('e.created_at')}
+                WHERE e.provider='payable' AND e.environment='${environment}' AND ${dayRange('e.created_at')}
                 UNION ALL
                 SELECT CONCAT('settled-',a.id), NULL, 'payment_settled', NULL, NULL, CAST(p.id AS CHAR), p.payment_date
                 FROM ${attemptsFrom} WHERE ${scope} AND p.payment_method='card' AND ${confirmed} AND ${dayRange('p.payment_date')}
@@ -401,7 +443,7 @@ function createGatewayOperations({ models, env }) {
                     ON e.provider=recovery.provider AND e.environment=recovery.environment AND e.event_digest=recovery.event_digest
                 LEFT JOIN gateway_payment_attempts a ON a.provider=e.provider AND a.environment=e.environment
                     AND a.merchant_invoice_ref=e.merchant_invoice_ref
-                WHERE recovery.provider='payable' AND recovery.environment='sandbox' AND ${dayRange('recovery.created_at')}
+                WHERE recovery.provider='payable' AND recovery.environment='${environment}' AND ${dayRange('recovery.created_at')}
                 UNION ALL
                 SELECT CONCAT('conflict-',r.id), NULL, 'reconciliation_detected', CAST(r.id AS CHAR),
                     r.reason_code, CAST(a.payment_id AS CHAR), r.created_at
@@ -409,20 +451,22 @@ function createGatewayOperations({ models, env }) {
                     ON e.provider=r.provider AND e.environment=r.environment AND e.event_digest=r.event_digest
                 LEFT JOIN gateway_payment_attempts a ON a.provider=e.provider AND a.environment=e.environment
                     AND a.merchant_invoice_ref=e.merchant_invoice_ref
-                WHERE r.provider='payable' AND r.environment='sandbox' AND r.evidence_kind='payment'
-                    AND r.reason_code<>'UNMAPPED_PROVIDER_STATUS' AND ${dayRange('r.created_at')}
+                WHERE r.provider='payable' AND r.environment='${environment}' AND r.evidence_kind='payment'
+                    ${reasonScope} AND ${dayRange('r.created_at')}
                 UNION ALL
                 SELECT CONCAT('notification-',n.payment_id), NULL,
                     CASE WHEN n.status='sent' THEN 'notification_accepted' ELSE 'latest_notification_attempt' END,
                     NULL, n.failure_category, CAST(n.payment_id AS CHAR), COALESCE(n.sent_at,n.last_attempt_at)
                 FROM gateway_payment_outbox n JOIN payments p ON p.id=n.payment_id
                 WHERE p.payment_method='card' AND ${dayRange('COALESCE(n.sent_at,n.last_attempt_at)')}
+                    ${live ? `AND EXISTS (SELECT 1 FROM gateway_payment_attempts a
+                        WHERE a.payment_id=p.id AND a.order_id=p.order_id AND ${scope})` : ''}
             ) gateway_timeline ORDER BY occurredAt ${f.direction}, id ${f.direction} LIMIT :fetch OFFSET :offset`, params), f);
         }
         if (section === 'reconciliation') {
             const filters = [caseScope];
             if (!backlog) filters.push(dayRange('r.created_at'));
-            addFilters(f, filters);
+            addFilters(f, filters, reconciliation);
             return page(await select(`SELECT CAST(r.id AS CHAR) id, r.evidence_kind caseKind, r.reason_code reason, r.created_at detectedAt,
                 r.last_seen_at lastSeenAt, e.signed_amount observedAmount, e.currency observedCurrency,
                 a.expected_amount expectedAmount, a.merchant_invoice_ref merchantReference,
@@ -457,8 +501,9 @@ function createGatewayOperations({ models, env }) {
         const conditions = ["p.payment_method='card'"];
         if (!backlog) conditions.push(dayRange(basis));
         if (isAttempts) conditions.push(scope);
+        if (live && !isAttempts) conditions.push(scopedOrUnclassified);
         if (section === 'unresolved') {
-            conditions.push(unresolvedBacklog, sandboxOrUnclassified);
+            conditions.push(unresolvedBacklog, scopedOrUnclassified);
             if (f.inactivity) conditions.push(f.inactivity === 'inactive' ? inactive : 'NOT (' + inactive + ')');
             if (f.reservationState) conditions.push(reservation + ' = :reservationState');
             if (f.environment) conditions.push("COALESCE(a.environment,'unclassified') = :environment");
@@ -472,14 +517,14 @@ function createGatewayOperations({ models, env }) {
         }
         if (section === 'notifications') {
             conditions.push('n.payment_id IS NOT NULL');
-            conditions.push(sandboxOrUnclassified);
+            conditions.push(scopedOrUnclassified);
             if (backlog) conditions.push(notificationReview);
         }
         const direction = backlog && !f.sort ? 'ASC' : f.direction;
         if (section === 'unresolved' && f.reference) {
             conditions.push(`(o.order_number=:reference OR p.payment_reference=:reference OR EXISTS (
                 SELECT 1 FROM gateway_payment_attempts other WHERE ${relatedAttempt}
-                    AND other.provider='payable' AND other.environment='sandbox' AND other.merchant_invoice_ref=:reference))`);
+                    AND other.provider='payable' AND other.environment='${environment}' AND other.merchant_invoice_ref=:reference))`);
             addFilters({ ...f, reference: null }, conditions, paymentReconciliation);
         } else {
             addFilters(f, conditions, isAttempts ? reconciliation : paymentReconciliation);
@@ -492,7 +537,8 @@ function createGatewayOperations({ models, env }) {
     async function detail(paymentId) {
         const params = { id: id(paymentId), inactiveMinutes };
         const [summary] = await select(`SELECT ${viewFields}, ${notificationFields}
-            FROM ${transactionFrom} ${outbox} WHERE p.id=:id AND p.payment_method='card'`, params);
+            FROM ${transactionFrom} ${outbox} WHERE p.id=:id AND p.payment_method='card'
+                ${live ? 'AND ' + scopedOrUnclassified : ''}`, params);
         if (!summary) throw fault('PAYMENT_UNAVAILABLE');
         const [attempts, invoices, evidence, reviews, recoveries] = await Promise.all([
             select(`SELECT CAST(a.id AS CHAR) id, a.status, a.provenance, a.expected_amount expectedAmount,
@@ -536,7 +582,7 @@ function createGatewayOperations({ models, env }) {
         `, { ...params, orderId: summary.orderId });
 
         return {
-            ...summary, attempts, invoices, evidence, reviews, recoveries,
+            ...summary, reportingScope: environment, attempts, invoices, evidence, reviews, recoveries,
             refunds: refundRows.slice(0, 50),
             refundHistoryTruncated: refundRows.length > 50
         };
@@ -550,10 +596,10 @@ function createGatewayOperations({ models, env }) {
                 || !reasons.has(body.reason)) throw fault();
         return sequelize.transaction(async transaction => {
             const [affectedCase] = await select(`SELECT r.id FROM gateway_reconciliation r
-                WHERE r.id=:reviewId AND r.provider='payable' AND r.environment='sandbox'
+                WHERE r.id=:reviewId AND r.provider='payable' AND r.environment='${environment}'
                     AND (
                         (r.evidence_kind='payment'
-                            AND r.reason_code<>'UNMAPPED_PROVIDER_STATUS'
+                            ${reasonScope}
                             AND EXISTS (
                                 SELECT 1 FROM gateway_payment_evidence e
                                 WHERE r.provider=e.provider

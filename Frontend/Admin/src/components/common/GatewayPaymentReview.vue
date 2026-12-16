@@ -17,7 +17,8 @@ const props = defineProps({
 
 const gateway = createGatewayAdminApi(api)
 
-const environment = ref('sandbox')
+const liveScope = globalThis.location?.origin === 'https://admin.southwest.lk'
+const environment = ref(liveScope ? 'live' : 'sandbox')
 const result = ref(null)
 const loading = ref(false)
 const error = ref('')
@@ -67,7 +68,7 @@ async function load() {
 
 async function recover(item) {
     if (
-        !hasPermission('payments.update') ||
+        liveScope || !hasPermission('payments.update') ||
         item?.provider !== 'payable' ||
         item?.environment !== 'sandbox' ||
         item?.status !== 'needs_reconciliation' ||
@@ -149,7 +150,7 @@ onBeforeUnmount(() => {
                     v-model="environment"
                     aria-label="Gateway environment"
                 >
-                    <option value="sandbox">Sandbox</option>
+                    <option v-if="!liveScope" value="sandbox">Sandbox</option>
                     <option value="live">Live</option>
                 </select>
 
@@ -240,7 +241,7 @@ onBeforeUnmount(() => {
                         <small>{{ item.created_at }}</small>
 
                         <button
-                            v-if="hasPermission('payments.update') && item.provider === 'payable' && item.environment === 'sandbox' && item.status === 'needs_reconciliation' && !item.reconciliationReasons.length && /^[a-f0-9]{64}$/.test(item.event_digest || '')"
+                            v-if="!liveScope && hasPermission('payments.update') && item.provider === 'payable' && item.environment === 'sandbox' && item.status === 'needs_reconciliation' && !item.reconciliationReasons.length && /^[a-f0-9]{64}$/.test(item.event_digest || '')"
                             type="button"
                             :disabled="Boolean(recovering) || loading"
                             @click="recover(item)"

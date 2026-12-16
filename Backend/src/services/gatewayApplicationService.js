@@ -61,22 +61,29 @@ function createGatewayApplication({
 
     if (!config.enabled || (
         config.environment !== 'sandbox' &&
-        !payableLiveCheckoutEnabled(env)
+        !payableLiveSettlementEnabled(env)
     )) {
         throw applicationError('GATEWAY_UNAVAILABLE');
     }
 
+    const live = config.environment === 'live';
+    const verifyLive = transaction => require('../config/payableLiveDatabaseIdentity')
+        .verifyPayableLiveDatabaseIdentity(models.sequelize, env, transaction);
+
     const recovery = createGatewayRecovery({
         models,
         enabled: true,
-        now
+        now,
+        verifyTransaction: live ? verifyLive : undefined
     });
 
     const replacementEnabled = typeof verifySyntheticReplacement === 'function' && fetchImpl !== globalThis.fetch &&
         isolatedReplacementEnabled(env);
-    const orchestration = createGatewayOrchestration({
-        models, env, fetchImpl, allowSyntheticReplacement: replacementEnabled
-    });
+    const orchestration = !live || payableLiveCheckoutEnabled(env)
+        ? createGatewayOrchestration({
+            models, env, fetchImpl, allowSyntheticReplacement: replacementEnabled
+        })
+        : null;
 
     const evidence = createGatewayPaymentEvidence({
         sequelize: models.sequelize,
@@ -268,6 +275,10 @@ function createGatewayApplication({
     }
 
     async function createSession({ orderId, principal, replacementAttemptId }) {
+        if (!orchestration || (live && !payableLiveCheckoutEnabled(env))) {
+            throw applicationError('GATEWAY_UNAVAILABLE');
+        }
+        if (live) await verifyLive();
         const order = await authorizeOrder(orderId, principal);
         const payment = await getCardPayment(order);
         if (replacementAttemptId !== undefined &&
@@ -331,6 +342,7 @@ function createGatewayApplication({
         return models.sequelize.transaction({
             isolationLevel: 'REPEATABLE READ'
         }, async transaction => {
+            if (live) await verifyLive(transaction);
             const order = await authorizeOrder(
                 orderId, principal, transaction, true
             );
@@ -398,9 +410,11 @@ function createGatewayApplication({
                 gatewayStatus: outcome.gatewayStatus
             };
             if (outcome.checkoutActivity) status.checkoutActivity = outcome.checkoutActivity;
-            if (replacementEnabled && outcome.reconciliationRequired) status.reconciliationRequired = true;
+            if ((replacementEnabled || live) && outcome.reconciliationRequired) status.reconciliationRequired = true;
             try {
-                status.continuation = principal.type === 'recovery'
+                status.continuation = live && !payableLiveCheckoutEnabled(env)
+                    ? { action: 'none', reason: 'PAYMENT_UNAVAILABLE' }
+                    : principal.type === 'recovery'
                     ? { action: 'none', reason: 'RECOVERY_READ_ONLY' }
                     : await evaluateContinuation({
                         models, order, payment, attempts, transaction, outcome: outcome.gatewayStatus,

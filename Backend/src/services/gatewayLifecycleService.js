@@ -147,9 +147,17 @@ function gatewayLifecycle(models, { provider, environment, verifyTransaction }) 
                 transaction
             );
 
-            if (attempt.provenance !== 'payable_direct_sandbox' ||
-                environment !== 'sandbox') {
+            const directSandbox = environment === 'sandbox' &&
+                attempt.provenance === 'payable_direct_sandbox';
+            const directLive = environment === 'live' &&
+                attempt.provenance === 'live_provider' &&
+                require('../config/payableLiveGate').payableLiveSettlementEnabled(env);
+            if (!directSandbox && !directLive) {
                 throw new Error('SESSION_SCOPE_INVALID');
+            }
+            if (directLive) {
+                await require('../config/payableLiveDatabaseIdentity')
+                    .verifyPayableLiveDatabaseIdentity(sequelize, env, transaction);
             }
 
             const uid = reference(session.uid);

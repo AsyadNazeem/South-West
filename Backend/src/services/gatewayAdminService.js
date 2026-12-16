@@ -273,6 +273,9 @@ function createGatewayAdmin({
         GatewayRefund: Refund
     } = models;
 
+    const live = env.NODE_ENV === 'production' &&
+        !require('../config/stagingEnvironment').requiresStagingProtection(env);
+
     async function getPaymentOverview(paymentId) {
         const id = validId(paymentId);
 
@@ -280,6 +283,8 @@ function createGatewayAdmin({
         return sequelize.transaction({
             isolationLevel: 'REPEATABLE READ'
         }, async transaction => {
+            if (live) await require('../config/payableLiveDatabaseIdentity')
+                .verifyPayableLiveDatabaseIdentity(sequelize, env, transaction);
             const payment = await Payment.findByPk(
                 id,
                 { transaction }
@@ -305,6 +310,32 @@ function createGatewayAdmin({
                 limit: 2
             });
 
+            if (live && attempts.some(attempt =>
+                attempt.provider !== 'payable' || attempt.environment !== 'live' ||
+                attempt.provenance !== 'live_provider')) {
+                throw adminError('FINANCIAL_REVIEW_REQUIRED');
+            }
+            if (live && attempts.length === 1 && attempts[0].status === 'confirmed') {
+                const attempt = attempts[0];
+                const [matches] = await sequelize.query(
+                    `SELECT id FROM gateway_payment_evidence
+                     WHERE provider='payable' AND environment='live'
+                       AND BINARY merchant_invoice_ref=BINARY :invoice
+                       AND BINARY provider_order_id=BINARY :providerOrder
+                       AND BINARY provider_transaction_id=BINARY :providerTransaction
+                       AND status='settled' AND signed_status_code='1' AND currency='LKR'
+                       AND signed_amount REGEXP '^0*[0-9]{1,13}([.][0-9]{1,2})?$'
+                       AND CAST(signed_amount AS DECIMAL(15,2))=:amount
+                     LIMIT 1`, {
+                        replacements: { invoice: attempt.merchant_invoice_ref,
+                            providerOrder: attempt.provider_order_id,
+                            providerTransaction: attempt.provider_transaction_id,
+                            amount: attempt.expected_amount },
+                        transaction, logging: false
+                    }
+                );
+                if (!matches.length) throw adminError('FINANCIAL_REVIEW_REQUIRED');
+            }
             const refunds = attempts.length === 1
                 ? await Refund.findAll({
                     where: {
@@ -329,6 +360,7 @@ function createGatewayAdmin({
     } = {}) {
         if (
             !['sandbox', 'live'].includes(environment) ||
+            (live && environment !== 'live') ||
             !Number.isInteger(limit) ||
             limit < 1 ||
             limit > 100
@@ -339,6 +371,8 @@ function createGatewayAdmin({
         return sequelize.transaction({
             isolationLevel: 'REPEATABLE READ'
         }, async transaction => {
+            if (live) await require('../config/payableLiveDatabaseIdentity')
+                .verifyPayableLiveDatabaseIdentity(sequelize, env, transaction);
             // Explicit column selection prevents exposing
             // merchant keys or signed authentication values.
             const [payments] = await sequelize.query(

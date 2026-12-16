@@ -59,21 +59,24 @@ const gatewayFinancialMetrics = [
   { key: 'reconciliationCount', label: 'Inconsistent scoped records', money: false }
 ]
 
+const liveFinancialScope = globalThis.location?.origin === 'https://admin.southwest.lk'
+const expectedGatewayScope = liveFinancialScope ? 'live' : 'sandbox'
+
 const gatewayFinancialAvailable = computed(() => {
   const data = gatewayFinancialSummary.value
 
   if (
     data?.available !== true ||
-    data.reportingScope !== 'sandbox' ||
-    data.environment !== 'sandbox' ||
-    ![
+    data.reportingScope !== expectedGatewayScope ||
+    data.environment !== expectedGatewayScope ||
+    !(liveFinancialScope ? ['live_provider'] : [
       'payable_sdk_sandbox',
       'payable_sdk_sandbox,payable_direct_sandbox'
-    ].includes(data.provenance) ||
+    ]).includes(data.provenance) ||
     data.currency !== 'LKR' ||
     data.dateBasis !== 'original_payment_date' ||
     data.refundBasis !== 'current_recorded_balance' ||
-    data.verificationBasis !== 'internal_record_consistency'
+    data.verificationBasis !== (liveFinancialScope ? 'signed_evidence_and_internal_consistency' : 'internal_record_consistency')
   ) return false
 
   if (!gatewayFinancialMetrics.every(metric => {
@@ -706,7 +709,7 @@ onMounted(() => {
           <p>{{ dateRangeLabel }}</p>
         </div>
 
-        <span class="gateway-scope-label">SDK Sandbox</span>
+        <span class="gateway-scope-label">{{ liveFinancialScope ? 'Live PAYable' : 'PAYable Sandbox' }}</span>
       </header>
 
       <div v-if="gatewayFinancialAvailable">
@@ -746,8 +749,10 @@ onMounted(() => {
         </p>
 
         <p class="gateway-financial-note">
-          SDK sandbox records only. Based on internal record
-          consistency, not independently verified bank settlement
+          {{ liveFinancialScope
+            ? 'Live PAYable records with matching stored signed success evidence and internal record consistency,'
+            : 'SDK and Direct API sandbox records only. Based on internal record consistency,' }}
+          not independently verified bank settlement
           or total business revenue. Unclassified payments are
           excluded. Review provider evidence discrepancies in
           Payment Gateway Reconciliation.

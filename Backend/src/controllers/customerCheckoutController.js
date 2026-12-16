@@ -1063,6 +1063,10 @@ const requestHash = hashCheckoutRequest({
 
     try {
         transaction = await sequelize.transaction();
+        if (payment_method === 'card' && process.env.PAYABLE_ENVIRONMENT === 'live') {
+            await require('../config/payableLiveDatabaseIdentity')
+                .verifyPayableLiveDatabaseIdentity(sequelize, process.env, transaction);
+        }
 
         /*
          * Claim the idempotency key inside the same transaction as the order.

@@ -73,6 +73,10 @@ function getTransporter(senderKey = 'noreply') {
         throw new Error(`Unsupported email provider: ${provider}`);
     }
 
+    if (senderKey === 'orders' &&
+        require('../config/payableLiveGate').payableLiveOutboxEnabled() && !config.secure) {
+        config.requireTLS = true;
+    }
     config.connectionTimeout = 30000;
     config.greetingTimeout = 30000;
     config.socketTimeout = 120000;
@@ -1458,7 +1462,44 @@ async function sendProductReviewInvitation({
     });
 }
 
+async function sendGatewayPaidInvoice(message, { signal } = {}) {
+    if (!require('../config/payableLiveGate').payableLiveOutboxEnabled() ||
+        sandboxEmailsDisabled() || signal?.aborted) {
+        throw new Error('LIVE_OUTBOX_DISABLED');
+    }
+    const to = message.to;
+    if (typeof to !== 'string' || !/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(to) ||
+        typeof message.subject !== 'string' || typeof message.text !== 'string' ||
+        message.attachments?.length !== 1 ||
+        message.attachments[0].contentType !== 'application/pdf' ||
+        !Buffer.isBuffer(message.attachments[0].content)) {
+        throw new Error('INVALID_PAID_INVOICE_MESSAGE');
+    }
+    const attachment = message.attachments[0];
+    const result = await sendEmail('orders', {
+        to,
+        subject: message.subject,
+        text: message.text,
+        html: brandedEmail({
+            heading: 'Payment confirmed',
+            preheader: message.subject,
+            body: message.text.split('\n').map(line =>
+                '<p style="font-size:15px;line-height:1.7">' + escapeHtml(line) + '</p>').join('')
+        }),
+        attachments: [{ filename: attachment.filename, content: attachment.content,
+            contentType: attachment.contentType }]
+    });
+    // SMTP acceptance is not inbox delivery. Unknown outcomes must not be retried.
+    const accepted = Array.isArray(result?.accepted) && result.accepted.length === 1 &&
+        typeof result.accepted[0] === 'string' &&
+        result.accepted[0].trim().toLowerCase() === to.trim().toLowerCase() &&
+        Array.isArray(result.rejected) && result.rejected.length === 0 &&
+        (!result.pending || result.pending.length === 0);
+    return { accepted };
+}
+
 module.exports = {
+    sendGatewayPaidInvoice,
     sendProductReviewInvitation,
     sendAdminWarrantyClaim,
     sendWarrantyUpdate,

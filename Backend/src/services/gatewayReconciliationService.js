@@ -41,12 +41,15 @@ function createGatewayReconciliation({
         environment === 'live' &&
         isolatedLiveAllowed(env, simulateLive);
 
+    const actualLive = environment === 'live' && !simulateLive &&
+        require('../config/payableLiveGate').payableLiveSettlementEnabled(env);
+
     if (
         (simulateLive && !isolatedLive) ||
         enabled !== true ||
         !sequelize ||
         typeof sequelize.query !== 'function' ||
-        (environment !== 'sandbox' && !isolatedLive) ||
+        (environment !== 'sandbox' && !isolatedLive && !actualLive) ||
         typeof now !== 'function'
     ) {
         throw unavailable();
@@ -60,7 +63,7 @@ function createGatewayReconciliation({
     } = {}) {
         if (
             !Object.hasOwn(evidenceTables, kind) ||
-            (isolatedLive && kind !== 'payment') ||
+            (environment === 'live' && kind !== 'payment') ||
             !validDigest(digest) ||
             !validReason(reason) ||
             !transaction ||
@@ -74,6 +77,12 @@ function createGatewayReconciliation({
         try {
             if (isolatedLive) {
                 await assertDisposableDatabase(sequelize, transaction);
+            } else if (actualLive) {
+                if (!require('../config/payableLiveGate').payableLiveSettlementEnabled(env)) {
+                    throw unavailable();
+                }
+                await require('../config/payableLiveDatabaseIdentity')
+                    .verifyPayableLiveDatabaseIdentity(sequelize, env, transaction);
             }
 
             const timestamp = new Date(now());

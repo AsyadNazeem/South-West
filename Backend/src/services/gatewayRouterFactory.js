@@ -1,6 +1,6 @@
 'use strict';
 
-const { payableLiveCheckoutEnabled } =
+const { payableLiveCheckoutEnabled, payableLiveSettlementEnabled } =
     require('../config/payableLiveGate');
 
 const { requiresStagingProtection } = require('../config/stagingEnvironment');
@@ -45,6 +45,7 @@ function createGatewayRouters({
         typeof testTransport === 'function';
 
     const liveEnabled = payableLiveCheckoutEnabled(env);
+    const liveProcessing = payableLiveSettlementEnabled(env);
     const sandboxEnabled = !liveEnabled &&
         isPaymentMethodEnabled('card', env);
     const staging = requiresStagingProtection(env);
@@ -52,15 +53,17 @@ function createGatewayRouters({
         (sandboxEnabled || (env.APP_ENV === 'development' && env.DB_NAME === 'south_west' &&
             ['127.0.0.1', 'localhost'].includes(env.DB_HOST) && Number(env.DB_PORT || 3306) === 3306));
     const exposeAvailability =
-        staging || localAvailability || liveEnabled;
+        staging || localAvailability || liveProcessing;
     const customerEnabled = staging
         ? sandboxEnabled
-        : (testEnabled || sandboxEnabled || liveEnabled);
+        : (testEnabled || sandboxEnabled || liveProcessing);
 
-    const terminalRecoveryEnabled = typeof verifyTerminalFailure === 'function' &&
+    const production = env.NODE_ENV === 'production' && !staging;
+    const terminalRecoveryEnabled = !production && typeof verifyTerminalFailure === 'function' &&
         require('../config/payableSandboxSettlementGate').payableSandboxSettlementEnabled(env);
     const adminEnabled = !staging &&
-        env.PAYABLE_ADMIN_ENABLED === 'true';
+        env.PAYABLE_ADMIN_ENABLED === 'true' &&
+        (!production || require('../config/payableLiveDatabaseIdentity').productionDatabaseConfigured(env));
 
     const stagingAdminReadOnly = staging &&
         payableStagingAdminReadOnlyEnabled(env);
@@ -69,6 +72,7 @@ function createGatewayRouters({
         ? createGatewayApplicationRouter({
             stagingAvailability: exposeAvailability,
             enabled: true,
+            checkoutEnabled: liveProcessing ? liveEnabled : true,
             customerAuth,
             application: createGatewayApplication({
                 models,
@@ -91,6 +95,7 @@ function createGatewayRouters({
             terminalRecoveryEnabled,
             terminalRecoveryOnly: staging,
             stagingReadOnly: stagingAdminReadOnly,
+            liveOperationsOnly: production,
             service: createGatewayAdmin({ models, env, verifyTerminalFailure })
         })
         : createGatewayAdminRouter({
