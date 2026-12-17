@@ -223,6 +223,156 @@ function createPayableSdkService({
                     && response.status <= 599
                     ? response.status : null
             });
+            if (live) {
+                let reader;
+                let timer;
+
+                try {
+                    const rawType = (
+                        response.headers?.get('content-type') || ''
+                    ).toLowerCase();
+
+                    const contentType = rawType.includes('json')
+                        ? 'json'
+                        : rawType.includes('html')
+                            ? 'html'
+                            : rawType.includes('text/plain')
+                                ? 'text' : 'other';
+
+                    const fields = [
+                        'merchantKey', 'invoiceId', 'amount',
+                        'currencyCode', 'checkValue', 'paymentType',
+                        'logoUrl', 'orderDescription',
+                        'customerFirstName', 'customerLastName',
+                        'customerMobilePhone', 'customerEmail',
+                        'billingAddressStreet', 'billingAddressCity',
+                        'billingAddressCountry',
+                        'billingAddressPostcodeZip',
+                        'isSameShippingAddress', 'returnUrl',
+                        'webhookUrl', 'refererUrl', 'statusReturnUrl',
+                        'integrationType', 'integrationVersion'
+                    ];
+
+                    const allowedKeys = [
+                        'status', 'statusCode', 'code', 'error',
+                        'errors', 'message', 'field', 'fields',
+                        'details', 'validation', 'reason', 'title'
+                    ];
+
+                    const mentionedFields = new Set();
+                    const recognizedKeys = new Set();
+
+                    let inspection = 'unavailable';
+
+                    if (response.body?.getReader) {
+                        reader = response.body.getReader();
+
+                        const timeout = new Promise((_, reject) => {
+                            timer = setTimeout(
+                                () => reject(new Error('DIAG_TIMEOUT')),
+                                500
+                            );
+                        });
+
+                        const chunks = [];
+                        let size = 0;
+
+                        while (true) {
+                            const result = await Promise.race([
+                                reader.read(), timeout
+                            ]);
+
+                            if (result.done) {
+                                inspection = 'complete';
+                                break;
+                            }
+
+                            size += result.value.byteLength;
+
+                            if (size > 8192) {
+                                inspection = 'size_limit';
+                                break;
+                            }
+
+                            chunks.push(Buffer.from(result.value));
+                        }
+
+                        if (inspection === 'complete') {
+                            try {
+                                const parsed = JSON.parse(
+                                    Buffer.concat(chunks).toString('utf8')
+                                );
+
+                                inspection = 'parsed';
+
+                                function inspect(value, depth = 0) {
+                                    if (depth > 8) return;
+
+                                    if (typeof value === 'string') {
+                                        const lower = value.toLowerCase();
+
+                                        for (const field of fields) {
+                                            if (lower.includes(
+                                                field.toLowerCase()
+                                            )) {
+                                                mentionedFields.add(field);
+                                            }
+                                        }
+                                        return;
+                                    }
+
+                                    if (!value ||
+                                        typeof value !== 'object') return;
+
+                                    for (const [key, child] of
+                                        Object.entries(value)) {
+                                        if (allowedKeys.includes(key)) {
+                                            recognizedKeys.add(key);
+                                        }
+
+                                        if (fields.includes(key)) {
+                                            mentionedFields.add(key);
+                                        }
+
+                                        inspect(child, depth + 1);
+                                    }
+                                }
+
+                                inspect(parsed);
+
+                            } catch {
+                                inspection = 'non_json';
+                            }
+                        }
+                    }
+
+                    diagnostic('HTTP_VALIDATION_DETAILS', {
+                        contentType,
+                        inspection,
+                        mentionedFields: [...mentionedFields].sort(),
+                        recognizedKeys: [...recognizedKeys].sort()
+                    });
+
+                } catch {
+                    diagnostic('HTTP_VALIDATION_DETAILS', {
+                        inspection: 'unavailable'
+                    });
+
+                } finally {
+                    clearTimeout(timer);
+
+                    if (reader) {
+                        try {
+                            Promise.resolve(reader.cancel())
+                                .catch(() => {});
+                            reader.releaseLock();
+                        } catch {
+                            // Best effort cleanup.
+                        }
+                    }
+                }
+            }
+
             throw new Error(
                 'PAYABLE_HTTP_' + response.status
             );

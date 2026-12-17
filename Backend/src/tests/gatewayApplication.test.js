@@ -832,3 +832,153 @@ test('recovery cannot authorize an unrelated order identifier', async () => {
     assert.equal(f.calls.payment, 0);
     assert.equal(f.calls.fetch, 0);
 });
+
+
+// PAYABLE_RETURN_AUTH_TESTS
+
+function liveReturnFixture(changes = {}) {
+    const { liveSdkEnv, identity } =
+        require('./fixtures/payableLiveFixture');
+
+    const f = fixture();
+
+    f.models.sequelize.query = async () => [[identity], {}];
+
+    f.models.sequelize.transaction = async (
+        options, callback
+    ) => {
+        assert.equal(
+            options.isolationLevel,
+            'REPEATABLE READ'
+        );
+
+        return callback({
+            sequelize: f.models.sequelize,
+            testTransaction: true,
+            finished: undefined
+        });
+    };
+
+    f.app = createGatewayApplication({
+        ...f.options,
+        env: liveSdkEnv({
+            PAYABLE_LIVE_CHECKOUT_ENABLED: 'false',
+            PAYABLE_RETURN_VERIFICATION_ENABLED: 'true',
+            ...changes
+        })
+    });
+
+    return f;
+}
+
+test('return verification is disabled by default', async () => {
+    const f = liveReturnFixture({
+        PAYABLE_RETURN_VERIFICATION_ENABLED: undefined
+    });
+
+    await assert.rejects(
+        f.app.verifyPayment({
+            orderId: '10',
+            principal: customer
+        }),
+        { code: 'GATEWAY_UNAVAILABLE' }
+    );
+
+    assert.equal(f.calls.fetch, 0);
+});
+
+test('return verification rejects another customer', async () => {
+    const f = liveReturnFixture();
+
+    await assert.rejects(
+        f.app.verifyPayment({
+            orderId: '10',
+            principal: {
+                type: 'customer',
+                customerId: '999'
+            }
+        }),
+        { code: 'ORDER_UNAVAILABLE' }
+    );
+
+    assert.equal(f.calls.fetch, 0);
+});
+
+test('return verification rejects missing authorization', async () => {
+    const f = liveReturnFixture();
+
+    await assert.rejects(
+        f.app.verifyPayment({ orderId: '10' }),
+        { code: 'ORDER_UNAVAILABLE' }
+    );
+
+    assert.equal(f.calls.fetch, 0);
+});
+
+test('return verification rejects recovery principal', async () => {
+    const f = liveReturnFixture();
+
+    f.order.customer_id = null;
+
+    await assert.rejects(
+        f.app.verifyPayment({
+            orderId: '10',
+            principal: {
+                type: 'recovery',
+                token
+            }
+        }),
+        { code: 'ORDER_UNAVAILABLE' }
+    );
+
+    assert.equal(f.calls.fetch, 0);
+});
+
+test('return verification rejects incorrect guest token', async () => {
+    const f = liveReturnFixture();
+
+    f.order.customer_id = null;
+
+    await assert.rejects(
+        f.app.verifyPayment({
+            orderId: '10',
+            principal: {
+                type: 'guest',
+                token: 'b'.repeat(64)
+            }
+        }),
+        { code: 'ORDER_UNAVAILABLE' }
+    );
+
+    assert.equal(f.calls.fetch, 0);
+});
+
+test('authorized customer without eligible attempt makes no request', async () => {
+    const f = liveReturnFixture();
+
+    assert.deepEqual(
+        await f.app.verifyPayment({
+            orderId: '10',
+            principal: customer
+        }),
+        { checked: false, settled: false }
+    );
+
+    assert.equal(f.calls.fetch, 0);
+});
+
+test('authorized guest without eligible attempt makes no request', async () => {
+    const f = liveReturnFixture();
+
+    f.order.customer_id = null;
+
+    assert.deepEqual(
+        await f.app.verifyPayment({
+            orderId: '10',
+            principal: guest
+        }),
+        { checked: false, settled: false }
+    );
+
+    assert.equal(f.calls.fetch, 0);
+});

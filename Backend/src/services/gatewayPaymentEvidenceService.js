@@ -11,7 +11,7 @@ const { trace: webhookTrace } =
     require('../utils/payableWebhookDiagnostics');
 const { readGatewayPaymentConfig } =
     require('../config/payableConfig');
-const { verifyPaymentWebhook } =
+const { inspectPaymentWebhook } =
     require('./payableSignatureService');
 
 const fields = Object.freeze([
@@ -60,7 +60,11 @@ function createGatewayPaymentEvidence({
             snapshot[field] = data[field];
         }
 
-        if (!verifyPaymentWebhook(snapshot, config)) {
+        const signatureResult =
+            inspectPaymentWebhook(snapshot, config);
+
+        if (signatureResult !== 'SIGNATURE_VERIFIED') {
+            webhookTrace(signatureResult, env);
             webhookTrace('SIGNATURE_INVALID', env);
             throw new Error('Invalid webhook signature');
         }
@@ -137,11 +141,23 @@ function createGatewayPaymentEvidence({
 
         if (config.environment === 'live') {
             await sequelize.transaction(async transaction => {
-                await verifyPayableLiveDatabaseIdentity(
-                    sequelize, env, transaction
-                );
+                try {
+                    await verifyPayableLiveDatabaseIdentity(
+                        sequelize, env, transaction
+                    );
+                } catch (error) {
+                    webhookTrace('DB_IDENTITY_FAILED', env);
+                    throw error;
+                }
 
-                await persist(transaction);
+                webhookTrace('DB_IDENTITY_VERIFIED', env);
+
+                try {
+                    await persist(transaction);
+                } catch (error) {
+                    webhookTrace('EVIDENCE_PERSIST_FAILED', env);
+                    throw error;
+                }
             });
         } else if (require('../config/stagingEnvironment').requiresStagingProtection(env)) {
             await sequelize.transaction(async transaction => {

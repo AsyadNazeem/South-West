@@ -371,3 +371,102 @@ test('webhook does not acknowledge an unaccepted result', async t => {
 
     assert.equal(response.status, 503);
 });
+
+
+// PAYABLE_RETURN_ROUTE_TESTS
+
+test('customer verification requires authentication', async t => {
+    const f = await fixture(t);
+
+    const response = await f.request(
+        '/customer/orders/10/verify',
+        { method: 'POST' }
+    );
+
+    assert.equal(response.status, 401);
+    assert.equal(f.calls.length, 0);
+});
+
+test('customer verification ignores browser payment fields', async t => {
+    const f = await fixture(t);
+
+    f.application.verifyPayment = async input => {
+        f.calls.push(input);
+        return { checked: true, settled: false };
+    };
+
+    const response = await f.request(
+        '/customer/orders/10/verify',
+        {
+            method: 'POST',
+            headers: {
+                ...auth,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                customerId: '999',
+                orderId: '999',
+                statusCode: '1',
+                uid: 'UNTRUSTED',
+                amount: '0.01'
+            })
+        }
+    );
+
+    assert.equal(response.status, 200);
+    assert.equal(response.cache, 'no-store');
+
+    assert.deepEqual(f.calls[0], {
+        orderId: '10',
+        principal: {
+            type: 'customer',
+            customerId: '20'
+        }
+    });
+});
+
+test('guest verification uses authorization header only', async t => {
+    const f = await fixture(t);
+
+    f.application.verifyPayment = async input => {
+        f.calls.push(input);
+        return { checked: false, settled: false };
+    };
+
+    const response = await f.request(
+        '/guest/orders/10/verify?token=UNTRUSTED',
+        {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Guest-Checkout-Token': 'a'.repeat(64)
+            },
+            body: JSON.stringify({
+                token: 'UNTRUSTED',
+                paymentStatus: 'paid'
+            })
+        }
+    );
+
+    assert.equal(response.status, 200);
+
+    assert.deepEqual(f.calls[0], {
+        orderId: '10',
+        principal: {
+            type: 'guest',
+            token: 'a'.repeat(64)
+        }
+    });
+});
+
+test('disabled gateway rejects verification', async t => {
+    const f = await fixture(t, false);
+
+    const response = await f.request(
+        '/customer/orders/10/verify',
+        { method: 'POST', headers: auth }
+    );
+
+    assert.equal(response.status, 503);
+    assert.equal(f.calls.length, 0);
+});

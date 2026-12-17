@@ -32,17 +32,70 @@ function matches(expected, supplied) {
 }
 
 // Supply the exact wire strings. A JSON parser that coerces decimals to numbers loses signed bytes.
-function verifyPaymentWebhook(data, { merchantKey, merchantToken }) {
+function inspectPaymentWebhook(data, { merchantKey, merchantToken }) {
     try {
-        if (data.merchantKey !== merchantKey || data.payableCurrency !== 'LKR') return false;
-        amountMinorUnits(data.payableAmount);
-        if (typeof data.statusCode !== 'string' || !/^-?\d+$/.test(data.statusCode)) return false;
-        return matches(signature([merchantKey, data.payableOrderId, data.payableTransactionId,
-            data.payableAmount, data.payableCurrency, data.invoiceNo, data.statusCode], merchantToken), data.checkValue);
+        if (data.merchantKey !== merchantKey) {
+            return 'MERCHANT_KEY_MISMATCH';
+        }
+
+        if (data.payableCurrency !== 'LKR') {
+            return 'CURRENCY_INVALID';
+        }
+
+        try {
+            amountMinorUnits(data.payableAmount);
+        } catch (error) {
+            if (error instanceof TypeError) {
+                return 'AMOUNT_FORMAT_INVALID';
+            }
+            throw error;
+        }
+
+        if (
+            typeof data.statusCode !== 'string' ||
+            !/^-?\d+$/.test(data.statusCode)
+        ) {
+            return 'STATUS_CODE_INVALID';
+        }
+
+        const expected = signature([
+            merchantKey,
+            data.payableOrderId,
+            data.payableTransactionId,
+            data.payableAmount,
+            data.payableCurrency,
+            data.invoiceNo,
+            data.statusCode
+        ], merchantToken);
+
+        if (
+            typeof data.checkValue !== 'string' ||
+            data.checkValue.length !== 128
+        ) {
+            return 'CHECK_VALUE_LENGTH_INVALID';
+        }
+
+        if (!/^[A-F0-9]+$/.test(data.checkValue)) {
+            return 'CHECK_VALUE_FORMAT_INVALID';
+        }
+
+        if (!matches(expected, data.checkValue)) {
+            return 'SIGNATURE_HASH_MISMATCH';
+        }
+
+        return 'SIGNATURE_VERIFIED';
+
     } catch (error) {
-        if (error instanceof TypeError) return false;
+        if (error instanceof TypeError) {
+            return 'SIGNED_FIELD_INVALID';
+        }
         throw error;
     }
+}
+
+function verifyPaymentWebhook(data, config) {
+    return inspectPaymentWebhook(data, config) ===
+        'SIGNATURE_VERIFIED';
 }
 
 function verifyRefundWebhook(data, businessToken) {
@@ -58,4 +111,11 @@ function verifyRefundWebhook(data, businessToken) {
     }
 }
 
-module.exports = { amountMinorUnits, paymentSignature, verifyPaymentWebhook, verifyRefundWebhook, signedField };
+module.exports = {
+    amountMinorUnits,
+    paymentSignature,
+    verifyPaymentWebhook,
+    inspectPaymentWebhook,
+    verifyRefundWebhook,
+    signedField
+};

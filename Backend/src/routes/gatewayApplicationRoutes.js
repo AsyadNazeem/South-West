@@ -64,6 +64,7 @@ function createGatewayApplicationRouter({
     const guestLimiter = limiter(requestLimit);
     const recoveryLimiter = limiter(requestLimit);
     const issueLimiter = limiter(recoveryIssueLimit);
+    const verificationLimiter = limiter(10);
 
     router.use('/customer', customerLimiter);
     router.use('/guest', guestLimiter);
@@ -174,6 +175,19 @@ function createGatewayApplicationRouter({
     router.get(
         '/recovery/orders/:orderId/status',
         orderHandler('getStatus', recoveryPrincipal)
+    );
+
+    router.post(
+        '/customer/orders/:orderId/verify',
+        customerAuth,
+        verificationLimiter,
+        orderHandler('verifyPayment', customerPrincipal)
+    );
+
+    router.post(
+        '/guest/orders/:orderId/verify',
+        verificationLimiter,
+        orderHandler('verifyPayment', guestPrincipal)
     );
 
     router.post('/webhooks/payment', async (req, res) => {

@@ -449,6 +449,110 @@ function createGatewayApplication({
         });
     }
 
+    async function verifyPayment({ orderId, principal }) {
+        if (
+            !live ||
+            !payableLiveSettlementEnabled(env) ||
+            env.PAYABLE_RETURN_VERIFICATION_ENABLED !== 'true'
+        ) {
+            throw applicationError('GATEWAY_UNAVAILABLE');
+        }
+
+        const {
+            selectEligibleAttempt,
+            verifyReturnAttempt
+        } = require('./gatewayReturnVerification');
+
+        const attempt = await models.sequelize.transaction({
+            isolationLevel: 'REPEATABLE READ'
+        }, async transaction => {
+            await verifyLive(transaction);
+
+            const order = await authorizeOrder(
+                orderId, principal, transaction, false
+            );
+
+            const payment = await getCardPayment(
+                order, transaction
+            );
+
+            const attempts = await GatewayPaymentAttempt.findAll({
+                where: {
+                    [Op.or]: [
+                        { payment_id: payment.id },
+                        { order_id: order.id }
+                    ]
+                },
+                attributes: [
+                    'id',
+                    'order_id',
+                    'payment_id',
+                    'provider',
+                    'environment',
+                    'provenance',
+                    'status',
+                    'currency',
+                    'expected_amount',
+                    'merchant_invoice_ref',
+                    'provider_session_uid',
+                    'provider_status_indicator',
+                    'provider_order_id',
+                    'provider_transaction_id'
+                ],
+                limit: 2,
+                transaction,
+                logging: false
+            });
+
+            return selectEligibleAttempt(
+                order, payment, attempts
+            );
+        });
+
+        // Provider network calls run outside the database
+        // transaction. Settlement performs its own checks.
+        if (!attempt) {
+            return { checked: false, settled: false };
+        }
+
+        try {
+            const {
+                createPayableStatusService
+            } = require('./payableStatusService');
+
+            const service = createPayableStatusService({
+                env,
+                fetchImpl: fetchImpl || globalThis.fetch
+            });
+
+            const outcome = await verifyReturnAttempt({
+                attempt,
+                check: value => service.check(value),
+                settle: evidence => ingestWebhook(evidence)
+            });
+
+            try {
+                console.warn('[PAYABLE_RETURN]', JSON.stringify({
+                    event: 'RETURN_VERIFICATION_RESULT',
+                    orderId: String(attempt.order_id),
+                    attemptId: String(attempt.id),
+                    checked: outcome.checked,
+                    settled: outcome.settled
+                }));
+            } catch {
+                // Logging must not affect payment processing.
+            }
+
+            return outcome;
+        } catch {
+            console.warn(
+                '[PAYABLE_RETURN] VERIFICATION_UNAVAILABLE'
+            );
+
+            return { checked: false, settled: false };
+        }
+    }
+
     async function resumeSession({ orderId, principal }) {
         if (!live || !payableLiveCheckoutEnabled(env) ||
             env.PAYABLE_LIVE_SESSION_RESUME_ENABLED !== 'true') {
@@ -521,6 +625,7 @@ function createGatewayApplication({
         createSession,
         resumeSession,
         getStatus,
+        verifyPayment,
         issueRecovery,
         ingestWebhook
     });

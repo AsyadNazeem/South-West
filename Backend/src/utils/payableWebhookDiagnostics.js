@@ -4,6 +4,9 @@ const {
     payableStagingSdkEnabled, payableStagingDirectApiEnabled
 } = require('../config/payableStagingSdkGate');
 
+const { payableLiveSettlementEnabled } =
+    require('../config/payableLiveGate');
+
 const events = new Set([
     'WEBHOOK_RECEIVED',
     'WEBHOOK_RESPONSE',
@@ -14,6 +17,14 @@ const events = new Set([
     'WEBHOOK_PARSED',
     'REQUIRED_FIELD_INVALID',
     'SIGNATURE_INVALID',
+    'MERCHANT_KEY_MISMATCH',
+    'CURRENCY_INVALID',
+    'AMOUNT_FORMAT_INVALID',
+    'STATUS_CODE_INVALID',
+    'SIGNED_FIELD_INVALID',
+    'CHECK_VALUE_LENGTH_INVALID',
+    'CHECK_VALUE_FORMAT_INVALID',
+    'SIGNATURE_HASH_MISMATCH',
     'SIGNATURE_VERIFIED',
     'REFERENCE_INVALID',
     'DB_IDENTITY_FAILED',
@@ -28,8 +39,15 @@ const events = new Set([
 
 function trace(event, env = process.env, status) {
     try {
+        const liveDiagnostics =
+            env.NODE_ENV === 'production' &&
+            env.PAYABLE_LIVE_WEBHOOK_DIAGNOSTICS_ENABLED === 'true' &&
+            payableLiveSettlementEnabled(env);
+
         if (!events.has(event) ||
-            !(payableStagingSdkEnabled(env) || payableStagingDirectApiEnabled(env))) {
+            !(payableStagingSdkEnabled(env) ||
+              payableStagingDirectApiEnabled(env) ||
+              liveDiagnostics)) {
             return;
         }
 
