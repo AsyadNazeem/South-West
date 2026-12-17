@@ -248,6 +248,26 @@ export function createGatewayPaymentApi(
     }
   }
 
+  async function verifyPayment(orderId, principal) {
+    if (!PRODUCTION_GATEWAY ||
+        !['customer', 'guest'].includes(principal?.type)) {
+      return null
+    }
+
+    const { path, config } = requestDetails(
+      orderId, principal
+    )
+
+    const response = await api.post(
+      `${path}/verify`, {}, config
+    )
+
+    return {
+      checked: response?.data?.checked === true,
+      settled: response?.data?.settled === true
+    }
+  }
+
   async function getStatus(orderId, principal) {
     const { path, config } =
       requestDetails(orderId, principal)
@@ -305,6 +325,7 @@ export function createGatewayPaymentApi(
     createSession,
     resumeSession,
     getStatus,
+    verifyPayment,
     issueRecovery
   })
 }

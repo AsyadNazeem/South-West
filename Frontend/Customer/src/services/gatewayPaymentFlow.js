@@ -116,9 +116,39 @@ export function createPaymentFlow({
     if (recoveryStorage.getItem(recoveryKey) !== snapshot) throw new Error('PAYMENT_REVIEW_REQUIRED')
   }
 
-  async function readAuthorizedStatus(id, principal) {
+  async function readAuthorizedStatus(
+    id, principal, { verify = false } = {}
+  ) {
     try {
-      return await gateway.getStatus(id, principal)
+      const status = await gateway.getStatus(id, principal)
+
+      if (
+        !verify ||
+        !['customer', 'guest'].includes(principal?.type) ||
+        status.reconciliationRequired === true ||
+        status.paymentStatus !== 'pending' ||
+        status.orderPaymentStatus !== 'unpaid' ||
+        ![
+          'awaiting_payment',
+          'pending_verification',
+          'provider_attempt_failed',
+          'unknown'
+        ].includes(status.gatewayStatus)
+      ) {
+        return status
+      }
+
+      try {
+        const result = await gateway.verifyPayment(id, principal)
+
+        if (result === null) return status
+
+        // Only the trusted status endpoint determines the UI.
+        return await gateway.getStatus(id, principal)
+      } catch {
+        // Keep the last known status if verification fails.
+        return status
+      }
     } catch (error) {
       if (principal.type !== 'guest' || ![401, 403, 404].includes(error?.response?.status)) throw error
       const context = [recoveryStorage?.getItem(recoveryKey), recoveryStorage?.getItem(`${recoveryKey}:${id}`)]
@@ -200,7 +230,7 @@ export function createPaymentFlow({
     }
   }
 
-  async function refresh() {
+  async function refresh({ verify = false } = {}) {
     if (!enabled) {
       return { state: 'unavailable' }
     }
@@ -222,7 +252,8 @@ export function createPaymentFlow({
     try {
       const status = await readAuthorizedStatus(
         context.orderId,
-        context.principal
+        context.principal,
+        { verify }
       )
 
       const state = paymentDisplayState(status)
@@ -247,7 +278,9 @@ export function createPaymentFlow({
     }
   }
 
-  async function checkCustomerOrder(orderId) {
+  async function checkCustomerOrder(
+    orderId, { verify = false } = {}
+  ) {
     if (!enabled) return { state: 'unavailable' }
 
     try {
@@ -261,7 +294,8 @@ export function createPaymentFlow({
       )
       const status = await readAuthorizedStatus(
         orderId,
-        guestContext?.principal ?? { type: 'customer' }
+        guestContext?.principal ?? { type: 'customer' },
+        { verify }
       )
 
       return {

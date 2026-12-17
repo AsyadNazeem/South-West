@@ -1,5 +1,6 @@
 <script setup>
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
+import { PRODUCTION_GATEWAY } from '../services/gatewayPayment.js'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import api from '../services/api.js'
 import {
@@ -54,8 +55,37 @@ const continuationMessages = {
   EXISTING_SESSION_AVAILABLE: 'You can return to the existing secure payment page without creating another order.'
 }
 
+let refreshTimer = null
+let disposed = false
+let lastVerificationAt = 0
+let autoPollUntil = 0
+
+function scheduleRefresh() {
+  if (
+    disposed ||
+    !PRODUCTION_GATEWAY ||
+    Date.now() >= autoPollUntil ||
+    !orderId.value ||
+    reconciliationRequired.value ||
+    ![
+      'awaiting_payment',
+      'pending_verification',
+      'provider_attempt_failed',
+      'under_review'
+    ].includes(state.value)
+  ) return
+
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null
+    void refresh()
+  }, 10000)
+}
+
 async function refresh() {
-  if (checking.value) return
+  if (checking.value || disposed) return
+
+  clearTimeout(refreshTimer)
+  refreshTimer = null
 
   checking.value = true
 
@@ -70,9 +100,16 @@ async function refresh() {
     const requestedOrderId = typeof route.query.orderId === 'string'
       ? route.query.orderId
       : null
+    const verify = PRODUCTION_GATEWAY &&
+      Date.now() - lastVerificationAt >= 35000
+
+    if (verify) lastVerificationAt = Date.now()
+
     const result = requestedOrderId
-      ? await flow.checkCustomerOrder(requestedOrderId)
-      : await flow.refresh()
+      ? await flow.checkCustomerOrder(requestedOrderId, { verify })
+      : await flow.refresh({ verify })
+
+    if (disposed) return
     state.value = result.state
     receipt.value = result.receipt ?? null
     orderId.value = result.orderId ?? null
@@ -93,6 +130,7 @@ async function refresh() {
     resumable.value = false
   } finally {
     checking.value = false
+    scheduleRefresh()
   }
 }
 
@@ -154,7 +192,15 @@ async function finishPayment() {
   }
 }
 
-onMounted(refresh)
+onMounted(() => {
+  autoPollUntil = Date.now() + 180000
+  void refresh()
+})
+
+onUnmounted(() => {
+  disposed = true
+  clearTimeout(refreshTimer)
+})
 </script>
 
 <template>
