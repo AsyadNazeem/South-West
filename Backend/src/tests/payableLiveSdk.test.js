@@ -194,3 +194,78 @@ test('published JSDK callback signature works with the merchant token alone', ()
     assert.equal(verifyPaymentWebhook({ ...data, invoiceNo: 'different' }, config), false);
     assert.equal(verifyPaymentWebhook({ ...data, statusCode: '2' }, config), false);
 });
+
+
+test('live JSDK diagnostics redact sensitive values', async t => {
+    const configuration = liveSdkEnv();
+    const entries = [];
+
+    t.mock.method(console, 'warn', (...args) => {
+        entries.push(args);
+    });
+
+    const privateValue = 'PRIVATE_PROVIDER_VALUE_123';
+
+    const scenarios = [
+        {
+            fetchImpl: async () => {
+                throw new Error(privateValue);
+            },
+            expected: 'TRANSPORT_FAILED'
+        },
+        {
+            fetchImpl: async () =>
+                new Response(privateValue, { status: 422 }),
+            expected: 'HTTP_REJECTED'
+        },
+        {
+            fetchImpl: async () =>
+                new Response(privateValue),
+            expected: 'INVALID_JSON'
+        },
+        {
+            fetchImpl: async () => Response.json({
+                status: privateValue,
+                uid: privateValue,
+                statusIndicator: privateValue,
+                paymentPage: privateValue
+            }),
+            expected: 'RESPONSE_CONTRACT_REJECTED'
+        },
+        {
+            fetchImpl: async () => Response.json({
+                ...session,
+                paymentPage: base + '/?uid=' + privateValue
+            }),
+            expected: 'HOSTED_URL_REJECTED'
+        }
+    ];
+
+    for (const scenario of scenarios) {
+        const client = createPayableSdkService({
+            env: configuration,
+            fetchImpl: scenario.fetchImpl
+        });
+
+        await assert.rejects(client.createSession(input));
+
+        const entry = entries.at(-1);
+
+        assert.equal(entry[0], '[PAYABLE_JSDK_DIAG]');
+        assert.equal(JSON.parse(entry[1]).event, scenario.expected);
+    }
+
+    const output = JSON.stringify(entries);
+
+    for (const secret of [
+        privateValue,
+        configuration.PAYABLE_MERCHANT_KEY,
+        configuration.PAYABLE_MERCHANT_TOKEN,
+        input.customerEmail,
+        input.customerMobilePhone,
+        session.statusIndicator,
+        session.uid
+    ]) {
+        assert.ok(!output.includes(secret), 'Sensitive value leaked');
+    }
+});

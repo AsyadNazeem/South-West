@@ -259,6 +259,8 @@ function createGatewayOrchestration({
             attempt = await reserve(paymentId, input, validateDispatch);
         }
 
+        let sessionStage = 'PRE_DISPATCH';
+
         try {
             const sessionInput = {
                 ...input,
@@ -274,9 +276,13 @@ function createGatewayOrchestration({
                     .verifyStagingDatabaseIdentity(sequelize, env);
             }
 
+            sessionStage = 'PROVIDER_REQUEST';
+
             const session = useSdk
                 ? await client.createSession(sessionInput)
                 : await client.createHostedPaymentSession(sessionInput);
+
+            sessionStage = 'SESSION_PERSISTENCE';
 
             // uid is not assumed to be a settlement order ID.
             if (genuineDirect || live) {
@@ -303,6 +309,19 @@ function createGatewayOrchestration({
                 paymentPage: session.paymentPage
             };
         } catch (error) {
+            if (live && useSdk) {
+                try {
+                    console.warn('[PAYABLE_JSDK_DIAG]', JSON.stringify({
+                        event: 'ORCHESTRATION_FAILED',
+                        stage: sessionStage,
+                        invoiceRef: /^SW[0-9a-f]{18}$/.test(attempt.merchant_invoice_ref)
+                            ? attempt.merchant_invoice_ref : 'redacted'
+                    }));
+                } catch {
+                    // Preserve the original payment failure.
+                }
+            }
+
             const code = safeErrors.has(error.code)
                 ? error.code
                 : 'INVALID_RESPONSE';

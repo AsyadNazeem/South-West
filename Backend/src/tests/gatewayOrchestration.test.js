@@ -511,3 +511,51 @@ test('ambiguous live JSDK outcome blocks a second dispatch', async () => {
     await assert.rejects(f.run(), /Existing attempt/);
     assert.equal(f.calls.length, 1);
 });
+
+
+test('live JSDK persistence diagnostics preserve dispatch hold', async t => {
+    const { liveSdkEnv, identity } =
+        require('./fixtures/payableLiveFixture');
+
+    const configuration = liveSdkEnv();
+    const entries = [];
+
+    t.mock.method(console, 'warn', (...args) => {
+        entries.push(args);
+    });
+
+    const f = fixture({
+        env: configuration,
+        failPersistence: true,
+        customerDetails: {
+            ...customerDetails,
+            logoUrl: configuration.PAYABLE_LOGO_URL
+        },
+        database: {
+            async query() {
+                return [[identity], {}];
+            }
+        }
+    });
+
+    await assert.rejects(f.run(), {
+        code: 'RECONCILIATION_REQUIRED'
+    });
+
+    const diagnostics = entries.map(entry => JSON.parse(entry[1]));
+
+    assert.ok(diagnostics.some(
+        entry => entry.event === 'SESSION_ACCEPTED'
+    ));
+
+    assert.ok(diagnostics.some(
+        entry => entry.event === 'ORCHESTRATION_FAILED'
+            && entry.stage === 'SESSION_PERSISTENCE'
+    ));
+
+    assert.equal(f.attempt().status, 'session_requested');
+    assert.equal(f.payment.payment_status, 'pending');
+
+    await assert.rejects(f.run(), /Existing attempt/);
+    assert.equal(f.calls.length, 1);
+});

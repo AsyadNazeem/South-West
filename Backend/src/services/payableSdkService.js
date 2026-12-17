@@ -178,6 +178,21 @@ function createPayableSdkService({
 
         const payload = buildPayload(input);
 
+        function diagnostic(event, details = {}) {
+            if (!live) return;
+
+            try {
+                console.warn('[PAYABLE_JSDK_DIAG]', JSON.stringify({
+                    event,
+                    invoiceRef: /^SW[0-9a-f]{18}$/.test(input.invoiceId)
+                        ? input.invoiceId : 'redacted',
+                    ...details
+                }));
+            } catch {
+                // Diagnostics must not affect payment processing.
+            }
+        }
+
         let response;
         try {
             response = await fetchImpl(
@@ -194,29 +209,60 @@ function createPayableSdkService({
                 }
             );
         } catch {
+            diagnostic('TRANSPORT_FAILED');
             throw new Error('PAYABLE_TRANSPORT_FAILED');
         }
-        if (!response || response.redirected) throw new Error('PAYABLE_SESSION_RESPONSE_INVALID');
+        if (!response || response.redirected) {
+            diagnostic('INVALID_HTTP_RESPONSE');
+            throw new Error('PAYABLE_SESSION_RESPONSE_INVALID');
+        }
         if (!response.ok) {
+            diagnostic('HTTP_REJECTED', {
+                httpStatus: Number.isInteger(response.status)
+                    && response.status >= 100
+                    && response.status <= 599
+                    ? response.status : null
+            });
             throw new Error(
                 'PAYABLE_HTTP_' + response.status
             );
         }
 
         let data;
-        try { data = await response.json(); } catch { throw new Error('PAYABLE_SESSION_RESPONSE_INVALID'); }
+        try {
+            data = await response.json();
+        } catch {
+            diagnostic('INVALID_JSON');
+            throw new Error('PAYABLE_SESSION_RESPONSE_INVALID');
+        }
 
         if (!data || data.status !== 'PENDING' ||
             typeof data.uid !== 'string' || !/^[A-Za-z0-9_.:-]{1,150}$/.test(data.uid) ||
             typeof data.statusIndicator !== 'string' ||
             !data.statusIndicator.trim() ||
             typeof data.paymentPage !== 'string') {
+            diagnostic('RESPONSE_CONTRACT_REJECTED', {
+                providerStatus: [
+                    'PENDING', 'SUCCESS', 'FAILED', 'ERROR',
+                    'DECLINED', 'CANCELLED', 'INVALID_AMOUNT',
+                    'INVALID_AUTHENTICATION', 'INVALID_REQUEST'
+                ].includes(data?.status) ? data.status : 'OTHER',
+                validUid: typeof data?.uid === 'string'
+                    && /^[A-Za-z0-9_.:-]{1,150}$/.test(data.uid),
+                hasStatusIndicator: typeof data?.statusIndicator === 'string'
+                    && Boolean(data.statusIndicator.trim()),
+                hasPaymentPage: typeof data?.paymentPage === 'string'
+            });
+
             throw new Error(
                 'PAYABLE_SESSION_RESPONSE_INVALID'
             );
         }
 
-        if (!URL.canParse(data.paymentPage)) throw new Error('UNTRUSTED_PAYMENT_PAGE');
+        if (!URL.canParse(data.paymentPage)) {
+            diagnostic('HOSTED_URL_INVALID');
+            throw new Error('UNTRUSTED_PAYMENT_PAGE');
+        }
         const page = new URL(data.paymentPage);
 
         if (
@@ -228,10 +274,21 @@ function createPayableSdkService({
             [...page.searchParams].length !== 1 ||
             page.searchParams.get('uid') !== data.uid
         ) {
+            diagnostic('HOSTED_URL_REJECTED', {
+                originMatches: page.origin === config.origin,
+                pathMatches: [sessionPath, sessionPath + '/'].includes(page.pathname),
+                queryCount: [...page.searchParams].length,
+                uidMatches: page.searchParams.get('uid') === data.uid,
+                hasCredentials: Boolean(page.username || page.password),
+                hasFragment: Boolean(page.hash)
+            });
+
             throw new Error(
                 'UNTRUSTED_PAYMENT_PAGE'
             );
         }
+
+        diagnostic('SESSION_ACCEPTED');
 
         return {
             paymentPage: page.href,
