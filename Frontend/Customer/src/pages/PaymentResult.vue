@@ -10,6 +10,7 @@ const state = ref('loading')
 const checking = ref(false)
 const resumable = ref(false)
 const replacement = ref(false)
+const existingSession = ref(false)
 const continuationReason = ref(null)
 const receipt = ref(null)
 const orderId = ref(null)
@@ -49,7 +50,8 @@ const continuationMessages = {
   ORDER_TERMS_REVIEW_REQUIRED: 'The order and invoice need review before payment can continue. Contact support.',
   RESERVED_STOCK_UNAVAILABLE: 'The stock reserved for this order is unavailable. Contact support before paying.',
   REQUOTE_REQUIRED: 'Checkout terms have changed. Return to the shop and review a new checkout quote before paying.',
-  RECOVERY_READ_ONLY: 'This recovery link can check payment status. To continue an unstarted payment, use the original guest checkout session.'
+  RECOVERY_READ_ONLY: 'This recovery link can check payment status. To continue an unstarted payment, use the original guest checkout session.',
+  EXISTING_SESSION_AVAILABLE: 'You can return to the existing secure payment page without creating another order.'
 }
 
 async function refresh() {
@@ -78,13 +80,16 @@ async function refresh() {
     reconciliationRequired.value = result.reconciliationRequired === true
     continuationReason.value = result.continuation?.reason ?? null
     replacement.value = result.continuation?.action === 'dispatch_replacement'
-    resumable.value = replacement.value || (!cancellationReturn.value && result.continuation?.action === 'dispatch_first')
+    existingSession.value = result.continuation?.action === 'resume_existing'
+    resumable.value = !reconciliationRequired.value &&
+      (existingSession.value || replacement.value || (!cancellationReturn.value && result.continuation?.action === 'dispatch_first'))
   } catch {
     state.value = 'under_review'
     checkoutInactive.value = false
     reconciliationRequired.value = false
     continuationReason.value = null
     replacement.value = false
+    existingSession.value = false
     resumable.value = false
   } finally {
     checking.value = false
@@ -106,7 +111,10 @@ async function resumePayment() {
     })
 
     const requestedOrderId = typeof route.query.orderId === 'string' ? route.query.orderId : null
-    const result = await flow.resumeUnstarted(requestedOrderId)
+    const result = await flow.resumeUnstarted(requestedOrderId, {
+      existingOnly: existingSession.value,
+      customerOnly: existingSession.value
+    })
     state.value = result.state
   } catch (error) {
     state.value = 'under_review'
@@ -187,12 +195,12 @@ onMounted(refresh)
           View order
         </RouterLink>
         <button
-          v-if="resumable && (replacement || state === 'not_started')"
+          v-if="resumable && (existingSession || replacement || state === 'not_started')"
           type="button"
           :disabled="checking"
           @click="resumePayment"
         >
-          {{ checking ? 'Preparing payment...' : replacement ? 'Start replacement payment' : 'Continue Checkout' }}
+          {{ checking ? 'Preparing payment...' : existingSession ? 'Continue Payment' : replacement ? 'Start replacement payment' : 'Continue Checkout' }}
         </button>
         <RouterLink v-if="continuationReason === 'REQUOTE_REQUIRED'" to="/shop">
           Review products for a new checkout

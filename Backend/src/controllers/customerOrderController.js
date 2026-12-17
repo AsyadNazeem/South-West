@@ -16,6 +16,8 @@ const {
 const { recordAuditLog } = require('../services/auditLogService');
 const { readPaymentOutcome } = require('../services/gatewayPaymentOutcome');
 const { evaluateContinuation } = require('../services/gatewayContinuation');
+const { readLiveResume } = require('../services/gatewayLiveSessionResume');
+const { payableLiveCheckoutEnabled } = require('../config/payableLiveGate');
 const { Op } = require('sequelize');
 
 const AUDIT_MODULE = 'CUSTOMER_ORDERS';
@@ -242,7 +244,8 @@ async function getMyOrderById(req, res) {
                     'tax_amount',
                     'shipping_amount',
                     'total_amount',
-                    'notes'
+                    'notes',
+                    'invoice_number'
                 ],
                 include: [
                     {
@@ -320,6 +323,8 @@ async function getMyOrderById(req, res) {
             });
             if (!owned) return null;
             const data = owned.toJSON();
+            const paymentOrder = { ...data, order_type: 'online', customer_id: customerId };
+            delete data.invoice_number;
             if (!data.payments?.some(payment => payment.payment_method === 'card')) return data;
 
             try {
@@ -328,17 +333,27 @@ async function getMyOrderById(req, res) {
                 const attempts = payment ? await GatewayPaymentAttempt.findAll({
                     where: { [Op.or]: [{ payment_id: payment.id }, { order_id: orderId }] }, limit: 2, transaction
                 }) : [];
+                const environment = process.env.PAYABLE_ENVIRONMENT === 'live' ? 'live' : 'sandbox';
                 const outcome = await readPaymentOutcome({
-                    sequelize, order: { ...data, order_type: 'online' }, payment, attempts, transaction,
+                    sequelize, order: paymentOrder, payment, attempts, transaction, environment,
                     staging: require('../config/stagingEnvironment').requiresStagingProtection()
                 });
                 data.cardPaymentStatus = outcome.gatewayStatus;
                 if (outcome.checkoutActivity) data.cardCheckoutActivity = outcome.checkoutActivity;
                 if (payment) {
-                    data.cardPaymentContinuation = await evaluateContinuation({
-                        models: require('../models'), order: { ...data, order_type: 'online' }, payment,
-                        attempts, transaction, outcome: outcome.gatewayStatus
-                    });
+                    const models = require('../models');
+                    data.cardPaymentContinuation = environment === 'live' && !payableLiveCheckoutEnabled()
+                        ? { action: 'none', reason: 'PAYMENT_UNAVAILABLE' }
+                        : await evaluateContinuation({
+                            models, order: paymentOrder, payment,
+                            attempts, transaction, outcome: outcome.gatewayStatus
+                        });
+                    if (environment === 'live' && data.cardPaymentContinuation.action === 'none') {
+                        const resume = await readLiveResume({
+                            models, env: process.env, order: paymentOrder, payment, attempts, outcome, transaction
+                        });
+                        if (resume) data.cardPaymentContinuation = resume.continuation;
+                    }
                 }
                 const invoices = await Invoice.findAll({
                     where: { order_id: orderId, customer_id: customerId }, limit: 2, transaction,
@@ -347,6 +362,7 @@ async function getMyOrderById(req, res) {
                 if (invoices.length === 1) data.cardInvoice = invoices[0];
             } catch {
                 data.cardPaymentStatus = 'needs_reconciliation';
+                data.cardPaymentContinuation = { action: 'none', reason: 'PAYMENT_REVIEW_REQUIRED' };
             }
             return data;
         });

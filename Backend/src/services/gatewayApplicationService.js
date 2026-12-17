@@ -18,6 +18,7 @@ const { createGatewayPaymentEvidence } = require('./gatewayPaymentEvidenceServic
 const { amountMinorUnits } = require('../utils/paymentAmount');
 const { readPaymentOutcome } = require('./gatewayPaymentOutcome');
 const { evaluateContinuation } = require('./gatewayContinuation');
+const { readLiveResume } = require('./gatewayLiveSessionResume');
 const { isolatedReplacementEnabled, readTerminalHistory, matchesSyntheticAttempt } = require('./gatewayReplacement');
 const { Op } = require('sequelize');
 const { payableDirectSettlementEnabled } =
@@ -103,14 +104,16 @@ function createGatewayApplication({
         orderId,
         principal,
         transaction,
-        allowRecovery = false
+        allowRecovery = false,
+        lock = false
     ) {
         if (!validId(orderId)) {
             throw applicationError('ORDER_UNAVAILABLE');
         }
 
         const order = await Order.findByPk(orderId, {
-            transaction
+            transaction,
+            lock: lock ? transaction.LOCK.UPDATE : undefined
         });
 
         if (!order || order.order_type !== 'online') {
@@ -194,10 +197,11 @@ function createGatewayApplication({
         return order;
     }
 
-    async function getCardPayment(order, transaction) {
+    async function getCardPayment(order, transaction, lock = false) {
         const payments = await Payment.findAll({
             where: { order_id: order.id },
-            transaction
+            transaction,
+            lock: lock ? transaction.LOCK.UPDATE : undefined
         });
 
         if (
@@ -359,7 +363,7 @@ function createGatewayApplication({
                     [Op.or]: [{ payment_id: payment.id }, { order_id: order.id }]
                 },
                 attributes: [
-                    ...(replacementEnabled ? ['id'] : []),
+                    'id',
                     'order_id',
                     'payment_id',
                     'provider',
@@ -423,6 +427,16 @@ function createGatewayApplication({
             } catch {
                 status.continuation = { action: 'none', reason: 'PAYMENT_REVIEW_REQUIRED' };
             }
+            if (live && principal.type === 'customer' && status.continuation.action === 'none') {
+                try {
+                    const resume = await readLiveResume({
+                        models, env, order, payment, attempts, outcome, transaction, now
+                    });
+                    if (resume) status.continuation = resume.continuation;
+                } catch {
+                    status.continuation = { action: 'none', reason: 'PAYMENT_REVIEW_REQUIRED' };
+                }
+            }
             if (status.gatewayStatus === 'confirmed' && status.paymentStatus === 'paid') {
                 status.receipt = {
                     orderReference: order.order_number,
@@ -432,6 +446,33 @@ function createGatewayApplication({
                 };
             }
             return status;
+        });
+    }
+
+    async function resumeSession({ orderId, principal }) {
+        if (!live || !payableLiveCheckoutEnabled(env) ||
+            env.PAYABLE_LIVE_SESSION_RESUME_ENABLED !== 'true') {
+            throw applicationError('GATEWAY_UNAVAILABLE');
+        }
+        if (principal?.type !== 'customer') throw applicationError('ORDER_UNAVAILABLE');
+        return models.sequelize.transaction({ isolationLevel: 'READ COMMITTED' }, async transaction => {
+            await verifyLive(transaction);
+            // Same lock order as settlement. No new provider request or database writes.
+            const order = await authorizeOrder(orderId, principal, transaction, false, true);
+            const payment = await getCardPayment(order, transaction, true);
+            const attempts = await GatewayPaymentAttempt.findAll({
+                where: { [Op.or]: [{ payment_id: payment.id }, { order_id: order.id }] },
+                limit: 2, transaction, lock: transaction.LOCK.UPDATE
+            });
+            const outcome = await readPaymentOutcome({
+                sequelize: models.sequelize, order, payment, attempts, transaction, env, now,
+                environment: 'live'
+            });
+            const resume = await readLiveResume({
+                models, env, order, payment, attempts, outcome, transaction, lock: true, now
+            });
+            if (!resume) throw applicationError('PAYMENT_REVIEW_REQUIRED');
+            return { status: 'awaiting_payment', paymentPage: resume.paymentPage };
         });
     }
 
@@ -478,6 +519,7 @@ function createGatewayApplication({
 
     return Object.freeze({
         createSession,
+        resumeSession,
         getStatus,
         issueRecovery,
         ingestWebhook

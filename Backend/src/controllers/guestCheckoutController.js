@@ -1716,7 +1716,7 @@ async function checkoutGuest(req, res) {
             created_by: null
         }, { transaction });
 
-        await notifyAdmins({ type: 'order', title: 'New customer order', message: `Order ${order.order_number} was placed by a guest customer.`, referenceType: 'order', referenceId: order.id, transaction });
+        await notifyAdmins({ type: 'order', title: paymentMethod === 'card' ? 'Card checkout awaiting payment' : 'New customer order', message: paymentMethod === 'card' ? `Order ${order.order_number} is awaiting verified card payment.` : `Order ${order.order_number} was placed by a guest customer.`, referenceType: 'order', referenceId: order.id, transaction });
 
         for (const entry of preparedItems) {
             await OrderItem.create({
@@ -1904,7 +1904,7 @@ async function checkoutGuest(req, res) {
         transaction = null;
 
         try {
-            if (!sandboxEmailsDisabled()) {
+            if (paymentMethod !== 'card' && !sandboxEmailsDisabled()) {
             const { getOrderEmailImages } =
                 require('../services/orderEmailImageService');
 

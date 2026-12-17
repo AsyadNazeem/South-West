@@ -163,7 +163,8 @@ async function readPaymentOutcome({
         return withActivity({ gatewayStatus: 'pending_verification', reconciliationRequired: false }, attempt);
     }
     if (['awaiting_payment', 'session_requested', 'unknown'].includes(attempt.status) &&
-        environment === 'sandbox' && Number(observations?.failureObserved)) {
+        (environment === 'sandbox' || require('../config/payableLiveGate').payableLiveSdkConfigured(env)) &&
+        Number(observations?.failureObserved)) {
         return withActivity({ gatewayStatus: 'provider_attempt_failed', reconciliationRequired: false }, attempt);
     }
     return withActivity({ gatewayStatus: attempt.status, reconciliationRequired: false }, attempt);

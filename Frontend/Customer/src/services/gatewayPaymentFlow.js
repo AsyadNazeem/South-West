@@ -286,7 +286,7 @@ export function createPaymentFlow({
     return ['customer', 'guest'].includes(readContext()?.principal?.type)
   }
 
-  async function resumeUnstarted(requestedOrderId = null) {
+  async function resumeUnstarted(requestedOrderId = null, { customerOnly = false, existingOnly = false } = {}) {
     if (!enabled) throw new Error('GATEWAY_UNAVAILABLE')
     if (starting) throw new Error('PAYMENT_REVIEW_REQUIRED')
 
@@ -297,7 +297,7 @@ export function createPaymentFlow({
     const matchingGuest = [saved, archived && readContext(archived)].find(context =>
       context?.principal.type === 'guest' && context.orderId === requestedOrderId)
     const context = requestedOrderId
-      ? matchingGuest || { orderId: requestedOrderId, principal: { type: 'customer' } }
+      ? (!customerOnly && matchingGuest) || { orderId: requestedOrderId, principal: { type: 'customer' } }
       : saved
 
     if (!context || context.principal.type === 'recovery') {
@@ -313,7 +313,10 @@ export function createPaymentFlow({
       )
 
       if (
-        !['dispatch_first', 'dispatch_replacement'].includes(status.continuation?.action)
+        status.reconciliationRequired ||
+        !(existingOnly ? ['resume_existing'] : ['dispatch_first', 'dispatch_replacement', 'resume_existing'])
+          .includes(status.continuation?.action) ||
+        (status.continuation?.action === 'resume_existing' && context.principal.type !== 'customer')
       ) {
         return { state: paymentDisplayState(status), started: false }
       }
@@ -343,11 +346,13 @@ export function createPaymentFlow({
         storage.setItem(key, continued)
         if (storage.getItem(key) !== continued) throw new Error('PAYMENT_REVIEW_REQUIRED')
       }
-      const result = await gateway.createSession(
-        context.orderId,
-        context.principal,
-        status.continuation.action === 'dispatch_replacement' ? status.continuation.attemptId : undefined
-      )
+      const result = status.continuation.action === 'resume_existing'
+        ? await gateway.resumeSession(context.orderId, context.principal)
+        : await gateway.createSession(
+            context.orderId,
+            context.principal,
+            status.continuation.action === 'dispatch_replacement' ? status.continuation.attemptId : undefined
+          )
       if (context.principal.type === 'guest' && recoveryStorage &&
           !result.retainGuestCheckoutContext && readContext(storage.getItem(key))?.orderId === context.orderId) storage.removeItem(key)
 

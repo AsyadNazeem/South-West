@@ -10,7 +10,7 @@ function unavailable(reason) {
 }
 
 async function evaluateContinuation({ models, order, payment, attempts, transaction, lock = false, outcome,
-    verifyReplacement, acquire = false, replacementAttemptId }) {
+    verifyReplacement, acquire = false, replacementAttemptId, resumeExisting = false }) {
     if (['paid', 'refunded', 'partially_refunded'].includes(order.payment_status)) {
         return unavailable('PAYMENT_COMPLETED');
     }
@@ -18,7 +18,10 @@ async function evaluateContinuation({ models, order, payment, attempts, transact
     if (outcome === 'needs_reconciliation' || (attempts.length > 1 && !replacement)) {
         return unavailable('PAYMENT_REVIEW_REQUIRED');
     }
-    if (attempts.length && !replacement) {
+    const resume = resumeExisting === true && !replacement && attempts.length === 1 &&
+        attempts[0].status === 'awaiting_payment' &&
+        ['awaiting_payment', 'provider_attempt_failed'].includes(outcome);
+    if (attempts.length && !replacement && !resume) {
         return unavailable(['terminal_failure', 'terminal_cancellation'].includes(outcome)
             ? 'TERMINAL_RETRY_UNAVAILABLE' : 'EARLIER_ATTEMPT_UNRESOLVED');
     }
@@ -75,6 +78,7 @@ async function evaluateContinuation({ models, order, payment, attempts, transact
         }
         return { action: 'dispatch_replacement', reason: 'REPLACEMENT_AVAILABLE', attemptId: String(attempts.at(-1).id) };
     }
+    if (resume) return { action: 'resume_existing', reason: 'EXISTING_SESSION_AVAILABLE' };
     return { action: 'dispatch_first', reason: 'FIRST_DISPATCH_AVAILABLE' };
 }
 

@@ -233,6 +233,21 @@ export function createGatewayPaymentApi(
     }
   }
 
+  async function resumeSession(orderId, principal) {
+    if (!PRODUCTION_GATEWAY || principal?.type !== 'customer') {
+      throw gatewayError('PAYMENT_REVIEW_REQUIRED')
+    }
+    const { path, config } = requestDetails(orderId, principal)
+    const response = await api.post(`${path}/resume`, {}, config)
+    if (response?.data?.status !== 'awaiting_payment') {
+      throw gatewayError('PAYMENT_REVIEW_REQUIRED')
+    }
+    return {
+      status: 'awaiting_payment',
+      paymentPage: validateHostedPaymentUrl(response.data.paymentPage, 'live')
+    }
+  }
+
   async function getStatus(orderId, principal) {
     const { path, config } =
       requestDetails(orderId, principal)
@@ -262,6 +277,9 @@ export function createGatewayPaymentApi(
     const continuation = data.continuation
     if (continuation && typeof continuation.reason === 'string' &&
         (['dispatch_first', 'none'].includes(continuation.action) ||
+            (PRODUCTION_GATEWAY && principal.type === 'customer' &&
+                continuation.action === 'resume_existing' &&
+                continuation.reason === 'EXISTING_SESSION_AVAILABLE') ||
             (continuation.action === 'dispatch_replacement' && continuation.reason === 'REPLACEMENT_AVAILABLE' &&
                 typeof continuation.attemptId === 'string' && /^[1-9][0-9]{0,19}$/.test(continuation.attemptId)))) {
       status.continuation = continuation
@@ -285,6 +303,7 @@ export function createGatewayPaymentApi(
 
   return Object.freeze({
     createSession,
+    resumeSession,
     getStatus,
     issueRecovery
   })

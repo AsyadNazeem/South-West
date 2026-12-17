@@ -141,6 +141,14 @@ function createGatewayApplicationRouter({
         orderHandler('createSession', customerPrincipal)
     );
 
+    router.post(
+        '/customer/orders/:orderId/resume',
+        customerAuth,
+        (_req, res, next) => checkoutEnabled === true
+            ? next() : res.status(503).json({ code: 'GATEWAY_UNAVAILABLE' }),
+        orderHandler('resumeSession', customerPrincipal)
+    );
+
     router.get(
         '/customer/orders/:orderId/status',
         customerAuth,

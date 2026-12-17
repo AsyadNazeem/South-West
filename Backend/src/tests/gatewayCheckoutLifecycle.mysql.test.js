@@ -44,7 +44,22 @@ test('gateway checkout routes through settlement on disposable MySQL', {
         const original = availability[method];
         availability[method] = (...args) => args[0] === 'card' || original(...args);
     }
-    require('../config/sandboxEmailGate').sandboxEmailsDisabled = () => true;
+    let exerciseCheckoutEmails = false;
+    const checkoutEmails = [];
+    require('../config/sandboxEmailGate').sandboxEmailsDisabled =
+        () => !exerciseCheckoutEmails;
+
+    t.mock.method(require('nodemailer'), 'createTransport', () => {
+        throw new Error('Real SMTP is forbidden in disposable tests');
+    });
+
+    const emailService = require('../services/emailService');
+    t.mock.method(emailService, 'sendOrderConfirmationEmail', async details => {
+        checkoutEmails.push('customer:' + details.paymentMethod);
+    });
+    t.mock.method(emailService, 'sendAdminNewOrderEmail', async details => {
+        checkoutEmails.push('admin:' + details.paymentMethod);
+    });
     t.after(() => models.sequelize.close());
     await models.sequelize.sync();
     const q = models.sequelize.getQueryInterface();
@@ -229,12 +244,26 @@ test('gateway checkout routes through settlement on disposable MySQL', {
         return { id, headers, route };
     }
 
+    async function prepareWithEmailCheck(kind, method = 'card') {
+        checkoutEmails.length = 0;
+        exerciseCheckoutEmails = true;
+        let checkout;
+        try {
+            checkout = await prepare(kind, method);
+        } finally {
+            exerciseCheckoutEmails = false;
+        }
+        assert.deepEqual(checkoutEmails, method === 'card'
+            ? [] : ['customer:cash', 'admin:cash']);
+        return checkout;
+    }
+
     for (const kind of ['registered', 'guest']) {
         await t.test(kind + ' card checkout settles once and processes the committed outbox', async () => {
             const before = Number((await stock.reload()).quantity_on_hand);
             assert.equal(await catalogAvailability(), before);
             const movementCount = await models.InventoryStockMovement.count();
-            const { id, headers, route } = await prepare(kind);
+            const { id, headers, route } = await prepareWithEmailCheck(kind);
             const order = await models.Order.findByPk(id);
             const payment = await models.Payment.findOne({ where: { order_id: id } });
             const invoice = await models.Invoice.findOne({ where: { order_id: id } });
@@ -514,7 +543,7 @@ test('gateway checkout routes through settlement on disposable MySQL', {
         const before = Number((await stock.reload()).quantity_on_hand);
         const reserved = Number(stock.quantity_reserved);
         for (const kind of ['registered', 'guest']) {
-            const { id } = await prepare(kind, 'cash');
+            const { id } = await prepareWithEmailCheck(kind, 'cash');
             const payment = await models.Payment.findOne({ where: { order_id: id } });
             const invoice = await models.Invoice.findOne({ where: { order_id: id } });
             assert.equal(payment.payment_method, 'cash');

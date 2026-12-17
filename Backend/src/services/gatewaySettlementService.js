@@ -373,10 +373,12 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
                     const liveAttempt =
                         attempt.provenance === 'live_provider';
 
-                    const outcome = (actualDirectAttempt || liveAttempt)
+                    const liveSdkAttempt = liveAttempt && live &&
+                        require('../config/payableLiveGate').payableLiveSdkConfigured(env);
+                    const outcome = (actualDirectAttempt || (liveAttempt && !liveSdkAttempt))
                         ? classifyDirectPaymentCandidate(data.statusCode)
                         : classifySignedPayment(data.statusCode, {
-                            sdk: actualSdkSettlementMode || simulateDirectApi
+                            sdk: actualSdkSettlementMode || simulateDirectApi || liveSdkAttempt
                         });
                     const provenanceMatches = live
                         ? liveAttempt

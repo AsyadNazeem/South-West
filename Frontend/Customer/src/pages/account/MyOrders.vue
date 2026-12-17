@@ -6,7 +6,8 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import OrderThumbnail from '@/components/account/OrderThumbnail.vue'
 import { useRouter } from 'vue-router'
 import api from '@/services/api'
-import { GATEWAY_CUSTOMER_ENABLED } from '@/services/gatewayPayment.js'
+import { GATEWAY_CUSTOMER_ENABLED, PRODUCTION_GATEWAY } from '@/services/gatewayPayment.js'
+import { createPaymentFlow } from '@/services/gatewayPaymentFlow.js'
 
 const router = useRouter()
 
@@ -19,6 +20,7 @@ const activeFilter = ref('all')
 const searchText = ref('')
 const copiedTracking = ref('')
 const visibleCount = ref(10)
+const resumingOrder = ref(null)
 
 const FILTERS = [
   { key: 'all', label: 'All' },
@@ -102,6 +104,33 @@ function canCheckCardPayment(order) {
     String(order.status).toLowerCase() === 'pending'
 }
 
+function canResumeCardPayment(order) {
+  return PRODUCTION_GATEWAY && canCheckCardPayment(order) &&
+    orderDetails.value[order.id]?.cardPaymentContinuation?.action === 'resume_existing'
+}
+
+async function resumeCardPayment(order) {
+  if (resumingOrder.value !== null || !canResumeCardPayment(order)) return
+  resumingOrder.value = String(order.id)
+  try {
+    const flow = createPaymentFlow({
+      api,
+      storage: window.sessionStorage,
+      recoveryStorage: window.localStorage,
+      navigate: url => window.location.assign(url)
+    })
+    const result = await flow.resumeUnstarted(String(order.id), {
+      existingOnly: true, customerOnly: true
+    })
+    if (result.started) return
+  } catch {
+    // An unavailable or changed session is not a signal to create a new one.
+  } finally {
+    resumingOrder.value = null
+  }
+  await router.push({ name: 'payment-result', query: { orderId: String(order.id) } })
+}
+
 function tone(status) {
   const key = statusClass(status)
   if (['delivered', 'completed', 'paid', 'success'].includes(key)) return 'success'
@@ -129,7 +158,13 @@ function stepState(order, index) {
   return 'upcoming'
 }
 
-const statusMessage = (order) => STATUS_MESSAGES[currentStep(order)] || ''
+const statusMessage = (order) => {
+  const payment = firstPayment(order.id)
+  if (order.status === 'pending' && payment?.payment_method === 'card' && payment?.payment_status !== 'paid') {
+    return 'Your order is awaiting confirmed payment. It will not be processed until payment succeeds.'
+  }
+  return STATUS_MESSAGES[currentStep(order)] || ''
+}
 
 // Details helpers (the details come from the second API call)
 const firstPayment = (id) => orderDetails.value[id]?.payments?.[0] || null
@@ -396,6 +431,13 @@ onMounted(async () => {
                     <small v-if="orderDetails[order.id].cardCheckoutActivity === 'inactive'">
                       Checkout appears inactive. Check payment status before paying again.
                     </small>
+                    <button
+                      v-if="canResumeCardPayment(order)"
+                      type="button"
+                      class="link-button"
+                      :disabled="resumingOrder !== null"
+                      @click="resumeCardPayment(order)"
+                    >{{ resumingOrder === String(order.id) ? 'Opening payment...' : 'Continue Payment' }}</button>
                     <RouterLink
                       v-if="canCheckCardPayment(order)"
                       :to="{ name: 'payment-result', query: { orderId: String(order.id) } }"
@@ -474,6 +516,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .btn.primary:hover { background: var(--color-primary-hover); color: var(--color-on-primary); }
 .link-button { padding: 0; background: none; border: 0; color: var(--color-primary); font: 600 12px var(--font-family-base); cursor: pointer; }
 .link-button:hover { text-decoration: underline; }
+.link-button:disabled { opacity: .6; cursor: wait; }
 .refresh-icon { width: 15px; height: 15px; }
 .refresh-icon.spinning { animation: spin .9s linear infinite; }
 
