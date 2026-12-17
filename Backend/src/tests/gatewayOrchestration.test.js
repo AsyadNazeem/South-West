@@ -453,3 +453,61 @@ test('production-shaped mock with wrong runtime identity does not reserve or dis
     assert.equal(f.calls.length, 0);
     assert.equal(f.attempt(), undefined);
 });
+
+test('Standard live JSDK dispatches once without Business auth and persists encrypted session', async () => {
+    const { liveSdkEnv, identity } = require('./fixtures/payableLiveFixture');
+    const configuration = liveSdkEnv();
+    const f = fixture({
+        env: configuration,
+        customerDetails: { ...customerDetails, logoUrl: configuration.PAYABLE_LOGO_URL },
+        database: { async query(sql) {
+            assert.match(sql, /CURRENT_USER/);
+            return [[identity], {}];
+        } }
+    });
+    const result = await f.run();
+    assert.equal(result.status, 'awaiting_payment');
+    assert.equal(result.paymentPage, 'https://ipgpayment.payable.lk/ipg/pro/?uid=session-ref');
+    assert.equal(f.attempt().provenance, 'live_provider');
+    assert.equal(f.attempt().environment, 'live');
+    assert.match(f.attempt().merchant_invoice_ref, /^SW[0-9a-f]{18}$/);
+    assert.equal(f.attempt().provider_order_id, undefined);
+    assert.equal(f.attempt().provider_session_uid, 'session-ref');
+    assert.equal(require('../services/gatewaySessionCrypto').decryptIndicator(
+        f.attempt().provider_status_indicator, 'payable:live:1:session-ref', configuration), 'indicator');
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].url, 'https://ipgpayment.payable.lk/ipg/pro');
+    assert.equal(f.calls[0].body.invoiceId, f.attempt().merchant_invoice_ref);
+    assert.equal(f.calls[0].body.amount, '10.00');
+    assert.equal(f.payment.payment_status, 'pending');
+    assert.equal(f.order.payment_status, 'unpaid');
+    await assert.rejects(f.run(), /Existing attempt/);
+    assert.equal(f.calls.length, 1);
+});
+
+test('live JSDK rejects a different database before reserving or dispatching', async () => {
+    const { liveSdkEnv, identity } = require('./fixtures/payableLiveFixture');
+    const configuration = liveSdkEnv();
+    const f = fixture({
+        env: configuration,
+        customerDetails: { ...customerDetails, logoUrl: configuration.PAYABLE_LOGO_URL },
+        database: { async query() { return [[{ ...identity, database_name: 'wrong' }], {}]; } }
+    });
+    await assert.rejects(f.run(), /LIVE_DATABASE_IDENTITY_MISMATCH/);
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.attempt(), undefined);
+});
+
+test('ambiguous live JSDK outcome blocks a second dispatch', async () => {
+    const { liveSdkEnv, identity } = require('./fixtures/payableLiveFixture');
+    const configuration = liveSdkEnv();
+    const f = fixture({
+        env: configuration, invalidResponse: true,
+        customerDetails: { ...customerDetails, logoUrl: configuration.PAYABLE_LOGO_URL },
+        database: { async query() { return [[identity], {}]; } }
+    });
+    await assert.rejects(f.run(), { code: 'RECONCILIATION_REQUIRED' });
+    assert.equal(f.attempt().status, 'unknown');
+    await assert.rejects(f.run(), /Existing attempt/);
+    assert.equal(f.calls.length, 1);
+});

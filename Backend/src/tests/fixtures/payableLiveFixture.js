@@ -32,4 +32,15 @@ const identity = Object.freeze({
     isolated: 0
 });
 
-module.exports = { liveEnv, identity };
+function liveSdkEnv(changes = {}) {
+    return liveEnv({
+        PAYABLE_TRANSPORT: 'jsdk',
+        PAYABLE_SDK_ENABLED: 'true',
+        PAYABLE_LIVE_JSDK_ENABLED: 'true',
+        PAYABLE_BUSINESS_KEY: undefined,
+        PAYABLE_BUSINESS_TOKEN: undefined,
+        ...changes
+    });
+}
+
+module.exports = { liveEnv, liveSdkEnv, identity };

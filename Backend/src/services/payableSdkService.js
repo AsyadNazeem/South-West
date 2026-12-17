@@ -4,8 +4,7 @@ const { paymentSignature } = require('./payableSignatureService');
 const { payableTransport } = require('../config/payableTransport');
 const { readPayableSdkConfig } = require('../config/payableConfig');
 
-const SANDBOX_ORIGIN =
-    'https://sandboxipgpayment.payable.lk';
+const { payableLiveCheckoutEnabled } = require('../config/payableLiveGate');
 
 function createPayableSdkService({
     env = process.env,
@@ -15,7 +14,8 @@ function createPayableSdkService({
     if (
         typeof fetchImpl !== 'function' ||
         payableTransport(env) !== 'jsdk' ||
-        env.PAYABLE_ENVIRONMENT !== 'sandbox'
+        !['sandbox', 'live'].includes(env.PAYABLE_ENVIRONMENT) ||
+        (env.PAYABLE_ENVIRONMENT === 'live' && !payableLiveCheckoutEnabled(env))
     ) {
         throw new Error('PAYABLE_SDK_DISABLED');
     }
@@ -34,6 +34,9 @@ function createPayableSdkService({
     const config = readPayableSdkConfig(env);
     if (!config.enabled) throw new Error('PAYABLE_SDK_DISABLED');
     const { merchantKey, merchantToken } = config;
+    const live = config.environment === 'live';
+    const sessionPath = '/ipg/' + config.stage;
+    const sessionUrl = config.origin + sessionPath;
 
     function buildPayload(input) {
 
@@ -119,7 +122,7 @@ function createPayableSdkService({
 
         if (
             returnUrl.origin !== origin.origin ||
-            logo.search || origin.search || (staging && details.logoUrl !== env.PAYABLE_LOGO_URL) ||
+            logo.search || origin.search || ((staging || live) && details.logoUrl !== env.PAYABLE_LOGO_URL) ||
             logo.origin !== origin.origin
         ) {
             throw new Error('INVALID_MERCHANT_ORIGIN');
@@ -133,17 +136,17 @@ function createPayableSdkService({
         }
 
         if (
-            !env.PAYABLE_SANDBOX_CALLBACK_ORIGIN ||
-            env.PAYABLE_SANDBOX_CALLBACK_ORIGIN !== returnUrl.origin ||
+            (!live && env.PAYABLE_SANDBOX_CALLBACK_ORIGIN !== returnUrl.origin) ||
             webhookUrl.origin !== (
-                staging ? STAGING_RUNTIME.apiOrigin : returnUrl.origin
+                live ? 'https://api.southwest.lk'
+                    : staging ? STAGING_RUNTIME.apiOrigin : returnUrl.origin
             ) ||
             webhookUrl.search ||
             returnUrl.pathname !== '/payment-result' ||
             returnUrl.search ||
             returnUrl.hash
         ) {
-            throw new Error('INVALID_SANDBOX_CALLBACK_ORIGIN');
+            throw new Error(live ? 'INVALID_LIVE_CALLBACK_ORIGIN' : 'INVALID_SANDBOX_CALLBACK_ORIGIN');
         }
 
         const currencyCode = 'LKR';
@@ -165,9 +168,7 @@ function createPayableSdkService({
             returnUrl: returnUrl.href,
             webhookUrl: webhookUrl.href,
             refererUrl: origin.href,
-            statusReturnUrl:
-                SANDBOX_ORIGIN +
-                '/ipg/sandbox/status-view',
+            statusReturnUrl: sessionUrl + '/status-view',
             integrationType: 'JSDK',
             integrationVersion: '4.1.6'
         };
@@ -180,7 +181,7 @@ function createPayableSdkService({
         let response;
         try {
             response = await fetchImpl(
-                SANDBOX_ORIGIN + '/ipg/sandbox',
+                sessionUrl,
                 {
                     method: 'POST',
                     redirect: 'error',
@@ -219,8 +220,8 @@ function createPayableSdkService({
         const page = new URL(data.paymentPage);
 
         if (
-            page.origin !== SANDBOX_ORIGIN ||
-            !/^\/ipg\/sandbox\/?$/.test(page.pathname) ||
+            page.origin !== config.origin ||
+            ![sessionPath, sessionPath + '/'].includes(page.pathname) ||
             page.username ||
             page.password ||
             page.hash ||

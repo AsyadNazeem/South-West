@@ -141,6 +141,7 @@ function assertStagingRuntimeConfiguration(env = process.env) {
         'PAYABLE_SANDBOX_CHECKOUT_ENABLED'
     ]);
     const disabledIntegrations = [
+        'PAYABLE_LIVE_JSDK_ENABLED',
         'PAYABLE_STAGING_DIRECT_SETTLEMENT_ENABLED',
         'PAYABLE_STAGING_DIRECT_API_ENABLED',
         'PAYABLE_STAGING_SDK_ENABLED',

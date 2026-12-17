@@ -2,6 +2,16 @@
 
 const { productionDatabaseConfigured } = require('./payableLiveDatabaseIdentity');
 
+// Standard JSDK is a separate, explicit production transport opt-in.
+function payableLiveSdkConfigured(env = process.env) {
+    return productionDatabaseConfigured(env) &&
+        env.PAYABLE_ENVIRONMENT === 'live' &&
+        env.PAYABLE_LIVE_ENABLED === 'true' &&
+        env.PAYABLE_LIVE_JSDK_ENABLED === 'true' &&
+        env.PAYABLE_TRANSPORT === 'jsdk' &&
+        env.PAYABLE_SDK_ENABLED === 'true';
+}
+
 function payableLiveSettlementEnabled(env = process.env) {
     if (!productionDatabaseConfigured(env) ||
         env.PAYABLE_ENABLED !== 'true' ||
@@ -9,7 +19,9 @@ function payableLiveSettlementEnabled(env = process.env) {
         env.PAYABLE_ENVIRONMENT !== 'live' ||
         env.PAYABLE_LIVE_ENABLED !== 'true' ||
         env.PAYABLE_LIVE_SETTLEMENT_ENABLED !== 'true' ||
-        env.PAYABLE_TRANSPORT !== 'direct_api' ||
+        !((env.PAYABLE_TRANSPORT === 'direct_api' &&
+            env.PAYABLE_LIVE_JSDK_ENABLED !== 'true') ||
+            payableLiveSdkConfigured(env)) ||
         env.SANDBOX_DISABLE_EMAILS === 'true' ||
         env.GATEWAY_DISPOSABLE_TEST_RUNNER === 'true' ||
         ['PAYABLE_SANDBOX_SETTLEMENT_ENABLED', 'PAYABLE_STAGING_DIRECT_SETTLEMENT_ENABLED',
@@ -56,6 +68,7 @@ function payableLiveCheckoutEnabled(env = process.env) {
 }
 
 module.exports = {
+    payableLiveSdkConfigured,
     payableLiveCheckoutEnabled,
     payableLiveSettlementEnabled,
     payableLiveOutboxEnabled

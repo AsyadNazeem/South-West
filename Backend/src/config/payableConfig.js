@@ -21,8 +21,11 @@ function readConfig(env, sdkOnly, requireRefundWebhook = false, checkout = false
     }
 
     const environment = env.PAYABLE_ENVIRONMENT;
-    if ((sdkOnly && (environment !== 'sandbox' || env.PAYABLE_LIVE_ENABLED !== 'false' ||
-        payableTransport(env) !== 'jsdk')) || !['sandbox', 'live'].includes(environment) ||
+    const liveSdk = sdkOnly && environment === 'live' &&
+        require('./payableLiveGate').payableLiveSdkConfigured(env);
+    if ((sdkOnly && (payableTransport(env) !== 'jsdk' ||
+        (environment === 'sandbox' ? env.PAYABLE_LIVE_ENABLED !== 'false' : !liveSdk))) ||
+        !['sandbox', 'live'].includes(environment) ||
         (environment === 'live' && env.PAYABLE_LIVE_ENABLED !== 'true')) {
         throw new Error('Invalid or disabled PAYable environment');
     }
@@ -69,8 +72,8 @@ function readConfig(env, sdkOnly, requireRefundWebhook = false, checkout = false
     if (!sandbox && env.NODE_ENV === 'production') {
         const logo = httpsUrl(env.PAYABLE_LOGO_URL);
 
-        if (staging || sdkOnly ||
-            payableTransport(env) !== 'direct_api' ||
+        if (staging ||
+            (sdkOnly ? !liveSdk : payableTransport(env) !== 'direct_api') ||
             config.originDomain !== 'https://southwest.lk' ||
             config.returnUrl !== 'https://southwest.lk/payment-result' ||
             config.webhookUrl !== 'https://api.southwest.lk/api/gateway/webhooks/payment' ||
@@ -83,7 +86,7 @@ function readConfig(env, sdkOnly, requireRefundWebhook = false, checkout = false
         config.logoUrl = logo.href;
     }
 
-    if (sdkOnly || (checkout && staging)) {
+    if ((sdkOnly && sandbox) || (checkout && staging)) {
         const logo = httpsUrl(env.PAYABLE_LOGO_URL);
         const reservedLocalHosts = [
             'southwest.lk', 'www.southwest.lk', 'api.southwest.lk', 'admin.southwest.lk',
@@ -123,6 +126,10 @@ function readGatewayPaymentConfig(env = process.env) {
     const transport = payableTransport(env);
     if (transport === 'direct_api') return readPayableDirectConfig(env, { checkout: true });
     if (transport !== 'jsdk') return Object.freeze({ enabled: false });
+    if (env.PAYABLE_ENVIRONMENT === 'live') {
+        return require('./payableLiveGate').payableLiveSdkConfigured(env)
+            ? readPayableSdkConfig(env) : Object.freeze({ enabled: false });
+    }
     if (!require('./payableSandboxGate').payableSandboxEnabled(env)) {
         return Object.freeze({ enabled: false });
     }
