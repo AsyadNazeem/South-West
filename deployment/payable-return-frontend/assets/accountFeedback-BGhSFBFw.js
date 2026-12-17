@@ -1,0 +1,1 @@
+function e(e,t){let{status:n,data:r}=e?.response||{},i=r?.message;return n>=400&&n<500&&typeof i==`string`&&i.length<=240&&!/[<>\n\r]/.test(i)?i:t}export{e as t};
