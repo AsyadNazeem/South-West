@@ -1,4 +1,13 @@
 <script setup>
+import DOMPurify from 'dompurify'
+
+function safeDescription(value) {
+  return DOMPurify.sanitize(String(value || ''), {
+    ALLOWED_TAGS: ['p', 'strong', 'b', 'em', 'i', 'u', 'ul', 'ol', 'li', 'br', 'span', 'div', 'h3', 'h4'],
+    ALLOWED_ATTR: []
+  })
+}
+
 import { formatComboAmount } from '@/utils/comboCatalogue'
 import { normalizeAttributes } from '@/utils/variantSelection'
 defineProps({ line: { type: Object, required: true }, summary: Boolean })
@@ -19,7 +28,10 @@ defineProps({ line: { type: Object, required: true }, summary: Boolean })
             <strong>{{ component.name }}</strong> × {{ component.quantity }} · {{ component.variant_name }}
             <span v-for="(value, name) in normalizeAttributes(component.attributes)" :key="name"> · {{ name }} {{ value }}</span>
             <p v-if="component.warranty">{{ component.warranty.name }} · {{ component.warranty.duration_value }} {{ component.warranty.duration_unit }}</p>
-            <p v-if="component.description">{{ component.description }}</p>
+            <details v-if="component.description" class="product-specifications">
+              <summary>Product specifications</summary>
+              <div class="rich-description" v-html="safeDescription(component.description)"></div>
+            </details>
           </li>
         </ul>
       </details>
@@ -34,4 +46,26 @@ defineProps({ line: { type: Object, required: true }, summary: Boolean })
 p { margin: .25rem 0; }
 summary { cursor: pointer; }
 ul { margin: .4rem 0; padding-inline-start: 1rem; }
+
+.rich-description {
+  font-size: .85rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.rich-description :deep(p) {
+  margin: .35rem 0;
+}
+.rich-description :deep(ul),
+.rich-description :deep(ol) {
+  padding-inline-start: 1.2rem;
+  margin: .4rem 0;
+}
+.product-specifications {
+  margin: .4rem 0 .7rem;
+}
+.product-specifications summary {
+  font-size: .85rem;
+  font-weight: 500;
+  cursor: pointer;
+}
 </style>

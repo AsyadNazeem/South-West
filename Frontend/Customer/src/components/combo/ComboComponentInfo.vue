@@ -1,4 +1,13 @@
 <script setup>
+import DOMPurify from 'dompurify'
+
+function safeDescription(value) {
+  return DOMPurify.sanitize(String(value || ''), {
+    ALLOWED_TAGS: ['p', 'strong', 'b', 'em', 'i', 'u', 'ul', 'ol', 'li', 'br', 'span', 'div', 'h3', 'h4'],
+    ALLOWED_ATTR: []
+  })
+}
+
 import { computed } from 'vue'
 import ComboOfferImage from './ComboOfferImage.vue'
 import { normalizeAttributes, isColorKey, variantColors } from '@/utils/variantSelection'
@@ -24,7 +33,7 @@ const colors = computed(() => variantColors(props.variant).map(color => color.na
         <div v-if="colors"><dt>Colour</dt><dd>{{ colors }}</dd></div>
         <div v-for="[name, value] in attributes" :key="name"><dt>{{ name }}</dt><dd>{{ value }}</dd></div>
       </dl>
-      <p v-if="!summary && component.description" class="description">{{ component.description }}</p>
+      <div v-if="!summary && component.description" class="rich-description" v-html="safeDescription(component.description)"></div>
       <p v-if="component.warranty">Warranty {{ component.warranty.name }}</p>
       <details v-if="component.specifications.length">
         <summary>Specifications</summary>
@@ -67,4 +76,26 @@ summary { cursor: pointer; }
     font-weight: var(--font-weight-semibold);
 }
 
+
+.rich-description {
+  font-size: .85rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.rich-description :deep(p) {
+  margin: .35rem 0;
+}
+.rich-description :deep(ul),
+.rich-description :deep(ol) {
+  padding-inline-start: 1.2rem;
+  margin: .4rem 0;
+}
+.product-specifications {
+  margin: .4rem 0 .7rem;
+}
+.product-specifications summary {
+  font-size: .85rem;
+  font-weight: 500;
+  cursor: pointer;
+}
 </style>
