@@ -136,6 +136,271 @@ test('isolated MySQL notification lifecycle', async t => {
             );
         }
 
+        await t.test(
+            'Admin outbox migration excludes historical payments',
+            async () => {
+                const adminMigration = require(
+                    '../migrations/20261219100000-create-gateway-admin-order-outbox'
+                );
+
+                await seed(900001);
+
+                await adminMigration.up(q);
+                await adminMigration.up(q);
+
+                assert.equal(
+                    (await row(900001)).admin_notification_eligible_at,
+                    null
+                );
+
+                await seed(900002);
+
+                assert.ok(
+                    (await row(900002)).admin_notification_eligible_at
+                );
+
+                const tables = await q.showAllTables();
+
+                assert.ok(
+                    tables.includes('gateway_admin_order_outbox')
+                );
+
+                await db.query(`
+                    INSERT INTO gateway_admin_order_outbox
+                        (payment_id, invoice_id)
+                    VALUES (900002, 900002)
+                `);
+
+                await assert.rejects(
+                    db.query(`
+                        INSERT INTO gateway_admin_order_outbox
+                            (payment_id, invoice_id)
+                        VALUES (900002, 900002)
+                    `)
+                );
+
+                await assert.rejects(adminMigration.down(q));
+
+                await db.query(`
+                    DELETE FROM gateway_admin_order_outbox
+                    WHERE payment_id=900002
+                `);
+
+                await adminMigration.down(q);
+
+                await clear();
+
+                await db.query(`
+                    DELETE FROM invoices
+                    WHERE id IN (900001, 900002)
+                `);
+
+                await db.query(`
+                    DELETE FROM payments
+                    WHERE id IN (900001, 900002)
+                `);
+
+                const columns = await q.describeTable(
+                    'gateway_payment_outbox'
+                );
+
+                assert.equal(
+                    columns.admin_notification_eligible_at,
+                    undefined
+                );
+            }
+        );
+
+        await t.test(
+            'Admin workers claim and deliver each notification once',
+            async () => {
+                const adminMigration = require(
+                    '../migrations/20261219100000-create-gateway-admin-order-outbox'
+                );
+
+                const proxyquire = require('proxyquire').noCallThru();
+
+                const previousFlag =
+                    process.env.PAYABLE_ADMIN_ORDER_EMAIL_ENABLED;
+
+                const previousRecipient =
+                    process.env.ORDER_NOTIFICATION_EMAIL;
+
+                let sends = 0;
+                let uncertain = false;
+
+                try {
+                    await adminMigration.up(q);
+                    await seed(900003);
+
+                    await db.query(`
+                        INSERT INTO gateway_admin_order_outbox
+                            (payment_id, invoice_id)
+                        VALUES (900003, 900003)
+                    `);
+
+                    process.env.PAYABLE_ADMIN_ORDER_EMAIL_ENABLED = 'true';
+                    process.env.ORDER_NOTIFICATION_EMAIL =
+                        'admin@example.invalid';
+
+                    const worker = proxyquire(
+                        '../services/gatewayAdminOrderWorker',
+                        {
+                            '../config/payableLiveGate': {
+                                payableLiveOutboxEnabled: () => true
+                            },
+                            '../config/payableLiveDatabaseIdentity': {
+                                verifyPayableLiveDatabaseIdentity:
+                                    async sequelize => {
+                                        assert.equal(sequelize, db);
+                                    }
+                            },
+                            '../config/sandboxEmailGate': {
+                                sandboxEmailsDisabled: () => false
+                            },
+                            './gatewayAdminOrderNotification': {
+                                prepareAdminOrderNotification:
+                                    async () => ({
+                                        orderNumber: 'TEST-900003'
+                                    })
+                            },
+                            './emailService': {
+                                sendAdminNewOrderEmail: async () => {
+                                    sends++;
+
+                                    if (uncertain) {
+                                        return {
+                                            accepted: [],
+                                            rejected: [],
+                                            pending: ['admin@example.invalid']
+                                        };
+                                    }
+
+                                    return {
+                                        accepted: ['admin@example.invalid'],
+                                        rejected: [],
+                                        pending: []
+                                    };
+                                }
+                            }
+                        }
+                    );
+
+                    const models = { sequelize: db };
+
+                    const results = await Promise.all([
+                        worker.deliverNextAdminOrder({ models }),
+                        worker.deliverNextAdminOrder({ models })
+                    ]);
+
+                    assert.deepEqual(
+                        results.sort(),
+                        ['idle', 'sent']
+                    );
+
+                    assert.equal(sends, 1);
+
+                    assert.equal(
+                        await worker.deliverNextAdminOrder({ models }),
+                        'idle'
+                    );
+
+                    const [saved] = await db.query(`
+                        SELECT status, attempts, sent_at
+                        FROM gateway_admin_order_outbox
+                        WHERE payment_id=900003
+                    `, { type: QueryTypes.SELECT });
+
+                    assert.equal(saved.status, 'sent');
+                    assert.equal(Number(saved.attempts), 1);
+                    assert.ok(saved.sent_at);
+
+                    // Uncertain SMTP acceptance must not be replayed.
+                    uncertain = true;
+
+                    await db.query(`
+                        UPDATE gateway_admin_order_outbox
+                        SET status='pending',
+                            available_at=CURRENT_TIMESTAMP(3)
+                        WHERE payment_id=900003
+                    `);
+
+                    assert.equal(
+                        await worker.deliverNextAdminOrder({ models }),
+                        'failed'
+                    );
+
+                    assert.equal(sends, 2);
+
+                    assert.equal(
+                        await worker.deliverNextAdminOrder({ models }),
+                        'idle'
+                    );
+
+                    assert.equal(sends, 2);
+
+                    const [failed] = await db.query(`
+                        SELECT status, failure_category
+                        FROM gateway_admin_order_outbox
+                        WHERE payment_id=900003
+                    `, { type: QueryTypes.SELECT });
+
+                    assert.equal(failed.status, 'failed');
+                    assert.equal(
+                        failed.failure_category,
+                        'acceptance_unknown'
+                    );
+
+                    // Expired processing claims must not resend.
+                    await db.query(`
+                        UPDATE gateway_admin_order_outbox
+                        SET status='processing',
+                            available_at=CURRENT_TIMESTAMP(3)
+                                - INTERVAL 1 SECOND
+                        WHERE payment_id=900003
+                    `);
+
+                    assert.equal(
+                        await worker.deliverNextAdminOrder({ models }),
+                        'failed'
+                    );
+
+                    assert.equal(sends, 2);
+
+                } finally {
+                    if (previousFlag === undefined) {
+                        delete process.env.PAYABLE_ADMIN_ORDER_EMAIL_ENABLED;
+                    } else {
+                        process.env.PAYABLE_ADMIN_ORDER_EMAIL_ENABLED =
+                            previousFlag;
+                    }
+
+                    if (previousRecipient === undefined) {
+                        delete process.env.ORDER_NOTIFICATION_EMAIL;
+                    } else {
+                        process.env.ORDER_NOTIFICATION_EMAIL =
+                            previousRecipient;
+                    }
+
+                    await db.query(`
+                        DELETE FROM gateway_admin_order_outbox
+                        WHERE payment_id=900003
+                    `);
+
+                    await adminMigration.down(q);
+                    await clear();
+
+                    await db.query(
+                        'DELETE FROM invoices WHERE id=900003'
+                    );
+
+                    await db.query(
+                        'DELETE FROM payments WHERE id=900003'
+                    );
+                }
+            }
+        );
+
         const rejectTransport = async () => {
             throw new DeliveryFailure('not_accepted');
         };

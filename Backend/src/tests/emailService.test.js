@@ -479,3 +479,92 @@ test('new claim email identifies purchase and initial evidence without private a
     assert.match(message.html,/&lt;b&gt;Damaged/);
     assert.equal(message.attachments,undefined);
 });
+
+
+test('combo and mixed orders deliver customer and Admin emails', async t => {
+    const context = loadEmailService({
+        EMAIL_PROVIDER: 'mailpit',
+        ORDER_NOTIFICATION_EMAIL: 'admin@example.invalid'
+    });
+
+    t.after(context.restoreEnv);
+
+    const combo = {
+        name: 'Christmas Travel Combo',
+        combo: true,
+        quantity: 1,
+        unitPrice: 10000,
+        lineTotal: 10000,
+        included: [
+            {
+                name: 'Travel Adapter',
+                variant: 'White',
+                quantity: 1
+            },
+            {
+                name: 'Charging Cable',
+                variant: 'Black',
+                quantity: 2
+            }
+        ]
+    };
+
+    const normal = {
+        name: 'Power Bank',
+        quantity: 1,
+        unitPrice: 5000,
+        lineTotal: 5000
+    };
+
+    for (const paymentMethod of ['cash', 'card']) {
+        for (const items of [[normal], [combo], [combo, normal]]) {
+            const subtotal = items.reduce(
+                (sum, item) => sum + item.lineTotal, 0
+            );
+
+            const details = {
+                orderNumber: 'TEST-ORDER',
+                customerName: 'Test Customer',
+                customerEmail: 'customer@example.invalid',
+                items,
+                subtotal,
+                discountAmount: 0,
+                shippingAmount: 350,
+                totalAmount: subtotal + 350,
+                paymentMethod,
+                paymentStatus: paymentMethod === 'card'
+                    ? 'Paid' : 'Unpaid'
+            };
+
+            const before = context.sentMessages.length;
+
+            await context.service.sendOrderConfirmationEmail(details);
+            await context.service.sendAdminNewOrderEmail(details);
+
+            const messages = context.sentMessages.slice(before);
+
+            assert.equal(messages.length, 2);
+            assert.equal(messages[0].to, details.customerEmail);
+            assert.deepEqual(
+                messages[1].to,
+                ['admin@example.invalid']
+            );
+
+            for (const message of messages) {
+                for (const item of items) {
+                    assert.ok(message.text.includes(item.name));
+                    assert.ok(message.html.includes(item.name));
+
+                    for (const component of item.included || []) {
+                        assert.ok(
+                            message.text.includes(component.name)
+                        );
+                        assert.ok(
+                            message.html.includes(component.name)
+                        );
+                    }
+                }
+            }
+        }
+    }
+});

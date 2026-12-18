@@ -1773,8 +1773,11 @@ await OrderPromotion.create({
                 totalAmount,
                 paymentMethod: payment_method,
                 paymentStatus: 'Unpaid',
-                invoiceAttachment: !combos && payment_method === 'cash'
-                    ? await getOrderInvoiceAttachment(order.id)
+                invoiceAttachment: payment_method === 'cash'
+                    ? await getOrderInvoiceAttachment(order.id).catch(() => {
+                        console.error('Order email invoice attachment unavailable');
+                        return null;
+                    })
                     : null
             };
 

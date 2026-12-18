@@ -279,7 +279,16 @@ async function preparePaidInvoice({ models, paymentId, invoiceId, transaction,
     const to = recipientFor(order, customer);
     let attachment;
     try {
-        attachment = await render(invoice, { ...order, customer_email: to });
+        const invoiceOrder = liveOnly
+            ? await require('./orderPresentation').presentOrder(
+                order, { images: false }
+            )
+            : order;
+
+        attachment = await render(invoice, {
+            ...invoiceOrder,
+            customer_email: to
+        });
     } catch {
         throw new DeliveryFailure('render_failed');
     }
@@ -393,5 +402,6 @@ async function runPaidInvoiceWorker({ signal, pollMs = 5000, ...options }) {
 }
 
 module.exports = {
-    deliverNext, deliverNextPaidInvoice, readPaidInvoiceDelivery, runPaidInvoiceWorker, preparePaidInvoice, DeliveryFailure, MAX_ATTEMPTS
+    deliverNext, deliverNextPaidInvoice, readPaidInvoiceDelivery, runPaidInvoiceWorker, preparePaidInvoice, DeliveryFailure, MAX_ATTEMPTS,
+    paidInvoiceTerms, checkPaymentOutcome
 };

@@ -899,7 +899,6 @@ function buildOrderConfirmationEmail(details) {
 }
 
 async function sendOrderConfirmationEmail(details) {
-    if (details.items?.some(item => item.combo)) return { suppressed: true };
     return sendEmail('orders', buildOrderConfirmationEmail(details));
 }
 
@@ -934,7 +933,6 @@ function buildAdminNewOrderEmail(details, recipients) {
 
 
 async function sendAdminNewOrderEmail(details) {
-    if (details.items?.some(item => item.combo)) return { suppressed: true };
     const recipients = (process.env.ORDER_NOTIFICATION_EMAIL || '').split(',').map(email => email.trim()).filter(Boolean);
     if (!recipients.length) throw new Error('ORDER_NOTIFICATION_EMAIL is not configured');
     return sendEmail('admin', buildAdminNewOrderEmail(details, recipients));

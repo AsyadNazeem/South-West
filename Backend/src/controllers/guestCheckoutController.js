@@ -1962,8 +1962,11 @@ async function checkoutGuest(req, res) {
                 totalAmount,
                 paymentMethod,
                 paymentStatus: 'Unpaid',
-                invoiceAttachment: !combos && paymentMethod === 'cash'
-                    ? await getOrderInvoiceAttachment(order.id)
+                invoiceAttachment: paymentMethod === 'cash'
+                    ? await getOrderInvoiceAttachment(order.id).catch(() => {
+                        console.error('Order email invoice attachment unavailable');
+                        return null;
+                    })
                     : null
             };
 
