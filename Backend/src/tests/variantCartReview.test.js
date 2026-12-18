@@ -60,7 +60,7 @@ test('two SKUs keep independent cart lines, quantities, stock and signed-in quot
                 return row;
             }
         },
-        CustomerAddress: { findOne: () => ({ id: 1, area_id: 1, district_id: 1 }) },
+        CustomerAddress: { findOne: () => ({ id: 1, area_id: 1, district_id: 1, phone: '0771234567', postal_code: '00800' }) },
         DeliveryArea: { findOne: () => ({ id: 1 }) }, DeliveryDistrict: { findOne: () => ({ id: 1 }) },
         InventoryLocation: { findAll: () => [{ id: 1 }] },
         InventoryStock: { findAll: ({ where }) => stock.filter(s => [where.variant_id].flat().includes(s.variant_id)) }
@@ -255,7 +255,7 @@ test('guest cart, method-specific quotes and simulated order agree for two SKUs 
             calculateDiscount: (_, price) => ({ discount_amount: price / 10, discounted_price: price * 0.9 })
         }
     });
-    async function call(handler, body, expected = 200) {
+    async function call(handler, body, expected = 200, errorPattern = /invalid payment method/i) {
         const res = { status(code) { this.code = code; return this; }, json(value) { this.body = value; } };
         await handler({ body, get: () => 'a'.repeat(64) }, res);
         assert.equal(res.code, expected, JSON.stringify(res.body));
@@ -263,14 +263,14 @@ test('guest cart, method-specific quotes and simulated order agree for two SKUs 
         if (expected === 400) {
             assert.match(
                 res.body.message,
-                /invalid payment method/i
+                errorPattern
             );
             assert.equal(res.body.data, undefined);
         }
 
         return res.body.data;
     }
-    const address = { recipient_name: 'Fixture Customer', postal_code: '00100', customer_email: 'fixture@example.invalid', phone: '123',
+    const address = { recipient_name: 'Fixture Customer', postal_code: '00800', customer_email: 'fixture@example.invalid', phone: '0771234567',
         address_line_1: 'Test', city: 'Test', district_id: 1, area_id: 1 };
     for (const variant_id of [182, 206]) await call(guest.addGuestCartItem, { item_id: 166, variant_id, quantity: 1 });
     await call(guest.updateGuestCartItem, { item_id: 166, variant_id: 206, quantity: 2 });
@@ -290,6 +290,15 @@ test('guest cart, method-specific quotes and simulated order agree for two SKUs 
         invalidPayment = null;
         assert.equal(orderLines.length, 0);
     }
+    await call(guest.quoteGuestCheckout, { ...address, phone: '07712' }, 400, /valid Sri Lankan phone/i);
+    await call(guest.checkoutGuest, { ...address, postal_code: 800 }, 400, /five-digit/i);
+    await call(guest.checkoutGuest, { ...address, postal_code: '99999' }, 400, /could not be found/i);
+    await call(guest.checkoutGuest, {
+        ...address,
+        billing_same_as_shipping: false,
+        billing_address: { ...address, country: 'Sri Lanka', postal_code: 'bad' }
+    }, 400, /billing address.*five-digit/i);
+    assert.equal(orderLines.length, 0);
     cardEnabled = true;
     let lastQuote;
     for (const payment_method of ['cash', 'card']) {
@@ -332,6 +341,8 @@ test('guest cart, method-specific quotes and simulated order agree for two SKUs 
         ...address,
         payment_method: 'card',
         quotation_fingerprint:lastQuote.quotation_fingerprint,
+        billing_same_as_shipping: false,
+        billing_address: { ...address, country: 'Sri Lanka', phone: '+94 11 234 5678' },
         stock_confirmation: { acknowledged: true, confirmation_key: policy.confirmation_key }
     }, 201);
     assert.deepEqual(orderLines.map(row => [row.variant_id, row.unit_price, row.quantity]), [[182, 4120, 1], [206, 4420, 2]]);

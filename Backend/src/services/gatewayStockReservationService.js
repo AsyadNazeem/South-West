@@ -54,6 +54,8 @@ async function prepareReservations({
         OrderItem
     } = models;
 
+    const comboInventory = require('./comboInventory');
+    const independent = await comboInventory.independentOrderDemand(models, order, transaction);
     const options = {
         transaction,
         type: QueryTypes.SELECT,
@@ -71,7 +73,7 @@ async function prepareReservations({
         replacements: { orderId: order.id }
     });
 
-    if (!reservations.length) {
+    if (!reservations.length && !independent) {
         return 'STOCK_RESERVATIONS_MISSING';
     }
 
@@ -86,6 +88,7 @@ async function prepareReservations({
     const prepared = [];
 
     for (const item of items) {
+        if (independent?.componentIds.has(String(item.id))) continue;
         if (verifyCatalog) {
             const catalogOptions = { transaction, lock: lock ? transaction.LOCK.SHARE : undefined };
             const product = await models.Item.findByPk(item.item_id, catalogOptions);
@@ -151,7 +154,7 @@ async function prepareReservations({
         const reserved = units(stock.quantity_reserved);
 
         if (quantity <= 0n || onHand < reserved ||
-            (row.status === 'released' ? onHand - reserved < quantity : reserved < quantity)) {
+            (row.status === 'reserved' && reserved < quantity)) {
             return 'STOCK_RESERVATION_BALANCE_CONFLICT';
         }
 
@@ -184,10 +187,37 @@ async function prepareReservations({
         return 'ORDER_STOCK_ALREADY_DEDUCTED';
     }
 
+    const hasReleased = prepared.some(entry => entry.row.status === 'released');
+    const { readComponents } = require('./comboCardReservations');
+    const components = independent ? [] : await readComponents({ models, order, prepared, transaction, lock, checkEligibility: hasReleased });
+    const independentStock = await comboInventory.prepareOrderStock(models, order, independent?.demand,
+        { transaction, lock, allowReleased });
+    if (typeof independentStock === 'string') return independentStock;
+    if (independentStock.length) prepared.independent = { order, stock: independentStock };
+    if (typeof components === 'string') return components;
+    if (hasReleased || components.length) {
+        const balances = await require('./stockAvailability').readStockAvailability(
+            models, prepared.map(entry => entry.stock), transaction, { current: lock }
+        );
+        if (prepared.some((entry, index) => !balances[index].valid ||
+            (entry.row.status === 'released' && balances[index].available < entry.quantity - (entry.comboQuantity ?? 0n)))) {
+            return 'STOCK_RESERVATION_BALANCE_CONFLICT';
+        }
+    }
+    prepared.comboComponents = components;
     return prepared;
 }
 
 async function reacquireReservations({ models, prepared, transaction }) {
+    if (prepared.independent) await require('./comboInventory').transitionOrderStock(
+        models, prepared.independent.order, prepared.independent.stock, 'reserve', transaction
+    );
+    const components = prepared.comboComponents ?? [];
+    if (components.some(({ row }) => row.status === 'released')) {
+        await require('./comboCardReservations').transitionComponents(
+            models, components.filter(({ row }) => row.status === 'released'), 'reserved', transaction
+        );
+    }
     for (const { row, stock, reserved, quantity } of prepared) {
         if (row.status !== 'released') continue;
         await stock.update({ quantity_reserved: decimal(reserved + quantity) }, { transaction });
@@ -234,14 +264,20 @@ async function consumeReservations({ models, order, transaction }) {
         });
     }
 
+    if (prepared.independent) await require('./comboInventory').transitionOrderStock(
+        models, order, prepared.independent.stock, 'sale', transaction
+    );
+    await require('./comboCardReservations').transitionComponents(models, prepared.comboComponents, 'consumed', transaction);
     return null;
 }
 
 async function releaseReservations({
-    models, order, transaction, requireComplete = false
+    models, order, transaction, requireComplete = false, allowGeneralRelease = false
 }) {
     const { sequelize, InventoryStock, OrderItem } = models;
 
+    const comboInventory = require('./comboInventory');
+    const independent = await comboInventory.independentOrderDemand(models, order, transaction);
     const options = {
         transaction,
         type: QueryTypes.SELECT,
@@ -262,7 +298,7 @@ async function releaseReservations({
     const prepared = [];
     const allocated = new Map();
 
-    if (requireComplete && !reservations.length) {
+    if (requireComplete && !reservations.length && !independent) {
         throw new Error('STOCK_RESERVATIONS_MISSING');
     }
 
@@ -309,7 +345,7 @@ async function releaseReservations({
         prepared.push({ row, stock, quantity, reserved });
     }
 
-    if (requireComplete) {
+    if (requireComplete || independent) {
         const items = await OrderItem.findAll({
             where: { order_id: order.id },
             transaction,
@@ -317,6 +353,7 @@ async function releaseReservations({
         });
         const expected = new Map();
         for (const item of items) {
+            if (independent?.componentIds.has(String(item.id))) continue;
             const key = `${item.item_id}:${item.variant_id}`;
             expected.set(key, (expected.get(key) || 0n) + units(item.quantity));
         }
@@ -324,6 +361,19 @@ async function releaseReservations({
             [...expected].some(([key, quantity]) => allocated.get(key) !== quantity)) {
             throw new Error('STOCK_RESERVATION_QUANTITY_MISMATCH');
         }
+    }
+
+    const { readComponents, transitionComponents } = require('./comboCardReservations');
+    const components = independent ? [] : await readComponents({ models, order, prepared, transaction, lock: true, checkEligibility: true, allowGeneralRelease });
+    const independentStock = await comboInventory.prepareOrderStock(models, order, independent?.demand,
+        { transaction, lock: true, allowReleased: false });
+    if (typeof independentStock === 'string') return independentStock;
+    if (typeof components === 'string') return components;
+    if (components.length) {
+        const balances = await require('./stockAvailability').readStockAvailability(
+            models, prepared.map(entry => entry.stock), transaction, { current: true }
+        );
+        if (balances.some(balance => !balance.valid)) return 'COMBO_ALLOCATION_RECONCILIATION_REQUIRED';
     }
 
     for (const entry of prepared) {
@@ -343,6 +393,9 @@ async function releaseReservations({
             logging: false
         });
     }
+    await comboInventory.transitionOrderStock(models, order, independentStock, 'release', transaction);
+    await transitionComponents(models, components, 'released', transaction);
+    return null;
 }
 
 module.exports = {

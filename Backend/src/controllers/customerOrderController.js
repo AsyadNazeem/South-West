@@ -1,3 +1,4 @@
+const { groupOrders, presentOrder } = require('../services/orderPresentation');
 
 'use strict';
 
@@ -169,7 +170,7 @@ async function getMyOrders(req, res) {
 
         return res.status(200).json({
             message: 'Customer orders retrieved successfully.',
-            data: rows,
+            data: await groupOrders(rows, { models: require('../models') }),
             pagination: {
                 page,
                 limit,
@@ -325,7 +326,7 @@ async function getMyOrderById(req, res) {
             const data = owned.toJSON();
             const paymentOrder = { ...data, order_type: 'online', customer_id: customerId };
             delete data.invoice_number;
-            if (!data.payments?.some(payment => payment.payment_method === 'card')) return data;
+            if (!data.payments?.some(payment => payment.payment_method === 'card')) return presentOrder(data, { models: require('../models'), transaction });
 
             try {
                 const payments = await Payment.findAll({ where: { order_id: orderId }, limit: 2, transaction });

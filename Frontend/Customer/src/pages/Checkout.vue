@@ -1,4 +1,8 @@
 <script setup>
+import ComboOfferImage from '@/components/combo/ComboOfferImage.vue'
+import { formatComboAmount } from '@/utils/comboCatalogue'
+import { normalizeAttributes } from '@/utils/variantSelection'
+import { phoneError, postalFormatError, validPostalFormat, validSriLankanPhone } from '@/utils/sriLankanAddress'
 import { isPaymentMethodEnabled } from '../config/paymentAvailability.js'
 
 import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
@@ -181,12 +185,15 @@ const paymentGroups = computed(() => [...new Set(PAYMENT_METHODS.value.map(metho
   })))
 
 const selectedPaymentId = ref('cod')
+const hasCheckoutCombos = ref(false)
+const comboCardCheckoutEnabled = ref(false)
+const allowsComboPayment = id => !hasCheckoutCombos.value || id === 'cod' || (id === 'card' && comboCardCheckoutEnabled.value)
 const failedLogos = reactive({})
 
 // The chosen method, only if it can currently be used.
 const paymentMethod = computed(() =>
   PAYMENT_METHODS.value.find(
-    method => method.id === selectedPaymentId.value && method.available
+    method => method.id === selectedPaymentId.value && method.available && allowsComboPayment(method.id)
   ) || null
 )
 
@@ -356,12 +363,12 @@ const cartReady = computed(() => {
   if (isGuest.value) {
     return Boolean(guestToken.value) &&
       Array.isArray(guestCart.value?.items) &&
-      guestCart.value.items.length > 0
+      (guestCart.value.items.length > 0 || hasCheckoutCombos.value)
   }
 
   return directPurchase.value
     ? validDirectPurchase.value
-    : Boolean(cart.value?.id) && cartItems.value.length > 0
+    : Boolean(cart.value?.id) && (cartItems.value.length > 0 || hasCheckoutCombos.value)
 })
 
 const billingAddressReady = computed(() => {
@@ -371,7 +378,8 @@ const billingAddressReady = computed(() => {
 
   return Boolean(
     details.recipient_name.trim() &&
-    details.phone.trim() &&
+    validSriLankanPhone(details.phone) &&
+    validPostalFormat(details.postal_code) &&
     details.address_line_1.trim() &&
     details.city.trim() &&
     details.country.trim()
@@ -383,7 +391,8 @@ const canPlaceOrder = computed(() => {
     ? Boolean(
         guestDetails.recipient_name.trim() &&
         guestDetails.customer_email.trim() &&
-        guestDetails.phone.trim() &&
+        validSriLankanPhone(guestDetails.phone) &&
+        validPostalFormat(guestDetails.postal_code) &&
         guestDetails.address_line_1.trim() &&
         guestDetails.city.trim() &&
         guestDetails.district_id &&
@@ -624,7 +633,11 @@ if (!cartReady.value) return
     }
 
     quote.value = result
-    if (!isGuest.value && directPurchase.value) directSummary.value = result.items || []
+    if (!isGuest.value && directPurchase.value) {
+      directSummary.value = result.items || []
+      hasCheckoutCombos.value = Boolean(result.combo_lines?.length)
+      comboCardCheckoutEnabled.value = result.combo_card_checkout_enabled === true
+    }
     try { trackCheckoutStartAndShipping() } catch { /* Analytics must not affect checkout quotes. */ }
   } catch (err) {
     if (requestNumber !== quoteRequestNumber) return
@@ -750,6 +763,12 @@ async function loadCheckout() {
       )
 
       const data = getData(cartResponse)
+      if (data?.has_combo_lines && !data.combo_checkout_enabled) {
+        await router.replace({ path: '/cart', query: sessionStorage.getItem('customerToken') ? { guest: '1' } : {} })
+        return
+      }
+      comboCardCheckoutEnabled.value = data?.combo_card_checkout_enabled === true
+      hasCheckoutCombos.value = Boolean(data?.has_combo_lines && data.combo_checkout_enabled)
       const session =
         data?.session ??
         data?.cart ??
@@ -769,7 +788,7 @@ async function loadCheckout() {
       }
       cart.value = guestCart.value
 
-      if (!guestCart.value.items.length) {
+      if (!guestCart.value.items.length && !hasCheckoutCombos.value) {
         error.value = 'Your cart is empty. Please add products before checkout.'
         return
       }
@@ -827,24 +846,17 @@ async function loadCheckout() {
         ? addressData.addresses
         : []
 
-    const defaultAddress = addresses.value.find(
-      address =>
-        address.address_type === 'shipping' &&
-        address.is_default
-    )
+    const usableAddresses = shippingAddresses.value.filter(address => !address.validation_error)
+    const defaultAddress = usableAddresses.find(address => address.is_default)
 
-    const firstShippingAddress = addresses.value.find(
-      address => address.address_type === 'shipping'
-    )
+    const firstShippingAddress = usableAddresses[0]
 
     const savedAddressId = sessionStorage.getItem(
       checkoutShippingAddressStorageKey
     )
 
-    const savedShippingAddress = addresses.value.find(
-      address =>
-        address.address_type === 'shipping' &&
-        String(address.id) === String(savedAddressId)
+    const savedShippingAddress = usableAddresses.find(
+      address => String(address.id) === String(savedAddressId)
     )
 
     selectedAddressId.value = String(
@@ -866,9 +878,16 @@ async function loadCheckout() {
     if (!directPurchase.value) {
       const cartResponse = await api.get('/customer-cart/')
       const cartData = getData(cartResponse)
+      const hasCombos = cartResponse.data?.has_combo_lines || cartData?.has_combo_lines
+      comboCardCheckoutEnabled.value = (cartResponse.data?.combo_card_checkout_enabled ?? cartData?.combo_card_checkout_enabled) === true
+      hasCheckoutCombos.value = Boolean(hasCombos && (cartResponse.data?.combo_checkout_enabled || cartData?.combo_checkout_enabled))
+      if (hasCombos && !hasCheckoutCombos.value) {
+        await router.replace('/cart')
+        return
+      }
       cart.value = cartData?.cart ?? cartData
 
-      if (!cart.value?.id || !cartItems.value.length) {
+      if (!cart.value?.id || (!cartItems.value.length && !hasCheckoutCombos.value)) {
         await router.replace('/cart')
         return
       }
@@ -943,6 +962,11 @@ async function placeOrder(confirmedStockKey = '') {
         return
       }
     }
+    if (!validSriLankanPhone(guestDetails.phone)) {
+      error.value = phoneError
+      return
+    }
+
   } else {
     // Registered checkout validation
     if (!selectedAddressId.value) {
@@ -957,21 +981,31 @@ async function placeOrder(confirmedStockKey = '') {
   }
 
   if (!billingSameAsShipping.value) {
-  const requiredBillingFields = [
-    ['recipient_name', 'Please enter the billing name.'],
-    ['phone', 'Please enter the billing phone number.'],
-    ['address_line_1', 'Please enter the billing address.'],
-    ['city', 'Please enter the billing city.'],
-    ['country', 'Please enter the billing country.'],
-  ]
-
-  for (const [field, message] of requiredBillingFields) {
-    if (!String(billingDetails.value[field] ?? '').trim()) {
-      error.value = message
+    if (!validSriLankanPhone(billingDetails.value.phone)) {
+      error.value = phoneError
       return
     }
+
+    if (!validPostalFormat(billingDetails.value.postal_code)) {
+      error.value = postalFormatError
+      return
+    }
+
+    const requiredBillingFields = [
+      ['recipient_name', 'Please enter the billing name.'],
+      ['phone', 'Please enter the billing phone number.'],
+      ['address_line_1', 'Please enter the billing address.'],
+      ['city', 'Please enter the billing city.'],
+      ['country', 'Please enter the billing country.'],
+    ]
+
+    for (const [field, message] of requiredBillingFields) {
+      if (!String(billingDetails.value[field] ?? '').trim()) {
+        error.value = message
+        return
+      }
+    }
   }
-}
 
   if (
     stockConfirmationPolicy.value?.required &&
@@ -1266,6 +1300,10 @@ function returnToShopping() {
 }
 
 function viewOrders() {
+  if (isGuest.value && hasCheckoutCombos.value && order.value?.id) {
+    router.push({ name: 'guest-order-tracking', params: { orderId: order.value.id } })
+    return
+  }
   if (isGuest.value) {
     router.push({
       path: '/login',
@@ -1631,6 +1669,7 @@ onMounted(async () => {
       name="shipping-address"
       class="choice-input"
       :value="String(address.id)"
+      :disabled="Boolean(address.validation_error)"
     />
 
     <span class="choice-body">
@@ -1642,6 +1681,7 @@ onMounted(async () => {
         </span>
         <span v-if="address.phone" class="choice-text">{{ address.phone }}</span>
         <span class="choice-text">{{ addressBody(address) }}</span>
+        <span v-if="address.validation_error" class="choice-text">Edit this address. {{ address.validation_error }}</span>
       </span>
     </span>
   </label>
@@ -1698,6 +1738,7 @@ onMounted(async () => {
               <h2>Payment method</h2>
             </header>
 
+            <p v-if="hasCheckoutCombos && !(comboCardCheckoutEnabled && cardAvailable)" class="muted">Combo checkout is available with Cash on Delivery only.</p>
             <div role="radiogroup" aria-label="Payment method">
               <div
                 v-for="group in paymentGroups"
@@ -1718,7 +1759,7 @@ onMounted(async () => {
                       name="payment-method"
                       class="choice-input"
                       :value="method.id"
-                      :disabled="!method.available || submitting"
+                      :disabled="!method.available || submitting || (!allowsComboPayment(method.id))"
                     />
 
                     <span class="choice-body">
@@ -1763,6 +1804,27 @@ onMounted(async () => {
           <p v-if="quantityError" class="alert" role="alert">{{ quantityError }}</p>
           <p v-if="quantityBusy" class="muted" role="status">Updating quantity and totals…</p>
           <p v-if="idempotencyKey && !submitting" class="muted">Quantity changes are locked after an order attempt. Retry the order or check its status before starting a new checkout.</p>
+
+          <ul v-if="quote?.combo_lines?.length" class="summary-items">
+            <li v-for="combo in quote.combo_lines" :key="combo.key" class="summary-item combo-checkout-line">
+              <ComboOfferImage :image="combo.cover_image" :name="combo.name" size="card" />
+              <div class="summary-item-info">
+                <strong>{{ combo.name }}</strong>
+                <span class="combo-summary-meta">
+                  {{ combo.components?.length || 0 }} products
+                  · Qty: {{ combo.quantity }}
+                </span>
+              </div>
+              <strong class="summary-item-total">{{ formatComboAmount(combo.line_total) }}</strong>
+            </li>
+          </ul>
+          <div
+            v-if="quote?.combo_lines?.length"
+            class="combo-shipment-weight"
+          >
+            <span>Shipment weight</span>
+            <strong>{{ quote.total_weight_kg }} kg</strong>
+          </div>
 
           <ul v-if="summaryItems.length" class="summary-items">
             <li
@@ -2430,6 +2492,91 @@ onMounted(async () => {
   font-size: var(--font-size-md);
   font-weight: var(--font-weight-bold);
 }
+
+
+.summary .combo-checkout-line {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 0;
+}
+
+.combo-checkout-line > :first-child {
+  width: 56px;
+  height: 44px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.combo-checkout-line :deep(img) {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.combo-checkout-line .summary-item-info {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.combo-checkout-line .summary-item-info strong {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.combo-summary-meta {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+}
+
+.combo-checkout-line .summary-item-total {
+  align-self: start;
+  padding-top: 2px;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+  text-align: right;
+}
+
+.combo-shipment-weight {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 0;
+  margin: 4px 0;
+  border-top: 1px solid var(--color-border-soft);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.combo-shipment-weight strong {
+  color: var(--color-text);
+  font-weight: var(--font-weight-medium, 500);
+  white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .summary .combo-checkout-line {
+    grid-template-columns: 48px minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+
+  .combo-checkout-line > :first-child {
+    width: 48px;
+    height: 40px;
+  }
+
+  .combo-checkout-line .summary-item-total {
+    font-size: 12px;
+  }
+}
+
 
 .summary-items {
   display: grid;

@@ -162,7 +162,7 @@ test('gateway checkout routes through settlement on disposable MySQL', {
         end_date: new Date(Date.now() + 3600000), status: 'active' });
 
     const address = { recipient_name: 'Fixture Buyer', phone: '0770000000', address_line_1: 'Fixture',
-        city: 'Colombo', postal_code: '00100', area_id: area.id, district_id: district.id, country: 'Sri Lanka' };
+        city: 'Colombo', postal_code: '00800', area_id: area.id, district_id: district.id, country: 'Sri Lanka' };
     const email = 'registered@example.invalid';
     const password = 'fixture-passphrase';
     const customer = await models.Customer.create({ customer_code: 'TEST-REGISTERED', first_name: 'Fixture',

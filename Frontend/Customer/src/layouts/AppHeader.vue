@@ -1,4 +1,5 @@
 <script setup>
+import { comboCartCount } from '@/services/comboCart'
 import { productPathFor } from '@/utils/productSeo.js'
 import {computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref} from 'vue'
 import {useRouter} from 'vue-router'
@@ -310,6 +311,7 @@ async function logout() {
         // Clear the local session even if the server session has expired.
     } finally {
         sessionStorage.removeItem('customerToken')
+    comboCartCount.value = 0
         sessionStorage.removeItem('customerProfile')
 
         token.value = null
@@ -649,14 +651,14 @@ onUnmounted(() => {
           </div>
         </form>
 
-        <RouterLink to="/cart" class="cart-link" aria-label="Shopping cart">
+        <RouterLink to="/cart" class="cart-link" :aria-label="comboCartCount ? 'Shopping cart, ' + comboCartCount + ' items' : 'Shopping cart'">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M3 4h2l2.1 10.1a2 2 0 0 0 2 1.6h8.7a2 2 0 0 0 2-1.6L21 8H6" stroke="currentColor"
                   stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
             <circle cx="10" cy="20" r="1.4" fill="currentColor"/>
             <circle cx="18" cy="20" r="1.4" fill="currentColor"/>
           </svg>
-          <span>Cart</span>
+          <span>Cart<span v-if="comboCartCount"> ({{ comboCartCount }})</span></span>
         </RouterLink>
       </div>
     </div>

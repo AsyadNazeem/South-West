@@ -41,7 +41,7 @@ const movementTypes = [
   { value: 'transfer_in', label: 'Transfer In', effect: 'in' },
   { value: 'sale', label: 'Sale', effect: 'out' },
   { value: 'supplier_return', label: 'Supplier Return', effect: 'out' },
-  { value: 'transfer_out', label: 'Transfer Out', effect: 'out' },
+  { value: 'transfer_out', label: 'Transfer between locations', effect: 'out' },
   { value: 'adjustment', label: 'Adjustment', effect: 'adjustment' }
 ]
 
@@ -60,6 +60,7 @@ const locations = ref([])
 
 const selectedItem = ref(null)
 const selectedLocation = ref(null)
+const destinationLocation = ref(null)
 
 const form = ref({
   movement_type: '',
@@ -81,6 +82,11 @@ const selectedType = computed(() =>
     movementTypes.find(type => type.value === form.value.movement_type)
 )
 
+const isTransfer = computed(() => !isEditMode.value && form.value.movement_type === 'transfer_out')
+const destinationOptions = computed(() => locations.value.filter(location =>
+    Boolean(location.is_active) && String(location.id) !== String(selectedLocation.value?.id)
+))
+
 const isAdjustment = computed(
     () => selectedType.value?.effect === 'adjustment'
 )
@@ -94,6 +100,8 @@ const effectText = computed(() => {
   if (selectedType.value.effect === 'in') {
     return 'This movement adds stock to the location.'
   }
+
+  if (isTransfer.value) return 'This movement transfers available stock between locations.'
 
   if (selectedType.value.effect === 'out') {
     return 'This movement removes stock from the location.'
@@ -279,6 +287,11 @@ const submitForm = async () => {
       return
     }
 
+    if (isTransfer.value && !destinationOptions.value.some(location => location.id === destinationLocation.value?.id)) {
+      errorMessage.value = 'Please select a different active destination location.'
+      return
+    }
+
     const quantity = Number(form.value.quantity)
 
     if (form.value.quantity === '' || Number.isNaN(quantity) || quantity === 0) {
@@ -301,6 +314,7 @@ const submitForm = async () => {
     const payload = {
       item_id: Number(selectedItem.value.id),
       location_id: Number(selectedLocation.value.id),
+      ...(isTransfer.value ? { destination_location_id: destinationLocation.value.id } : {}),
       movement_type: form.value.movement_type,
       variant_id: Number(selectedVariant.value.id),
       quantity,
@@ -457,7 +471,7 @@ const goBack = () => {
           <!-- Location -->
           <div class="form-group">
             <label for="location">
-              Location
+              {{ isTransfer ? 'Source location' : 'Location' }}
               <span>*</span>
             </label>
 
@@ -479,6 +493,20 @@ const goBack = () => {
                 No locations available.
               </template>
             </Multiselect>
+          </div>
+
+          <div v-if="isTransfer" class="form-group">
+            <label for="destination_location">Destination location <span>*</span></label>
+            <Multiselect
+                id="destination_location"
+                v-model="destinationLocation"
+                :options="destinationOptions"
+                :custom-label="locationLabel"
+                track-by="id"
+                :show-labels="false"
+                :disabled="loading"
+                placeholder="Select the receiving location"
+            />
           </div>
 
           <!-- Movement Type -->

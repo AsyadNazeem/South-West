@@ -1,18 +1,27 @@
 
 const { Op } = require('sequelize');
-const { InventoryLocation, InventoryStock, sequelize } = require('../models');
+const inventoryModels = require('../models');
+const { readStockAvailability } = require('../services/stockAvailability');
+const { InventoryLocation, InventoryStock, sequelize } = inventoryModels;
 const { recordAuditLog } = require('../services/auditLogService');
 
 const VALID_LOCATION_TYPES = ['store', 'warehouse', 'online', 'service'];
 const ALLOWED_FIELDS = ['code', 'name', 'location_type', 'address', 'is_active'];
 
 async function hasReservedStock(locationId, transaction) {
-    return Boolean(await InventoryStock.findOne({
+    if (await InventoryStock.findOne({
         where: { location_id: locationId, quantity_reserved: { [Op.gt]: 0 } },
         attributes: ['id'],
         transaction,
         lock: transaction.LOCK.UPDATE
-    }));
+    })) return true;
+    if (!inventoryModels.ComboStockAllocation) return false;
+    const stocks = await InventoryStock.findAll({
+        where: { location_id: locationId },
+        order: [['variant_id', 'ASC'], ['location_id', 'ASC'], ['id', 'ASC']],
+        transaction, lock: transaction.LOCK.UPDATE
+    });
+    return (await readStockAvailability(inventoryModels, stocks, transaction, { current: true })).some(row => row.allocated > 0n);
 }
 
 const isValidId = id =>
@@ -364,7 +373,7 @@ const updateInventoryLocation = async (req, res) => {
             (changes.location_type && changes.location_type !== location.location_type)) &&
             await hasReservedStock(location.id, transaction)) {
             await transaction.rollback();
-            return res.status(409).json({ message: 'Inventory location has reserved stock' });
+            return res.status(409).json({ message: 'Inventory location has reserved or allocated stock' });
         }
 
         const oldValues = getLocationValues(location);
@@ -455,7 +464,7 @@ const deleteInventoryLocation = async (req, res) => {
 
         if (await hasReservedStock(location.id, transaction)) {
             await transaction.rollback();
-            return res.status(409).json({ message: 'Inventory location has reserved stock' });
+            return res.status(409).json({ message: 'Inventory location has reserved or allocated stock' });
         }
 
         const oldValues = getLocationValues(location);

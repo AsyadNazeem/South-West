@@ -37,6 +37,20 @@ const Checkout = () => import('@/pages/Checkout.vue')
 const GuestCheckoutAddress = () => import('@/pages/GuestCheckoutAddress.vue')
 const GoogleCallback = () => import('@/pages/auth/GoogleCallback.vue')
 const routes = [
+    { path: '/guest-orders/:orderId', name: 'guest-order-tracking',
+      component: () => import('@/pages/GuestOrderTracking.vue'), meta: { title: 'Track your order', index: false } },
+    {
+        path: '/combo-offers',
+        name: 'combo-listing',
+        component: () => import('@/pages/ComboOffers.vue'),
+        meta: { title: 'Combo Offers | South West Sri Lanka', index: false },
+    },
+    {
+        path: '/combo-offers/:slug',
+        name: 'combo-detail',
+        component: () => import('@/pages/ComboOfferDetails.vue'),
+        meta: { title: 'Combo Offers | South West Sri Lanka', index: false },
+    },
     {
         path: '/payment-result',
         name: 'payment-result',

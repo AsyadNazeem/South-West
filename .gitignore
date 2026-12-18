@@ -39,6 +39,7 @@ Backend/online-sales-test.xlsx
 *-backup*
 
 # Private, processed customer warranty evidence
+Backend/src/uploads-combo-private/
 Backend/private/warranty/
 
 # Temporary Backend files

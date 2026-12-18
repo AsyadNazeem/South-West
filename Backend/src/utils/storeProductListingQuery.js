@@ -1,5 +1,7 @@
 'use strict';
 
+const { availableStockSql, withStockAvailabilitySql } = require('../services/stockAvailability');
+
 const { QueryTypes } = require('sequelize');
 const { getShuffleScoreExpression } = require('./storeProductPagination');
 
@@ -87,7 +89,11 @@ function buildListingExpressions(campaigns, replacements, variantRestriction = '
     return { basePrice: discountedPrice, bestDiscount, discountedPrice };
 }
 
-async function getEligibleProductPage({
+async function getEligibleProductPage(options) {
+    return withStockAvailabilitySql(includeAllocations => queryEligibleProductPage(options, includeAllocations), options.sequelize);
+}
+
+async function queryEligibleProductPage({
     sequelize,
     seed,
     limit,
@@ -98,7 +104,7 @@ async function getEligibleProductPage({
     sort = 'relevance',
     campaigns = [],
     imageItemIds,
-}) {
+}, includeAllocations) {
     const topRated = sort === 'top_rated';
     let scoreExpression = getShuffleScoreExpression(seed).val;
 
@@ -229,7 +235,7 @@ async function getEligibleProductPage({
             INNER JOIN inventory_locations locations ON locations.id = stock.location_id
                 AND locations.location_type = 'online' AND locations.is_active = 1
             WHERE stock.item_id = items.id AND stock.variant_id = eligible_variant.id
-              AND stock.is_active = 1 AND stock.quantity_on_hand > stock.quantity_reserved)`;
+              AND stock.is_active = 1 AND ${availableStockSql('stock', includeAllocations)} > 0)`;
         const stocked = buildListingExpressions(campaigns, replacements, stockRestriction);
         conditions.push(`AND (${stocked.discountedPrice}) IS NOT NULL`);
     }

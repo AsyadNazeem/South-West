@@ -45,9 +45,11 @@ export async function readCardAvailability(api) {
 
 export const STAGING_GATEWAY = stagingGatewayEnabled(import.meta.env, globalThis.location?.origin)
 export const LOCAL_SANDBOX_GATEWAY = localSandboxGatewayEnabled(import.meta.env, globalThis.location?.origin)
-export const PRODUCTION_GATEWAY = productionGatewayEnabled(
-  import.meta.env, globalThis.location?.origin
-)
+export const PRODUCTION_GATEWAY =
+  import.meta.env?.MODE === 'production' &&
+  productionGatewayEnabled(
+    import.meta.env, globalThis.location?.origin
+  )
 
 export const GATEWAY_CUSTOMER_ENABLED = PRODUCTION_GATEWAY || STAGING_GATEWAY || LOCAL_SANDBOX_GATEWAY || localGatewayEnabled(
   import.meta.env, globalThis.location?.hostname

@@ -12,7 +12,7 @@ if [[ -z "$mysql_server" || -z "$mysql_admin" || -z "$mysql_client" ]]; then
   exit 2
 fi
 case "$(git -C "$repo_root" branch --show-current)" in
-  integration/complete-project|fix/payable-payment-lifecycle)
+  integration/complete-project|fix/payable-payment-lifecycle|release/combo-integration-20261218)
     ;;
   *)
     echo "Run this harness from an approved development branch." >&2

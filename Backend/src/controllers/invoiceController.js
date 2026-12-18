@@ -1,5 +1,6 @@
 'use strict';
 
+const { presentOrder } = require('../services/orderPresentation');
 const { Op } = require('sequelize');
 const {
     Invoice, Order, Customer, OrderItem, OrderAddress, Payment, Delivery,
@@ -210,7 +211,12 @@ async function getInvoices(req, res) {
     }
 }
 
-const findInvoice = id => Invoice.findByPk(id, { include: detailIncludes() });
+async function findInvoice(id) {
+    const invoice = await Invoice.findByPk(id, { include: detailIncludes() });
+    if (!invoice) return null;
+    const data = typeof invoice.toJSON === 'function' ? invoice.toJSON() : invoice;
+    return { ...data, order: await presentOrder(data.order, { images: false, models: require('../models') }) };
+}
 
 async function getInvoiceById(req, res) {
     try {

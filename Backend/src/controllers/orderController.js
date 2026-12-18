@@ -1,3 +1,4 @@
+const { presentOrder } = require('../services/orderPresentation');
 const { Op, Sequelize } = require('sequelize');
 const { buildOrderPhoneSearch } = require('../utils/orderPhoneSearch');
 const { readPaymentOutcome } = require('../services/gatewayPaymentOutcome');
@@ -328,7 +329,8 @@ exports.getOrderById = async (req, res) => {
             });
         }
 
-        const data = snapshot;
+        const data = snapshot.payments?.some(payment => payment.payment_method === 'card')
+            ? snapshot : await presentOrder(snapshot, { internal: true, models: require('../models') });
         const shippingAddress = data.addresses?.find(
             address => address.address_type === 'shipping'
         );

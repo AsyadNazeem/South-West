@@ -12,6 +12,7 @@ import { organizationSchema, setStructuredData, websiteSchema } from '@/utils/st
 
 const ProductGrid = defineAsyncComponent(() => import('@/components/products/ProductGrid.vue'))
 const HomeCategoryRails = defineAsyncComponent(() => import('@/components/home/HomeCategoryRails.vue'))
+const HomeComboOffers = defineAsyncComponent(() => import('@/components/home/HomeComboOffers.vue'))
 const HomeDiscount = defineAsyncComponent(() => import('@/components/home/HomeDiscount.vue'))
 const ProductFilters = defineAsyncComponent(() => import('@/components/products/ProductFilters.vue'))
 const ProductSort = defineAsyncComponent(() => import('@/components/products/ProductSort.vue'))
@@ -146,6 +147,8 @@ function isInsertedHomepageSection(sectionKey) {
   )
 }
 
+const comboOffersEnabled = ref(false)
+
 async function loadHomepageSections() {
   try {
     const response = await api.get('/store/homepage-sections')
@@ -155,6 +158,7 @@ async function loadHomepageSections() {
       throw new Error('Invalid homepage configuration')
     }
 
+    comboOffersEnabled.value = response.data.combo_offers_enabled === true
     homepageSections.value = sections
       .sort((a, b) => a.sort_order - b.sort_order)
   } catch (error) {
@@ -1158,6 +1162,11 @@ onBeforeUnmount(() => {
         >
           <HomeDiscount mode="discount" />
         </div>
+
+        <HomeComboOffers
+          v-if="comboOffersEnabled && catalogReady && activeCategory === 'All Products'"
+          :style="{ order: homepageSectionOrder('discount_products') }"
+        />
 
         <div
           v-if="catalogReady && homepageSectionKeys.includes('top_rated_products') && !isInsertedHomepageSection('top_rated_products') && activeCategory === 'All Products'"

@@ -93,7 +93,40 @@ async function checkoutTermsMatch({ models, order, transaction }) {
     let subtotal = 0n;
     let discounts = 0n;
     const promotionItems = [];
+    const { orderHasCombos, prepareComboCheckout } = require('./comboCheckout');
+    const comboItemIds = new Set();
+    if (await orderHasCombos(models, order.id, transaction)) {
+        const groups = await models.ComboOrderLine.findAll({ where: { order_id: order.id }, transaction });
+        const frozen = [];
+        for (const group of groups) {
+            const components = await models.ComboOrderComponent.findAll({
+                where: { order_combo_line_id: group.id }, transaction
+            });
+            const selections = components.map(component => {
+                comboItemIds.add(String(component.order_item_id));
+                return { component_id: String(component.component_reference), variant_id: String(component.snapshot.variant_id) };
+            });
+            frozen.push({ offerId: String(group.combo_reference), key: group.configuration_key,
+                revision: group.revision, quantity: group.quantity, selections });
+        }
+        let current;
+        try {
+            current = await prepareComboCheckout(models, frozen, transaction);
+        } catch (error) {
+            if (error.statusCode === 409) return false;
+            throw error;
+        }
+        for (const [index, group] of groups.entries()) {
+            const previous = group.snapshot;
+            const next = current.groups[index];
+            if (next.unit_price !== previous.unit_price || next.line_total !== previous.line_total ||
+                next.shipment_weight_mg !== previous.shipment_weight_mg) return false;
+            subtotal += cents(next.line_total);
+        }
+        weight = current.weight;
+    }
     for (const line of items) {
+        if (comboItemIds.has(String(line.id))) continue;
         const item = await Item.findByPk(line.item_id, { transaction });
         const variant = await ItemVariant.findByPk(line.variant_id, { transaction });
         const quantity = Number(line.quantity);

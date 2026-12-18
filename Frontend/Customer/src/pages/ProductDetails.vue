@@ -1,4 +1,6 @@
 <script setup>
+import { getColorHex, getColorSwatchStyle } from '@/utils/colorSwatch'
+
 import { codOffer, priceCents } from '../utils/codOffer.js'
 import { addGuestCartItem } from '../utils/guestCartSession.js'
 
@@ -22,6 +24,8 @@ import { productMetadata, productPathFor, productPublicId, isDefinitiveProductAb
 import { readStaticProductData } from '@/utils/staticProductData'
 import { getWhatsAppLink } from '@/utils/whatsapp'
 
+const props = defineProps({ comboProduct: Object, comboVariantId: String, comboQuantity: Number })
+const comboMode = computed(() => Boolean(props.comboProduct))
 const route = useRoute()
 const router = useRouter()
 
@@ -689,34 +693,7 @@ function formatReviewDate(value) {
 
 
 
-function getColorHex(name, suppliedHex = '') {
-  if (suppliedHex) {
-    const hex = String(suppliedHex).startsWith('#')
-      ? String(suppliedHex)
-      : `#${suppliedHex}`
 
-    if (/^#[0-9a-f]{3,8}$/i.test(hex)) return hex
-  }
-
-  const colors = {
-    black: '#171717',
-    white: '#ffffff',
-    red: '#e53935',
-    blue: '#2563eb',
-    green: '#16a34a',
-    yellow: '#facc15',
-    orange: '#f97316',
-    purple: '#9333ea',
-    pink: '#ec4899',
-    grey: '#9ca3af',
-    gray: '#9ca3af',
-    silver: '#c0c0c0',
-    gold: '#d4af37',
-    brown: '#854d0e'
-  }
-
-  return colors[String(name || '').trim().toLowerCase()] || '#e5e7eb'
-}
 
 const picker = computed(() => buildVariantChoices(variants.value, product.value?.preferred_attributes))
 const selectedVariantChoice = computed(() => picker.value.choices.find(choice =>
@@ -760,32 +737,7 @@ function selectAvailableColor(color) {
   return navigateToVariant(color.id)
 }
 
-function getColorSwatchStyle(color) {
-  const parts = Array.isArray(color.parts) && color.parts.length
-    ? color.parts
-    : String(color.name || '')
-        .split(/\s*[+,/]\s*/)
-        .filter(Boolean)
-        .map(name => ({ name, hex: '' }))
 
-  if (parts.length > 1) {
-    const stops = parts.map((part, index) => {
-      const hex = getColorHex(part.name, part.hex)
-      const start = index * 100 / parts.length
-      const end = (index + 1) * 100 / parts.length
-
-      return `${hex} ${start}% ${end}%`
-    })
-
-    return {
-      background: `linear-gradient(90deg, ${stops.join(', ')})`
-    }
-  }
-
-  return {
-    backgroundColor: getColorHex(color.name, color.hex)
-  }
-}
 
 const selectedColour = computed(() => {
   if (selectedVariant.value) {
@@ -878,6 +830,7 @@ const discount = computed(() =>
 )
 
 const availableQuantity = computed(() => {
+  if (comboMode.value) return props.comboQuantity || 0
   const source = selectedVariant.value || product.value
 
   const stock = numberFrom(
@@ -895,6 +848,7 @@ const availableQuantity = computed(() => {
 })
 
 const inStock = computed(() => {
+  if (comboMode.value) return availableQuantity.value > 0
   if (usingStaticProductData.value) return false
 
   const source = selectedVariant.value || product.value
@@ -1580,6 +1534,7 @@ onUnmounted(unlockPageScroll)
 watch(selectedVariantId, onVariantChange)
 
 watch(() => route.params.productSlug, () => {
+  if (comboMode.value) return
   if (reviewInvitationPath !== route.path) {
     reviewInvitationToken.value = ''
     reviewInvitationError.value = ''
@@ -1615,19 +1570,36 @@ onUnmounted(() => {
   window.removeEventListener('blur', resetImageZoom)
 })
 
-onMounted(loadProduct)
+watch(() => [props.comboProduct, props.comboVariantId], () => {
+  if (!comboMode.value) return
+  const item = props.comboProduct
+  const variant = item.variants.find(v => v.id === props.comboVariantId)
+  const warranty = item.warranty
+  const warrantyDuration = [warranty?.duration_value, warranty?.duration_unit].filter(Boolean).join(' ')
+  product.value = { ...item, warranty: [warranty?.name, warrantyDuration].filter(Boolean).join(' · '),
+    image: variant?.image || item.image,
+    variants: item.variants.map(v => ({ ...v, is_active: true })) }
+  selectedVariantId.value = props.comboVariantId || ''
+  selectedImage.value = 0
+  resetImageZoom()
+  loading.value = false
+}, { immediate: true })
+onMounted(() => { if (!comboMode.value) loadProduct() })
 </script>
 
 
 <template>
-  <main class="product-page">
-    <nav class="breadcrumbs" aria-label="Breadcrumb">
+  <component :is="comboMode ? 'div' : 'main'" class="product-page">
+    <slot name="progress" />
+    <template v-if="!comboMode">
+      <nav class="breadcrumbs" aria-label="Breadcrumb">
       <RouterLink to="/">Home</RouterLink>
       <span aria-hidden="true">/</span>
       <RouterLink to="/shop">Shop</RouterLink>
       <span aria-hidden="true">/</span>
       <span aria-current="page">{{ productName }}</span>
-    </nav>
+      </nav>
+    </template>
 
     <div v-if="loading" class="state-message">
       <h1 v-if="initialProductName">{{ initialProductName }}</h1>
@@ -1705,7 +1677,7 @@ onMounted(loadProduct)
   &#8250;
 </button>
 
-            <span v-if="discount" class="discount-badge">
+            <span v-if="!comboMode && discount" class="discount-badge">
               -{{ discount }}%
             </span>
             <span v-if="product.is_new" class="new-product-badge">NEW</span>
@@ -1757,7 +1729,7 @@ onMounted(loadProduct)
 
   <button
     type="button"
-    class="wishlist-heart"
+    v-if="!comboMode" class="wishlist-heart"
     :class="{ 'is-wishlisted': wishlisted }"
     :disabled="wishlistBusy"
     :aria-pressed="wishlisted"
@@ -1794,7 +1766,7 @@ onMounted(loadProduct)
 </p>
 
 
-         <div class="rating-row">
+         <div v-if="!comboMode" class="rating-row">
   <span
     class="star-rating"
     :style="{ '--rating': rating || 0 }"
@@ -1816,7 +1788,7 @@ onMounted(loadProduct)
 
 
 <VariantSelector
-  v-if="variants.length > 1 && (picker.choices.length > 1 || colorsForSelectedVariant.length > 1)"
+  v-if="!comboMode && variants.length > 1 && (picker.choices.length > 1 || colorsForSelectedVariant.length > 1)"
   :label="variantSelectorLabel"
   :choices="picker.choices"
   :show-choices="picker.choices.length > 1"
@@ -1833,7 +1805,8 @@ onMounted(loadProduct)
   The requested variant is unavailable. The displayed option is selected instead.
 </p>
 
-<div class="payment-prices">
+<slot v-if="comboMode" name="combo-price" />
+<div v-else class="payment-prices">
     <p v-if="!selectedOffer">Pricing unavailable for this option.</p>
   <div class="payment-grid">
     <div v-if="selectedVariant && price > 0 && !paymentPrices.some(option => option.id === 'cash' && option.price === price)" class="payment-card">
@@ -1939,12 +1912,12 @@ onMounted(loadProduct)
               usingStaticProductData
                 ? 'Live price and availability are temporarily unavailable'
                 : inStock
-                ? `${availableQuantity} available online`
+                ? `${availableQuantity} ${comboMode ? 'combos remaining' : 'available online'}`
                 : 'Currently unavailable'
             }}
           </div>
 
-          <div class="purchase-row">
+          <div v-if="!comboMode" class="purchase-row">
             <span class="quantity-label">Quantity</span>
 
             <div class="quantity-control">
@@ -1966,7 +1939,7 @@ onMounted(loadProduct)
             </div>
           </div>
 
-<div class="bulk-card">
+<div v-if="!comboMode" class="bulk-card">
   <span class="bulk-icon" aria-hidden="true">
     <svg viewBox="0 0 24 24" fill="none">
       <path
@@ -2007,7 +1980,8 @@ onMounted(loadProduct)
             {{ cartError }}
           </p>
 
-          <div class="action-buttons">
+          <slot v-if="comboMode" name="combo-actions" />
+<div v-else class="action-buttons">
             <button
               type="button"
               class="buy-button"
@@ -2118,7 +2092,7 @@ onMounted(loadProduct)
         </div>
 
        
-<div id="reviews" class="customer-reviews">
+<div v-if="!comboMode" id="reviews" class="customer-reviews">
   <div class="reviews-header">
     <h3>Customer reviews</h3>
     <button type="button" class="btn-outline" @click="scrollToReviewForm">
@@ -2507,7 +2481,7 @@ onMounted(loadProduct)
       </section>
 
       <SimilarProducts
-        v-if="product"
+        v-if="product && !comboMode"
         :product-id="product.id"
       />
     </template>
@@ -2593,7 +2567,7 @@ onMounted(loadProduct)
         </div>
       </div>
     </div>
-  </main>
+  </component>
 </template>
 
 <style scoped>

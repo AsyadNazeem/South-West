@@ -1,6 +1,7 @@
 'use strict';
 
 const { QueryTypes } = require('sequelize');
+const { availableStockSql, allocatedStockSql, withStockAvailabilitySql } = require('./stockAvailability');
 const { Item } = require('../models');
 
 const TIMEZONE = 'Asia/Colombo';
@@ -98,7 +99,7 @@ function stockFilters(query = {}) {
     return { condition, replacements };
 }
 
-const STOCK_SELECT = `
+const stockSelect = includeAllocations => `
     SELECT
         s.id AS stockId,
         s.item_id AS itemId,
@@ -114,7 +115,8 @@ const STOCK_SELECT = `
         l.location_type AS locationType,
         s.quantity_on_hand AS quantityOnHand,
         s.quantity_reserved AS quantityReserved,
-        GREATEST(s.quantity_on_hand - s.quantity_reserved, 0) AS availableQuantity,
+        GREATEST(${availableStockSql('s', includeAllocations)}, 0) AS availableQuantity,
+        ${allocatedStockSql('s', includeAllocations)} AS quantityAllocated,
         s.reorder_level AS reorderLevel,
         s.reorder_quantity AS reorderQuantity
     FROM inventory_stock s
@@ -140,6 +142,7 @@ function formatStockRows(rows) {
         locationType: row.locationType,
         quantityOnHand: quantity(row.quantityOnHand),
         quantityReserved: quantity(row.quantityReserved),
+        quantityAllocated: quantity(row.quantityAllocated),
         availableQuantity: quantity(row.availableQuantity),
         reorderLevel: quantity(row.reorderLevel),
         reorderQuantity: quantity(row.reorderQuantity)
@@ -155,6 +158,7 @@ function stockTotals(rows) {
         quantityReserved: quantity(
             rows.reduce((sum, row) => sum + row.quantityReserved, 0)
         ),
+        quantityAllocated: quantity(rows.reduce((sum, row) => sum + row.quantityAllocated, 0)),
         availableQuantity: quantity(
             rows.reduce((sum, row) => sum + row.availableQuantity, 0)
         )
@@ -164,11 +168,11 @@ function stockTotals(rows) {
 async function getStockSummary(query = {}) {
     const filters = stockFilters(query);
 
-    const rows = await runQuery(
-        `${STOCK_SELECT} ${filters.condition}
+    const rows = await withStockAvailabilitySql(includeAllocations => runQuery(
+        `${stockSelect(includeAllocations)} ${filters.condition}
          ORDER BY i.item_name ASC, v.variant_name ASC, l.name ASC`,
         filters.replacements
-    );
+    ), Item.sequelize);
 
     const formatted = formatStockRows(rows);
 
@@ -185,14 +189,14 @@ async function getStockSummary(query = {}) {
 async function getLowStock(query = {}) {
     const filters = stockFilters(query);
 
-    const rows = await runQuery(
-        `${STOCK_SELECT}
+    const rows = await withStockAvailabilitySql(includeAllocations => runQuery(
+        `${stockSelect(includeAllocations)}
          ${filters.condition}
          AND s.quantity_on_hand <= s.reorder_level
          AND s.reorder_level > 0
          ORDER BY s.quantity_on_hand ASC, i.item_name ASC`,
         filters.replacements
-    );
+    ), Item.sequelize);
 
     const formatted = formatStockRows(rows);
 
@@ -210,13 +214,13 @@ async function getLowStock(query = {}) {
 async function getOutOfStock(query = {}) {
     const filters = stockFilters(query);
 
-    const rows = await runQuery(
-        `${STOCK_SELECT}
+    const rows = await withStockAvailabilitySql(includeAllocations => runQuery(
+        `${stockSelect(includeAllocations)}
          ${filters.condition}
-         AND (s.quantity_on_hand - s.quantity_reserved) <= 0
+         AND ${availableStockSql('s', includeAllocations)} <= 0
          ORDER BY i.item_name ASC, v.variant_name ASC`,
         filters.replacements
-    );
+    ), Item.sequelize);
 
     const formatted = formatStockRows(rows);
 
@@ -234,7 +238,7 @@ async function getOutOfStock(query = {}) {
 async function getStockByLocation(query = {}) {
     const filters = stockFilters(query);
 
-    const rows = await runQuery(
+    const rows = await withStockAvailabilitySql(includeAllocations => runQuery(
         `
         SELECT
             l.id AS locationId,
@@ -244,8 +248,9 @@ async function getStockByLocation(query = {}) {
             COUNT(s.id) AS stockRecordCount,
             COALESCE(SUM(s.quantity_on_hand), 0) AS quantityOnHand,
             COALESCE(SUM(s.quantity_reserved), 0) AS quantityReserved,
+            COALESCE(SUM(${allocatedStockSql('s', includeAllocations)}), 0) AS quantityAllocated,
             COALESCE(SUM(
-                GREATEST(s.quantity_on_hand - s.quantity_reserved, 0)
+                GREATEST(${availableStockSql('s', includeAllocations)}, 0)
             ), 0) AS availableQuantity
         FROM inventory_locations l
         LEFT JOIN inventory_stock s
@@ -257,7 +262,7 @@ async function getStockByLocation(query = {}) {
         ORDER BY l.name ASC
         `,
         filters.replacements
-    );
+    ), Item.sequelize);
 
     const formatted = rows.map(row => ({
         locationId: String(row.locationId),
@@ -267,6 +272,7 @@ async function getStockByLocation(query = {}) {
         stockRecordCount: Number(row.stockRecordCount || 0),
         quantityOnHand: quantity(row.quantityOnHand),
         quantityReserved: quantity(row.quantityReserved),
+        quantityAllocated: quantity(row.quantityAllocated),
         availableQuantity: quantity(row.availableQuantity)
     }));
 
@@ -286,6 +292,7 @@ async function getStockByLocation(query = {}) {
     quantityReserved: quantity(
         formatted.reduce((sum, row) => sum + row.quantityReserved, 0)
     ),
+    quantityAllocated: quantity(formatted.reduce((sum, row) => sum + row.quantityAllocated, 0)),
     availableQuantity: quantity(
         formatted.reduce((sum, row) => sum + row.availableQuantity, 0)
     )

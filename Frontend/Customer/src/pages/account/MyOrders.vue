@@ -1,4 +1,5 @@
 <script setup>
+import ComboPurchasedLine from '@/components/combo/ComboPurchasedLine.vue'
 import { productPathFor } from '@/utils/productSeo.js'
 import AccountPageHeader from '@/components/account/AccountPageHeader.vue'
 import { accountFeedback } from '@/utils/accountFeedback'
@@ -361,7 +362,9 @@ onMounted(async () => {
               <span class="status" :class="`tone-${tone(order.status)}`">{{ formatStatus(order.status) }}</span>
             </header>
 
-            <div v-if="order.items?.length" class="order-preview">
+            <ComboPurchasedLine v-if="order.items?.[0]?.type === 'combo'" :line="order.items[0]" summary />
+            <ComboPurchasedLine v-for="combo in (order.items || []).slice(1).filter(line => line.type === 'combo')" :key="combo.id" :line="combo" summary />
+            <div v-if="order.items?.length && order.items[0].type !== 'combo'" class="order-preview">
               <OrderThumbnail :item="order.items[0].item" />
               <span class="preview-name">
                 {{ order.items[0].item?.item_name || 'Purchased product' }}
@@ -411,6 +414,8 @@ onMounted(async () => {
             <template v-else>
               <ul v-if="(orderDetails[order.id].items || []).length" class="items">
                 <li v-for="item in orderDetails[order.id].items" :key="item.id">
+                  <ComboPurchasedLine v-if="item.type === 'combo'" :line="item" />
+                  <template v-else>
                   <RouterLink
                     v-if="productPathFor(item.item)"
                     :to="productPathFor(item.item)"
@@ -419,6 +424,7 @@ onMounted(async () => {
                   <span v-else class="item-name">{{ item.item?.item_name || 'Product' }}</span>
                   <span class="item-qty">× {{ item.quantity }}</span>
                   <span class="item-price">LKR {{ formatAmount(item.line_total) }}</span>
+                  </template>
                 </li>
               </ul>
 

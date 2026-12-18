@@ -25,6 +25,8 @@ function resetState(overrides = {}) {
         attempts: [],
         commitCalls: 0,
         rollbackCalls: 0,
+        reservationReleaseError: null,
+        reservationReleaseCalls: 0,
         emailError: null,
         ...overrides
     });
@@ -167,6 +169,12 @@ const controller = proxyquire(
         '../models': models,
         '../controllers/adminNotificationController': {
             async notifyAdmins() {}
+        },
+        '../services/gatewayStockReservationService': {
+            async releaseReservations() {
+                state.reservationReleaseCalls += 1;
+                return state.reservationReleaseError;
+            }
         },
         '../services/auditLogService': auditService,
         '../services/emailService': emailService,
@@ -643,4 +651,78 @@ test('cancellation updates a pending delivery and preserves payment status', asy
     assert.equal(state.histories.length, 1);
     assert.equal(state.notifications.length, 0);
     assert.equal(state.commitCalls, 1);
+});
+
+
+test('uninitiated card cancellation rolls back when stock requires reconciliation', async () => {
+    state.statusPayments = [{
+        id: 12,
+        order_id: order.id,
+        payment_method: 'card',
+        payment_status: 'pending',
+        amount: order.total_amount,
+        transaction_reference: null
+    }];
+
+    state.attempts = [];
+    state.deliveries = [makeDelivery()];
+    state.reservationReleaseError =
+        'COMBO_INVENTORY_RECONCILIATION_REQUIRED';
+
+    const res = makeResponse();
+
+    await controller.updateOrderStatus(
+        makeRequest({
+            status: 'cancelled',
+            reason: 'Customer requested cancellation'
+        }),
+        res
+    );
+
+    assert.equal(res.statusCode, 409);
+    assert.equal(
+        res.body.code,
+        'COMBO_INVENTORY_RECONCILIATION_REQUIRED'
+    );
+    assert.equal(state.reservationReleaseCalls, 1);
+    assert.equal(state.orderStatus, 'pending');
+    assert.equal(state.paymentStatus, 'unpaid');
+    assert.equal(state.deliveries[0].delivery_status, 'pending');
+    assert.equal(state.commitCalls, 0);
+    assert.equal(state.rollbackCalls, 1);
+    assert.equal(state.notifications.length, 0);
+    assert.equal(state.statusEmails.length, 0);
+    assert.equal(state.histories.length, 0);
+});
+
+test('uninitiated card cancellation commits after successful reservation release', async () => {
+    state.statusPayments = [{
+        id: 12,
+        order_id: order.id,
+        payment_method: 'card',
+        payment_status: 'pending',
+        amount: order.total_amount,
+        transaction_reference: null
+    }];
+
+    state.attempts = [];
+    state.deliveries = [makeDelivery()];
+
+    const res = makeResponse();
+
+    await controller.updateOrderStatus(
+        makeRequest({
+            status: 'cancelled',
+            reason: 'Customer requested cancellation'
+        }),
+        res
+    );
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(state.reservationReleaseCalls, 1);
+    assert.equal(state.orderStatus, 'cancelled');
+    assert.equal(state.paymentStatus, 'unpaid');
+    assert.equal(state.deliveries[0].delivery_status, 'cancelled');
+    assert.equal(state.commitCalls, 1);
+    assert.equal(state.rollbackCalls, 0);
 });

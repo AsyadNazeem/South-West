@@ -1,16 +1,60 @@
 <script setup>
+import { formatComboAmount } from '@/utils/comboCatalogue'
 import { priceCents } from '../utils/codOffer.js'
 import { productPathFor } from '@/utils/productSeo.js'
 import {
   getResponsiveImageSrcSet,
   getResponsiveImageUrl,
 } from '@/utils/mediaUrl'
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import ComboCartItem from '@/components/combo/ComboCartItem.vue'
+import { cartMode, comboCartRequest, comboCartCount, hasPendingGuestCombos, mergePendingGuestCombos } from '@/services/comboCart'
 import api from '@/services/api'
 import { analyticsItem, trackEvent } from '@/services/analytics'
 
 const router = useRouter()
+const route = useRoute()
+const forceGuest = computed(() => route.query.guest === '1')
+const comboLines = ref([])
+const hasCombos = ref(false)
+const comboCheckoutEnabled = ref(false)
+const comboCheckoutBlocked = computed(() => hasCombos.value && !comboCheckoutEnabled.value)
+const comboBusy = ref(false)
+const mergePending = ref(false)
+let cartLoad = 0
+let cartRequest
+
+async function changeCombo(line, quantity) {
+  if (comboBusy.value) return
+  comboBusy.value = true
+  error.value = ''
+  try {
+    const res = await comboCartRequest(quantity ? 'patch' : 'delete', {
+      mode: cartMode(forceGuest.value), key: line.key,
+      quantityOnly: Boolean(quantity), data: quantity ? { quantity } : undefined
+    })
+    comboLines.value = res.lines
+    hasCombos.value = res.lines.length > 0
+  } catch (err) {
+    error.value = err.response?.data?.message || 'Unable to update this combo.'
+  } finally {
+    comboBusy.value = false
+  }
+}
+
+async function retryMerge() {
+  if (comboBusy.value) return
+  comboBusy.value = true
+  try {
+    await mergePendingGuestCombos()
+    await loadCart()
+  } catch (err) {
+    notice.value = err.response?.data?.message || 'Your guest cart is still available for review.'
+  } finally {
+    comboBusy.value = false
+  }
+}
 
 const cart = ref(null)
 const loading = ref(true)
@@ -218,6 +262,13 @@ const subtotal = computed(() =>
 // items total - discount = subtotal.
 const originalSubtotal = computed(() => subtotal.value + totalDiscount.value)
 
+function formatSubtotal(ordinaryAmount) {
+  if (!comboLines.value.length || !Number.isFinite(ordinaryAmount)) return formatPrice(ordinaryAmount)
+  const cents = comboLines.value.reduce((total, line) => total + BigInt(line.line_total.replace('.', '')),
+    BigInt(Math.round(ordinaryAmount * 100)))
+  return formatComboAmount((cents / 100n) + '.' + String(cents % 100n).padStart(2, '0'))
+}
+
 function getVariant(item) {
     return item.variant ?? item.Variant ?? {}
 }
@@ -235,7 +286,8 @@ function getVariantSku(item) {
 
 
 const totalQuantity = computed(() =>
-    cartItems.value.reduce((total, item) => total + getQuantity(item), 0)
+    cartItems.value.reduce((total, item) => total + getQuantity(item), 0) +
+    comboLines.value.reduce((total, line) => total + line.quantity, 0)
 )
 
 function formatPrice(value) {
@@ -259,31 +311,51 @@ function setCartResponse(payload) {
 }
 
 async function loadCart() {
+  const load = ++cartLoad
+  cartRequest?.abort()
+  cartRequest = new AbortController()
+  const { signal } = cartRequest
+  mergePending.value = cartMode(forceGuest.value) === 'customer' && hasPendingGuestCombos()
   loading.value = true
   error.value = ''
   notice.value = ''
 
-  const customerToken = sessionStorage.getItem('customerToken')
+  const customerToken = !forceGuest.value && sessionStorage.getItem('customerToken')
 
   if (!customerToken && !getGuestToken()) {
     cart.value = { items: [] }
+    hasCombos.value = false
+    comboLines.value = []
+    comboCartCount.value = 0
     loading.value = false
     return
   }
 
   try {
     const response = customerToken
-      ? await api.get('/customer-cart/')
+      ? await api.get('/customer-cart/', { signal })
       : await api.get('/guest-checkout/session', {
-          headers: getGuestHeaders()
+          headers: getGuestHeaders(), signal
         })
 
+    if (signal.aborted || load !== cartLoad) return
     setCartResponse(response.data)
+    hasCombos.value = Boolean(response.data.has_combo_lines || response.data.data?.has_combo_lines)
+    comboCheckoutEnabled.value = Boolean(response.data.combo_checkout_enabled || response.data.data?.combo_checkout_enabled)
+    comboLines.value = []
+    if (hasCombos.value) {
+      const comboCart = await comboCartRequest('get', { mode: cartMode(forceGuest.value), signal })
+      if (signal.aborted || load !== cartLoad) return
+      comboLines.value = comboCart.lines
+    } else {
+      comboCartCount.value = 0
+    }
     try {
       const items = cartItems.value.map(item => analyticsItem(getProduct(item), getQuantity(item)))
       trackEvent('view_cart', { currency: 'LKR', value: cartItems.value.reduce((total, item) => total + (Number(getProduct(item).price ?? getProduct(item).selling_price) || 0) * getQuantity(item), 0), items })
     } catch { /* Analytics must not affect cart loading. */ }
   } catch (err) {
+    if (signal.aborted || load !== cartLoad) return
     if (
       !customerToken &&
       [401, 403].includes(err.response?.status)
@@ -297,12 +369,12 @@ async function loadCart() {
         'Unable to load your cart. Please try again.'
     }
   } finally {
-    loading.value = false
+    if (load === cartLoad) loading.value = false
   }
 }
 
 async function updateQuantity(item, nextQuantity) {
-  const customerToken = sessionStorage.getItem('customerToken')
+  const customerToken = !forceGuest.value && sessionStorage.getItem('customerToken')
   const id = itemKey(item)
 
   if (nextQuantity < 1 || updatingIds.value.includes(id)) return
@@ -346,7 +418,7 @@ async function updateQuantity(item, nextQuantity) {
 }
 
 async function removeItem(item) {
-  const customerToken = sessionStorage.getItem('customerToken')
+  const customerToken = !forceGuest.value && sessionStorage.getItem('customerToken')
   const id = itemKey(item)
 
   if (removingIds.value.includes(id)) return
@@ -406,8 +478,9 @@ function continueShopping() {
 }
 
 function proceedToCheckout() {
-  const customerToken = sessionStorage.getItem('customerToken')
+  const customerToken = !forceGuest.value && sessionStorage.getItem('customerToken')
 
+  if (comboCheckoutBlocked.value) return
   if (hasUnavailablePricing.value) {
     error.value = 'Some cart items no longer have a valid price. Remove or refresh those items before checkout.'
     return
@@ -430,7 +503,8 @@ function proceedToCheckout() {
   router.push(`/checkout/address/${guestToken}`)
 }
 
-onMounted(loadCart)
+watch(forceGuest, loadCart, { immediate: true })
+onBeforeUnmount(() => cartRequest?.abort())
 </script>
 
 <template>
@@ -512,7 +586,13 @@ onMounted(loadCart)
         </button>
       </div>
 
-      <div v-else-if="cartItems.length === 0" class="empty-cart">
+      <div v-else-if="mergePending && cartItems.length === 0 && !hasCombos" class="empty-cart">
+        <p role="status">{{ notice || 'Your guest combo cart is ready to merge.' }}</p>
+        <button type="button" @click="retryMerge" :disabled="comboBusy">Merge guest cart</button>
+        <RouterLink :to="{ path: '/cart', query: { guest: '1' } }">Review guest cart</RouterLink>
+      </div>
+
+      <div v-else-if="cartItems.length === 0 && !hasCombos" class="empty-cart">
         <div class="empty-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none">
             <path
@@ -539,6 +619,11 @@ onMounted(loadCart)
         <p v-if="error" class="message error-text" role="alert">{{ error }}</p>
         <p v-if="notice" class="message success-text" role="status">{{ notice }}</p>
 
+        <p v-if="mergePending" class="message" role="status">
+          Your guest combo cart is still available.
+          <button type="button" @click="retryMerge" :disabled="comboBusy">Merge guest cart</button>
+          <RouterLink :to="{ path: '/cart', query: { guest: '1' } }">Review guest cart</RouterLink>
+        </p>
         <div class="cart-layout">
           <section class="cart-items">
             <div class="section-heading">
@@ -547,6 +632,8 @@ onMounted(loadCart)
             </div>
 
             <ul class="item-list">
+              <ComboCartItem v-for="line in comboLines" :key="line.key" :line="line" :busy="comboBusy"
+                :guest="forceGuest" @quantity="changeCombo(line, $event)" @remove="changeCombo(line)" />
               <li
                   v-for="item in cartItems"
                   :key="itemKey(item)"
@@ -682,7 +769,7 @@ onMounted(loadCart)
 
             <div class="summary-row">
               <span>Items ({{ totalQuantity }})</span>
-              <strong>{{ formatPrice(originalSubtotal) }}</strong>
+              <strong>{{ formatSubtotal(originalSubtotal) }}</strong>
             </div>
 
             <div v-if="totalDiscount > 0" class="summary-row">
@@ -699,7 +786,7 @@ onMounted(loadCart)
 
             <div class="summary-total">
               <span>Subtotal</span>
-              <strong>{{ formatPrice(subtotal) }}</strong>
+              <strong>{{ formatSubtotal(subtotal) }}</strong>
             </div>
 
             <p v-if="totalDiscount > 0" class="savings-note">
@@ -707,13 +794,14 @@ onMounted(loadCart)
             </p>
 
             <p class="summary-note">
-              Delivery charges and final stock availability are
-              confirmed during checkout.
+              <template v-if="comboCheckoutBlocked">Combo checkout is unavailable. Remove combo offers to check out with ordinary products.</template>
+              <template v-else>Delivery charges and final stock availability are confirmed during checkout.</template>
             </p>
 
             <button
                 class="checkout-button"
                 type="button"
+                :disabled="comboCheckoutBlocked"
                 @click="proceedToCheckout"
             >
               Proceed to checkout
@@ -722,7 +810,7 @@ onMounted(loadCart)
               </svg>
             </button>
 
-            <ul class="trust-list">
+            <ul v-if="!hasCombos" class="trust-list">
               <li>
                 <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                   <rect x="5" y="11" width="14" height="9" rx="2" stroke="currentColor" stroke-width="1.8" />
@@ -752,13 +840,14 @@ onMounted(loadCart)
         <div class="checkout-bar">
           <div class="checkout-bar-total">
             <span>Subtotal</span>
-            <strong>{{ formatPrice(subtotal) }}</strong>
+            <strong>{{ formatSubtotal(subtotal) }}</strong>
           </div>
 
           <button
               class="checkout-button"
               type="button"
-              @click="proceedToCheckout"
+              :disabled="comboCheckoutBlocked"
+                @click="proceedToCheckout"
           >
             Checkout
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -1349,6 +1438,8 @@ onMounted(loadCart)
   font-weight: var(--font-weight-bold);
   transition: background var(--transition-fast);
 }
+
+.checkout-button:disabled { opacity: .52; cursor: not-allowed; }
 
 .checkout-button svg {
   width: 18px;

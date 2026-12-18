@@ -4,6 +4,7 @@
 const { isNewLabelActive } = require('../utils/itemNewLabel');
 const { Op, QueryTypes } = require('sequelize');
 const db = require('../models');
+const { readStockAvailability, readOnlineAvailability, availableByVariant } = require('../services/stockAvailability');
 
 const {
     createSeed,
@@ -398,6 +399,7 @@ async function getStoreProducts(req, res, { topRatedMode = false, landing = null
                 variant_id: { [Op.in]: variantIds },
             },
             attributes: [
+                'id',
                 'item_id',
                 'variant_id',
                 'quantity_on_hand',
@@ -435,20 +437,7 @@ async function getStoreProducts(req, res, { topRatedMode = false, landing = null
             reviewsPromise,
         ]);
 
-        const stockByVariant = new Map();
-
-        for (const stock of stocks) {
-            const available = Math.max(
-                0,
-                (Number(stock.quantity_on_hand) || 0) -
-                (Number(stock.quantity_reserved) || 0)
-            );
-
-            if (stock.variant_id != null) {
-                const key = String(stock.variant_id);
-                stockByVariant.set(key, (stockByVariant.get(key) || 0) + available);
-            }
-        }
+        const stockByVariant = availableByVariant(await readStockAvailability(db, stocks));
 
         const listingByItem = new Map();
 
@@ -946,6 +935,9 @@ async function getStoreProductVariants(req, res) {
 
         const now = new Date();
         const visibleVariants = variants;
+        const stockByVariant = availableByVariant(
+            await readOnlineAvailability(db, variants.map(variant => variant.id), { itemId: item.id })
+        );
 
         const campaigns = await getActiveCampaigns(now);
 
@@ -983,40 +975,7 @@ async function getStoreProductVariants(req, res) {
                 const originalPrice = cash.original_price;
                 const campaignDiscount = cash.campaign;
 
-                // Only count active stock at active online locations.
-                const stocks = await InventoryStock.findAll({
-                    where: {
-                        item_id: item.id,
-                        variant_id: variant.id,
-                        is_active: true,
-                    },
-                    attributes: [
-                        'quantity_on_hand',
-                        'quantity_reserved',
-                    ],
-                    include: [
-                        {
-                            model: InventoryLocation,
-                            as: 'location',
-                            required: true,
-                            attributes: [],
-                            where: {
-                                location_type: 'online',
-                                is_active: true,
-                            },
-                        },
-                    ],
-                });
-
-                const availableQuantity = stocks.reduce(
-                    (total, stock) => {
-                        const onHand = Number(stock.quantity_on_hand) || 0;
-                        const reserved = Number(stock.quantity_reserved) || 0;
-
-                        return total + Math.max(0, onHand - reserved);
-                    },
-                    0
-                );
+                const availableQuantity = stockByVariant.get(String(variant.id)) ?? 0;
 
                 // ItemVariant belongs to many ItemColor records.
                 const variantWithColors =

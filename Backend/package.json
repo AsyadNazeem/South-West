@@ -25,6 +25,7 @@
     "saxes": "5.0.1",
     "jszip": "^3.10.2",
     "jsonwebtoken": "^9.0.3",
+    "libphonenumber-js": "1.12.42",
     "multer": "^2.4.0",
     "mysql2": "^3.24.4",
     "nodemailer": "^10.0.16",

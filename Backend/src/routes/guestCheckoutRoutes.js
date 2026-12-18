@@ -19,6 +19,7 @@ const {
     guestCheckoutSubmitLimiter
 } = require('../middleware/guestCheckoutRateLimit');
 
+router.get('/orders/:orderId/tracking', guestCheckoutCartLimiter, require('../controllers/guestOrderTrackingController').trackGuestOrder);
 router.post('/session', createGuestCheckoutSessionLimiter, createSession);
 router.post('/quote', guestCheckoutQuoteLimiter, quoteGuestCheckout);
 router.post('/', guestCheckoutSubmitLimiter, checkoutGuest);

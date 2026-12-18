@@ -552,9 +552,10 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
                         });
                         if (successes.length) return reconciliation('TERMINAL_FAILURE_CONFLICT');
 
-                        await require('./gatewayStockReservationService').releaseReservations({
-                            models, order, transaction, requireComplete: true
+                        const releaseError = await require('./gatewayStockReservationService').releaseReservations({
+                            models, order, transaction, requireComplete: true, allowGeneralRelease: true
                         });
+                        if (releaseError) return reconciliation(releaseError);
                         await attempt.update({
                             status: terminalRecovery.status,
                             error_code: terminalRecovery.errorCode,
@@ -576,7 +577,8 @@ function createGatewaySettlement({ models, env = {}, verifyTerminalFailure, simu
                         return { status: 'released', alreadyReleased: false };
                     }
                     if (live || actualSdkSettlementMode ||
-                        simulateDirectApi || actualDirectEnabled || isolatedDirectSettlement) {
+                        simulateDirectApi || actualDirectEnabled || isolatedDirectSettlement ||
+                        await require('./comboCheckout').orderHasCombos(models, order.id, transaction)) {
                         const reservationError = await require(
                             './gatewayStockReservationService'
                         ).consumeReservations({

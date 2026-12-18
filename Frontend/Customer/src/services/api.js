@@ -20,7 +20,7 @@ function dispatchProgress(type, id) {
 api.interceptors.request.use(
     config => {
         try {
-            if (config.method?.toLowerCase() === 'get') {
+            if (config.method?.toLowerCase() === 'get' && !config.quiet) {
                 config._progressId = ++progressRequestId
                 dispatchProgress('start', config._progressId)
             }

@@ -1,8 +1,12 @@
+const { comboCheckoutAdmitted, comboCardCheckoutAdmitted } = require('../services/comboCheckoutGate');
+const { registeredCartHasCombos } = require('../services/comboCartProtection');
 const { catalogId } = require('../utils/catalogId');
 
 'use strict';
 
 const { Op } = require('sequelize');
+const { readOnlineAvailability, sumAvailable } = require('../services/stockAvailability');
+const inventoryModels = require('../models');
 const {
     Cart,
     CartItem,
@@ -10,10 +14,8 @@ const {
     ItemVariant,
     ItemPrice,
     ItemPaymentPrice,
-    ItemImage,
-    InventoryStock,
-    InventoryLocation
-} = require('../models');
+    ItemImage
+} = inventoryModels;
 
 const {
     getActiveCampaigns,
@@ -88,30 +90,7 @@ function getCartItemSnapshot(cartItem) {
 }
 
 async function getOnlineAvailableStock(variantId, transaction) {
-    const stocks = await InventoryStock.findAll({
-        where: {
-            variant_id: variantId,
-            is_active: true
-        },
-        include: [{
-            model: InventoryLocation,
-            as: 'location',
-            required: true,
-            where: {
-                location_type: 'online',
-                is_active: true
-            },
-            attributes: []
-        }],
-        transaction
-    });
-
-    return stocks.reduce((total, stock) => {
-        const onHand = Number(stock.quantity_on_hand);
-        const reserved = Number(stock.quantity_reserved);
-
-        return total + Math.max(0, onHand - reserved);
-    }, 0);
+    return sumAvailable(await readOnlineAvailability(inventoryModels, [variantId], { transaction }));
 }
 
 async function getOrCreateActiveCart(customerId, transaction) {
@@ -401,7 +380,8 @@ async function getMyCart(req, res) {
 
         return res.status(200).json({
             message: 'Cart retrieved successfully',
-            data: await serializeCartImages(pricedCart, new Map())
+            data: await serializeCartImages(pricedCart, new Map()),
+            ...(await registeredCartHasCombos(inventoryModels, cart?.id) ? { has_combo_lines: true, combo_checkout_enabled: comboCheckoutAdmitted(req), combo_card_checkout_enabled: comboCardCheckoutAdmitted(req) } : {})
         });
     } catch (error) {
         console.error('Get customer cart error:', error);

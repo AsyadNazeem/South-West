@@ -208,7 +208,7 @@ function createHarness(options = {}) {
                     address_line_2: null,
                     city: 'Colombo',
                     state: 'Western',
-                    postal_code: '00100',
+                    postal_code: options.postalCode ?? '00800',
                     country: 'Sri Lanka'
                 };
             }
@@ -796,4 +796,35 @@ test('registered card quote prices the selected saved address only when sandbox 
             assert.equal(h.res.body.code, 'CARD_CHECKOUT_UNAVAILABLE');
         }
     }
+});
+
+test('registered checkout rejects an unlisted saved postcode and prompts correction', async () => {
+    const h = createHarness({ postalCode: '99999' });
+    await h.quote(h.req, h.res);
+    assert.equal(h.res.statusCode, 400);
+    assert.match(h.res.body.message, /edit your saved shipping address/i);
+    await h.checkout(h.req, h.res);
+    assert.equal(h.res.statusCode, 400);
+    assert.match(h.res.body.message, /edit your saved shipping address/i);
+    assert.equal(h.calls.orderCreated, false);
+});
+
+test('registered checkout verifies separate billing even when the shipping address is valid', async () => {
+    const h = createHarness();
+    h.req.body.billing_same_as_shipping = false;
+    h.req.body.billing_address = {
+        recipient_name: 'Fixture Customer', phone: '0112345678', address_line_1: 'Fixture Road',
+        city: 'Borella', postal_code: '99999', country: 'Sri Lanka'
+    };
+    await h.checkout(h.req, h.res);
+    assert.equal(h.res.statusCode, 400);
+    assert.match(h.res.body.message, /billing address.*could not be found/i);
+    assert.equal(h.calls.orderCreated, false);
+
+    const valid = createHarness();
+    valid.req.body.billing_same_as_shipping = false;
+    valid.req.body.billing_address = { ...h.req.body.billing_address, postal_code: '00800' };
+    await valid.checkout(valid.req, valid.res);
+    assert.equal(valid.res.statusCode, 201);
+    assert.equal(valid.calls.orderCreated, true);
 });

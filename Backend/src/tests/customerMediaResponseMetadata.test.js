@@ -158,7 +158,7 @@ function cartController(images) {
         ItemPrice: { async findOne() { return { price: 125 }; } },
         ItemPaymentPrice: { async findOne() { return null; } },
         ItemImage: {},
-        InventoryStock: { async findAll() { return [{ quantity_on_hand: 20, quantity_reserved: 0 }]; } },
+        InventoryStock: { async findAll() { return [{ id: 1, variant_id: 10, quantity_on_hand: 20, quantity_reserved: 0 }]; } },
         InventoryLocation: {},
     };
     return proxyquire('../controllers/customerCartController', {
@@ -224,7 +224,7 @@ function guestCheckoutController(images) {
                 return null;
             },
         },
-        InventoryStock: { async findAll() { return [{ quantity_on_hand: 20, quantity_reserved: 0 }]; } },
+        InventoryStock: { async findAll() { return [{ id: 1, variant_id: 10, quantity_on_hand: 20, quantity_reserved: 0 }]; } },
         InventoryLocation: {},
         DeliveryDistrict: { async findOne() { return { id: 1, district_name: 'Central' }; } },
         DeliveryArea: { async findOne() { return { id: 2, area_name: 'Town' }; } },
@@ -377,6 +377,7 @@ test('guest session, cart retrieval, add, update, and quote responses include im
         recipient_name: 'Guest Customer',
         customer_email: 'guest@example.com',
         phone: '0712345678',
+        postal_code: '00800',
         address_line_1: '1 Main Street',
         city: 'Colombo',
         district_id: 1,

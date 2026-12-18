@@ -1,5 +1,6 @@
-
 'use strict';
+
+const { orderHasCombos } = require('../services/comboCheckout');
 
 const { Op } = require('sequelize');
 const {
@@ -421,6 +422,13 @@ exports.updateDelivery = async (req, res) => {
                 ? updates.delivery_status
                 : previousStatus;
 
+        const comboOrder = await orderHasCombos(require('../models'), delivery.order_id, transaction);
+        if (comboOrder && ['cancelled', 'returned'].includes(nextStatus)) {
+            await transaction.rollback();
+            transaction = null;
+            return res.status(409).json({ message: 'Combo delivery cancellation and returns require the approved restoration workflow.' });
+        }
+
         const isNewDispatch =
             nextStatus === 'dispatched' &&
             previousStatus !== 'dispatched';
@@ -814,7 +822,7 @@ exports.updateDelivery = async (req, res) => {
         let emailStatus = 'not_required';
         let orderEmailStatus = 'not_required';
 
-        if (completionEmailPayload) {
+        if (completionEmailPayload && !comboOrder) {
             try {
                 const invoiceOrder = await loadOrderInvoiceData(completionEmailPayload.orderId);
                 const payment = invoiceOrder?.payments?.find(record => record.payment_status === 'paid') || invoiceOrder?.payments?.[0];
@@ -855,10 +863,11 @@ exports.updateDelivery = async (req, res) => {
                 });
             }
         } else if (completedOrderSnapshot) {
-            orderEmailStatus = 'skipped_missing_customer_email';
+            orderEmailStatus = comboOrder ? 'suppressed_combo_order' : 'skipped_missing_customer_email';
         }
 
-        if (isNewDispatch && emailPayload) {
+        if (isNewDispatch && comboOrder) emailStatus = 'suppressed_combo_order';
+        if (isNewDispatch && emailPayload && !comboOrder) {
             try {
                 const trackingOrder = await loadOrderInvoiceData(emailPayload.orderId);
                 const trackingPayment = trackingOrder?.payments?.find(record => record.payment_status === 'paid') || trackingOrder?.payments?.[0];

@@ -10,17 +10,27 @@ const props = defineProps({
   disabled: { type: Boolean, default: false },
   invalid: { type: Boolean, default: false },
   describedby: { type: String, default: '' },
+  remote: { type: Boolean, default: false },
+  displayLabel: { type: String, default: '' },
   getValue: { type: Function, default: option => option.id },
   getLabel: { type: Function, default: option => option.name ?? String(option.id) },
 })
 
-const emit = defineEmits(['update:modelValue', 'blur'])
+const emit = defineEmits(['update:modelValue', 'blur', 'search', 'open-change'])
 
 const listId = `ss-${Math.random().toString(36).slice(2, 8)}`
 const listEl = ref(null)
 const open = ref(false)
 const query = ref('')
 const active = ref(-1)
+
+watch(query, value => {
+  if (props.remote) emit('search', value)
+})
+
+watch(open, value => {
+  if (props.remote) emit('open-change', value)
+})
 
 const items = computed(() =>
   props.options.map(option => ({
@@ -31,6 +41,7 @@ const items = computed(() =>
 
 const selectedLabel = computed(
   () =>
+    props.displayLabel ||
     items.value.find(item => String(item.value) === String(props.modelValue))
       ?.label || ''
 )
@@ -38,7 +49,7 @@ const selectedLabel = computed(
 const results = computed(() => {
   const q = query.value.trim().toLowerCase()
 
-  if (!q) {
+  if (!q || props.remote) {
     return items.value.map(item => ({
       ...item,
       before: item.label,
@@ -62,6 +73,11 @@ const results = computed(() => {
     })
     .filter(Boolean)
     .sort((a, b) => a.rank - b.rank)
+})
+
+watch(results, list => {
+  if (!props.remote) return
+  active.value = list.length ? 0 : -1
 })
 
 function isSelected(item) {

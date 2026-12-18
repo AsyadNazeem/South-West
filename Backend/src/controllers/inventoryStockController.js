@@ -1,3 +1,5 @@
+const inventoryModels = require('../models');
+const { readStockAvailability, availableStockSql, withStockAvailabilitySql } = require('../services/stockAvailability');
 const { Op, literal } = require('sequelize');
 const {
   sequelize,
@@ -6,13 +8,14 @@ const {
   Item,
   ItemVariant,
   InventoryLocation
-} = require("../models");
+} = inventoryModels;
 
 const { recordAuditLog } = require("../services/auditLogService");
 
 // GET ALL STOCK
 const getInventoryStocks = async (req, res) => {
   try {
+    return await withStockAvailabilitySql(async includeAllocations => {
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const pageSize = Math.min(100, Math.max(1, Number.parseInt(req.query.pageSize ?? req.query.limit, 10) || 25));
         const paginationEnabled = req.query.page !== undefined || req.query.pageSize !== undefined || req.query.limit !== undefined;
@@ -26,9 +29,10 @@ const getInventoryStocks = async (req, res) => {
       { '$location.code$': { [Op.like]: `%${search}%` } },
       { '$location.name$': { [Op.like]: `%${search}%` } },
     ];
-    if (req.query.level === 'out') where[Op.and] = [literal('(quantity_on_hand - quantity_reserved) <= 0')];
-    if (req.query.level === 'low') where[Op.and] = [literal('(quantity_on_hand - quantity_reserved) > 0 AND reorder_level > 0 AND (quantity_on_hand - quantity_reserved) <= reorder_level')];
-    if (req.query.level === 'ok') where[Op.and] = [literal('(quantity_on_hand - quantity_reserved) > 0 AND (reorder_level <= 0 OR (quantity_on_hand - quantity_reserved) > reorder_level)')];
+    const available = availableStockSql('InventoryStock', includeAllocations);
+    if (req.query.level === 'out') where[Op.and] = [literal(`${available} <= 0`)];
+    if (req.query.level === 'low') where[Op.and] = [literal(`${available} > 0 AND reorder_level > 0 AND ${available} <= reorder_level`)];
+    if (req.query.level === 'ok') where[Op.and] = [literal(`${available} > 0 AND (reorder_level <= 0 OR ${available} > reorder_level)`)];
     // Product-level pagination for the Admin stock listing.
     if (paginationEnabled && req.query.groupBy === 'product') {
       if (req.query.status === 'active') where.is_active = true;
@@ -153,6 +157,7 @@ const getInventoryStocks = async (req, res) => {
       data: stocks,
       pagination: { page, pageSize, total: result.count, totalPages: Math.ceil(result.count / pageSize) },
     });
+    }, sequelize);
   } catch (error) {
     console.error("Get inventory stocks error:", error);
 
@@ -543,6 +548,16 @@ const updateInventoryStock = async (req, res) => {
       }
     }
 
+    if (updates.quantity_reserved !== undefined || updates.is_active === false) {
+      const [balance] = await readStockAvailability(inventoryModels, [stock], transaction, { current: true });
+      const nextReserved = require('../services/gatewayStockReservationService')
+        .stockQuantityUnits(updates.quantity_reserved ?? stock.quantity_reserved);
+      if (balance.allocated > 0n && (updates.is_active === false || nextReserved + balance.allocated > balance.onHand)) {
+        await transaction.rollback();
+        return res.status(409).json({ message: "Dedicated combo stock protects this inventory balance" });
+      }
+    }
+
     await stock.update(updates, { transaction });
 
     const newValues = {
@@ -731,7 +746,7 @@ const setOnlineStockCount = async (req, res) => {
     counted_quantity === "" ||
     !Number.isFinite(counted) ||
     counted < 0 ||
-    !/^\d+(\.\d{1,3})?$/.test(String(counted_quantity))
+    !/^\d{1,12}(\.\d{1,3})?$/.test(String(counted_quantity))
   ) {
     return res.status(400).json({
       message:
@@ -864,6 +879,12 @@ const setOnlineStockCount = async (req, res) => {
         message: "Counted quantity cannot be below the reserved quantity",
         reserved_quantity: reserved,
       });
+    }
+
+    const [balance] = await readStockAvailability(inventoryModels, [stock], transaction, { current: true });
+    if (require('../services/gatewayStockReservationService').stockQuantityUnits(counted) < balance.reserved + balance.allocated) {
+      await transaction.rollback();
+      return res.status(409).json({ message: "Counted quantity cannot be below reserved and allocated stock" });
     }
 
     if (difference === 0) {

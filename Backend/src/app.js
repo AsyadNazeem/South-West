@@ -233,6 +233,7 @@ app.use("/api/customers", customerRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/roles', roleRoutes);
 app.use("/api/customers", customerAddressRoutes);
+app.use('/api/postcodes', require('./routes/postcodeRoutes'));
 app.use("/api/delivery-districts", deliveryDistrictRoutes);
 app.use("/api/delivery-areas", deliveryAreaRoutes);
 app.use('/api/permissions', permissionRoutes);
@@ -287,9 +288,16 @@ app.use('/api/warranties', warrantyRoutes);
 const warrantyClaims = require('./routes/warrantyClaimRoutes');
 app.use('/api/my/warranty-claims', warrantyClaims.customer);
 app.use('/api/admin/warranty-claims', warrantyClaims.admin);
+app.use('/api/admin/combo-offers', require('./routes/comboOfferRoutes'));
+// Verified independent combo checkout admission.
+const {
+    applicationComboAdmission
+} = require('./services/comboCheckoutGate');
+
+app.use('/api/store/combo-offers', applicationComboAdmission, require('./routes/publicComboOfferRoutes').publicComboOfferRoutes);
 app.use("/api/customer-auth", customerAuthRoutes);
-app.use('/api/customer-cart', customerCartRoutes);
-app.use('/api/customer-checkout', customerCheckoutRoutes);
+app.use('/api/customer-cart', applicationComboAdmission, customerCartRoutes);
+app.use('/api/customer-checkout', applicationComboAdmission, customerCheckoutRoutes);
 
 // PAYable application boundary. Activation remains blocked
 // until provider verification and reconciliation are ready.
@@ -297,7 +305,7 @@ app.use('/api/gateway',
     gatewayRouters.customer
 );
 
-app.use('/api/guest-checkout', guestCheckoutRoutes);
+app.use('/api/guest-checkout', applicationComboAdmission, guestCheckoutRoutes);
 app.use('/api/customer-orders', customerOrderRoutes);
 app.use('/api/audit-logs', auditLogRoutes);
 app.use('/api/item-payment-prices', itemPaymentPriceRoutes);

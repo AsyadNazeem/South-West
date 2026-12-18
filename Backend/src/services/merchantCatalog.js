@@ -2,6 +2,7 @@
 
 const {Op,QueryTypes}=require('sequelize');
 const db=require('../models');
+const {availableStockSql,withStockAvailabilitySql}=require('./stockAvailability');
 const {evaluate}=require('./merchantOffers');
 const {policyApprovals}=require('./merchantPolicies');
 const {shippingSnapshot,shippingCoverage}=require('./merchantShipping');
@@ -19,9 +20,9 @@ async function merchantCatalog() {
             db.Brand.findAll({...options,where:{is_active:true}}),
             db.ItemImage.findAll({...options,where:{is_active:true},order:[['is_primary','DESC'],['sort_order','ASC'],['id','ASC']]}),
             db.sequelize.query('SELECT variant_id,gtin,mpn,evidence,dimensions_json FROM merchant_variant_reviews',{...options,type:QueryTypes.SELECT}),
-            db.sequelize.query(`SELECT s.item_id,s.variant_id,SUM(GREATEST(0,s.quantity_on_hand-s.quantity_reserved)) available
+            withStockAvailabilitySql(includeAllocations => db.sequelize.query(`SELECT s.item_id,s.variant_id,SUM(GREATEST(0,${availableStockSql('s', includeAllocations)})) available
                 FROM inventory_stock s JOIN inventory_locations l ON l.id=s.location_id AND l.is_active=1 AND l.location_type='online'
-                WHERE s.is_active=1 GROUP BY s.item_id,s.variant_id`,{...options,type:QueryTypes.SELECT}),
+                WHERE s.is_active=1 GROUP BY s.item_id,s.variant_id`,{...options,type:QueryTypes.SELECT}), db.sequelize, transaction),
             getStockConfirmationSettings({transaction})]);
         const byItem=new Map(items.map(i=>[String(i.id),i]));
         const byBrand=new Map(brands.map(b=>[String(b.id),b.name]));

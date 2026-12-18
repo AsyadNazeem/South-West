@@ -1,5 +1,6 @@
 
 <script setup>
+import { mergePendingGuestCombos } from '@/services/comboCart'
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/services/api.js'
@@ -58,6 +59,10 @@ onMounted(async () => {
     )
 
     window.dispatchEvent(new Event('customer-auth-changed'))
+    try { await mergePendingGuestCombos() } catch {
+      await router.replace('/cart')
+      return
+    }
 
     await router.replace('/')
   } catch (error) {

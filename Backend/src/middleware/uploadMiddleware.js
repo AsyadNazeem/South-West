@@ -158,11 +158,13 @@ const createUploader = ({
                             sizeMessage,
                             convertToWebp = false,
                             convertToWebm = false,
-                            responsiveWidths = []
+                            responsiveWidths = [],
+                            storageRoot = UPLOAD_ROOT,
+                            privateImages = false
                         }) => {
-    const directory = path.join(UPLOAD_ROOT, folder);
+    const directory = path.join(storageRoot, folder);
 
-    fs.mkdirSync(directory, { recursive: true });
+    fs.mkdirSync(directory, { recursive: true, ...(privateImages && { mode: 0o700 }) });
 
     const upload = multer({
         storage: multer.diskStorage({
@@ -249,10 +251,15 @@ const createUploader = ({
                         convertedPath = outputPath;
                         generatedPaths.add(outputPath);
 
-                        await sharp(req.file.path)
-                            .rotate()
-                            .webp({ quality: 85, effort: 4 })
-                            .toFile(outputPath);
+                        try {
+                            await sharp(req.file.path)
+                                .rotate()
+                                .webp({ quality: 85, effort: 4 })
+                                .toFile(outputPath);
+                        } catch (error) {
+                            if (privateImages && !error.code) throw new UploadError('Upload a valid PNG or JPG image.');
+                            throw error;
+                        }
 
                         if (responsiveWidths.length) {
                             await generateResponsiveWebpVariants(
@@ -279,10 +286,9 @@ const createUploader = ({
 
                     req.file.relativePath = path.posix.join(folder, req.file.filename);
 
-                    removeFailedImageUploadOnResponse(
-                        res,
-                        convertToWebp ? [req.file.relativePath] : []
-                    );
+                    if (convertToWebp && !privateImages) {
+                        removeFailedImageUploadOnResponse(res, [req.file.relativePath]);
+                    }
 
                     return next();
                 } catch (validationError) {
@@ -303,6 +309,10 @@ const createUploader = ({
                                 );
                             }
                         }
+                    }
+
+                    if (validationError instanceof UploadError) {
+                        return res.status(400).json({ message: validationError.message });
                     }
 
                     console.error(
@@ -493,7 +503,7 @@ const createMultiUploader = ({
     };
 };
 
-const uploadItemImage = createUploader({
+const productImageOptions = {
     field: 'image',
     folder: 'items/images',
     allowedTypes: {
@@ -507,9 +517,27 @@ const uploadItemImage = createUploader({
     maxSize: 5 * MB,
     typeMessage: 'Only PNG and JPG images are allowed',
     sizeMessage: 'Image must be smaller than 5MB',
-    convertToWebp: true,
+    convertToWebp: true
+};
+
+const uploadItemImage = createUploader({
+    ...productImageOptions,
     responsiveWidths: RESPONSIVE_WIDTHS.products
 });
+
+let comboImageUploader;
+function uploadComboOfferImage(req, res, next) {
+    if (!comboImageUploader) {
+        const { COMBO_IMAGE_ROOT } = require('../services/comboOfferImages');
+        comboImageUploader = createUploader({
+            ...productImageOptions,
+            folder: 'images',
+            storageRoot: COMBO_IMAGE_ROOT,
+            privateImages: true
+        });
+    }
+    return comboImageUploader(req, res, next);
+}
 
 const uploadItemVideo = createUploader({
     field: 'video',
@@ -745,6 +773,7 @@ const uploadReviewImages = (() => {
 module.exports = {
     uploadReviewImages,
     uploadItemImage,
+    uploadComboOfferImage,
     uploadItemVideo,
     uploadCategoryImage,
     uploadBannerImage,

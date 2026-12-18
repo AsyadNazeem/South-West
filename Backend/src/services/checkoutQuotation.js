@@ -10,6 +10,17 @@ function signature(expiry, terms) {
         .sort((a,b)=>a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
     const payload = [terms.owner,terms.method,String(terms.district),String(terms.area),String(terms.address ?? ''),
         'LKR',terms.promo || null,terms.promoDiscount || 0,terms.shipping,terms.total,lines];
+    if (terms.combos?.length) {
+        const combos = [...terms.combos].sort((a, b) => a.key.localeCompare(b.key)).map(combo => ({
+            id: combo.combo_id, key: combo.key, revision: combo.revision, quantity: combo.quantity,
+            unitPrice: combo.unit_price, packaging: combo.packaging_weight.milligrams,
+            weight: combo.shipment_weight_mg,
+            components: combo.components.map(component => [
+                component.component_id, component.variant_id, component.reference_price, component.unit_weight_mg
+            ])
+        }));
+        payload.push(combos, terms.shipmentWeight);
+    }
     return createHmac('sha256',secret).update(JSON.stringify(['checkout-quote-v1',expiry,payload])).digest('hex');
 }
 function issueQuotation(terms, now = Date.now()) {

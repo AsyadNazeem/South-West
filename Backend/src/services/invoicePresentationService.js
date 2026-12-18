@@ -172,7 +172,8 @@ function invoiceDetail(invoice, business) {
             quantity: Number(entry.quantity || 0),
             unit_price: amount(entry.unit_price),
             discount_amount: amount(entry.discount_amount),
-            line_total: amount(entry.line_total)
+            line_total: amount(entry.line_total),
+            ...(entry.type === 'combo' ? { components: entry.components } : {})
         })),
         totals: {
             subtotal: amount(data.subtotal),

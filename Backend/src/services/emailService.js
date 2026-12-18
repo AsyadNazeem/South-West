@@ -1,5 +1,6 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
 const nodemailer = require('nodemailer');
 const { sandboxEmailsDisabled } = require('../config/sandboxEmailGate');
 
@@ -421,7 +422,9 @@ function formatOrderDetails({
     const itemLines = (items || []).map((item, index) =>
         `${index + 1}. ${item.name}${item.variantName ? ` - ${item.variantName}` : ''} | Qty: ${item.quantity} | ` +
         `Unit price: LKR ${Number(item.unitPrice || 0).toFixed(2)} | ` +
-        `Line total: LKR ${Number(item.lineTotal || 0).toFixed(2)}`
+        `Line total: LKR ${Number(item.lineTotal || 0).toFixed(2)}` +
+        (item.included || []).map(part => `
+   Included: ${part.name} · ${part.variant} × ${part.quantity}`).join('')
     );
 
     const addressLines = address
@@ -661,19 +664,36 @@ function emailProductImage(value) {
     }
 }
 
+function comboEmailImage(item) {
+    const match = item.combo && /^data:image\/webp;base64,([A-Za-z0-9+/]+={0,2})$/.exec(item.coverImage || '');
+    if (!match || match[1].length > 180000) return null;
+    const content = Buffer.from(match[1], 'base64');
+    if (content.subarray(0, 4).toString('ascii') !== 'RIFF' || content.subarray(8, 12).toString('ascii') !== 'WEBP') return null;
+    const cid = 'order-combo-' + createHash('sha256').update(content).digest('hex').slice(0, 24) + '@southwest.lk';
+    return { cid, content, contentType: 'image/webp', filename: 'combo-cover.webp', contentDisposition: 'inline' };
+}
+
+function orderEmailAttachments(details) {
+    const images = new Map((details?.items || []).map(comboEmailImage).filter(Boolean).map(image => [image.cid, image]));
+    const attachments = [...images.values()];
+    if (details?.invoiceAttachment) attachments.push(details.invoiceAttachment);
+    return attachments.length ? attachments : undefined;
+}
+
 function renderEmailItems(items, formatted = false) {
     if (!Array.isArray(items) || !items.length) {
         return '<p>No item details available.</p>';
     }
 
     const rows = items.map(item => {
-        const image = emailProductImage(item.imageUrl);
+        const frozen = comboEmailImage(item);
+        const image = frozen ? `cid:${frozen.cid}` : emailProductImage(item.imageUrl);
 
         const imageCell = image
             ? `<td width="64" valign="top"
                 style="padding:14px 12px 14px 0;
                 border-bottom:1px solid #e4e8e5">
-                <img data-sw-product-image="true" src="${escapeHtml(image)}"
+                <img ${frozen ? '' : 'data-sw-product-image="true"'} src="${escapeHtml(image)}"
                     alt="Product"
                     width="64" style="display:block;width:64px;
                     height:auto;border-radius:6px">
@@ -693,6 +713,9 @@ function renderEmailItems(items, formatted = false) {
                 ${item.variantName ? `<div style="font-size:12px;
                     color:#68716c;margin-top:3px">
                     ${escapeHtml(item.variantName)}</div>` : ''}
+                ${item.included?.length ? `<ul style="padding-left:16px;font-size:12px;color:#68716c">${item.included.map(component =>
+                    `<li>Included: ${escapeHtml(component.name)} · ${escapeHtml(component.variant)} × ${escapeHtml(emailQuantity(component.quantity))}</li>`
+                ).join('')}</ul>` : ''}
                 <div style="font-size:12px;color:#68716c;margin-top:5px">
                     Qty: ${escapeHtml(emailQuantity(item.quantity))}
                     ${item.unitPrice != null
@@ -828,12 +851,12 @@ function renderOrderEmailDetails(details) {
         </table>`;
 }
 
-async function sendOrderConfirmationEmail(details) {
+function buildOrderConfirmationEmail(details) {
     if (!details.customerEmail) {
         throw new Error('Customer email is missing');
     }
 
-    await sendEmail('orders', {
+    return {
         to: details.customerEmail,
         subject: `South West order confirmation: ${details.orderNumber}`,
         html: brandedEmail({
@@ -859,7 +882,7 @@ async function sendOrderConfirmationEmail(details) {
                 ${emailButton('Visit South West', 'https://southwest.lk')}
     `
         }),
-        attachments: details.invoiceAttachment ? [details.invoiceAttachment] : undefined,
+        attachments: orderEmailAttachments(details),
         text: [
             `Hi ${details.customerName || 'Customer'},`,
             '',
@@ -872,20 +895,16 @@ async function sendOrderConfirmationEmail(details) {
             'Thank you,',
             'South West'
         ].join('\n')
-    });
+    };
 }
 
-async function sendAdminNewOrderEmail(details) {
-    const recipients = (process.env.ORDER_NOTIFICATION_EMAIL || '')
-        .split(',')
-        .map(email => email.trim())
-        .filter(Boolean);
+async function sendOrderConfirmationEmail(details) {
+    if (details.items?.some(item => item.combo)) return { suppressed: true };
+    return sendEmail('orders', buildOrderConfirmationEmail(details));
+}
 
-    if (!recipients.length) {
-        throw new Error('ORDER_NOTIFICATION_EMAIL is not configured');
-    }
-
-    await sendEmail('admin', {
+function buildAdminNewOrderEmail(details, recipients) {
+    return {
         to: recipients,
         subject: `New South West order: ${details.orderNumber}`,
         html: brandedEmail({
@@ -904,17 +923,26 @@ async function sendAdminNewOrderEmail(details) {
                 </p>
     `
         }),
+        attachments: orderEmailAttachments(details),
         text: [
             'A new order has been placed.',
             '',
             formatOrderDetails(details)
         ].join('\n')
-    });
+    };
+}
+
+
+async function sendAdminNewOrderEmail(details) {
+    if (details.items?.some(item => item.combo)) return { suppressed: true };
+    const recipients = (process.env.ORDER_NOTIFICATION_EMAIL || '').split(',').map(email => email.trim()).filter(Boolean);
+    if (!recipients.length) throw new Error('ORDER_NOTIFICATION_EMAIL is not configured');
+    return sendEmail('admin', buildAdminNewOrderEmail(details, recipients));
 }
 
 
 async function enrichStatusEmailDetails(details) {
-    if (!details || !Array.isArray(details.items)) return details;
+    if (!details || !Array.isArray(details.items) || details.items.some(item => item.combo)) return details;
     const { getOrderEmailImages } = require('./orderEmailImageService');
     const images = await getOrderEmailImages(details.items.map(item => item.itemId));
     return { ...details, items: details.items.map(item => ({
@@ -939,6 +967,8 @@ function renderEmailStatusDetails(details) {
                 'Payment status',
                 emailStatusLabel(details.paymentStatus)
             ) +
+            (details.subtotal != null ? emailDetailRow('Subtotal', emailMoney(details.subtotal)) : '') +
+            (details.shippingAmount != null ? emailDetailRow('Delivery charges', emailMoney(details.shippingAmount)) : '') +
             emailDetailRow(
                 'Order total',
                 emailFormattedMoney(details.totalAmount),
@@ -1000,7 +1030,7 @@ function emailStatusBanner(status) {
     `;
 }
 
-async function sendDeliveryTrackingEmail({
+async function buildDeliveryTrackingEmail({
     email,
     customerName,
     orderNumber,
@@ -1027,11 +1057,13 @@ async function sendDeliveryTrackingEmail({
         })
         : 'Not yet available';
     const itemSummaryText = (orderDetails?.items || []).map(item =>
-        `- ${item.name}${item.variantName ? ` (${item.variantName})` : ''} | Qty: ${item.quantity} | ${item.lineTotal}`
+        `- ${item.name}${item.variantName ? ` (${item.variantName})` : ''} | Qty: ${item.quantity} | ${item.lineTotal}` +
+        (item.included || []).map(part => `
+  Included: ${part.name} · ${part.variant} × ${part.quantity}`).join('')
     );
 
 
-    await sendEmail('orders', {
+    return {
         to: email,
         subject: `Your South West order ${orderNumber} has been dispatched`,
         html: brandedEmail({
@@ -1070,7 +1102,7 @@ async function sendDeliveryTrackingEmail({
                 <p>Thank you for shopping with South West.</p>
     `
         }),
-        attachments: orderDetails?.invoiceAttachment ? [orderDetails.invoiceAttachment] : undefined,
+        attachments: orderEmailAttachments(orderDetails),
         text: [
             `Hi ${customerName || 'Customer'},`,
             '',
@@ -1086,7 +1118,12 @@ async function sendDeliveryTrackingEmail({
             '',
             'Thank you for shopping with South West.'
         ].join('\n')
-    });
+    };
+}
+
+async function sendDeliveryTrackingEmail(details) {
+    if (details.orderDetails?.items?.some(item => item.combo)) return { suppressed: true };
+    return sendEmail('orders', await buildDeliveryTrackingEmail(details));
 }
 
 async function sendOrderStatusEmail({
@@ -1499,6 +1536,9 @@ async function sendGatewayPaidInvoice(message, { signal } = {}) {
 }
 
 module.exports = {
+    buildOrderConfirmationEmail,
+    buildAdminNewOrderEmail,
+    buildDeliveryTrackingEmail,
     sendGatewayPaidInvoice,
     sendProductReviewInvitation,
     sendAdminWarrantyClaim,

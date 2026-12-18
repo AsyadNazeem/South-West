@@ -124,6 +124,7 @@ const shippingFields = computed(() => [
 const summaryRows = computed(() => getOrderSummaryRows(order.value || {}))
 
 const items = computed(() => order.value?.items || [])
+const combos = computed(() => items.value.filter(line => line.type === 'combo'))
 const payments = computed(() => order.value?.payments || [])
 const deliveries = computed(() => order.value?.deliveries || [])
 const promotions = computed(() => order.value?.promotions || [])
@@ -551,7 +552,7 @@ onBeforeUnmount(() => window.clearTimeout(copyStatusTimer))
                 <tbody>
                   <tr v-for="(item, index) in items" :key="item.id || index">
                     <td>
-                      <strong>{{ itemName(item) }}</strong>
+                      <strong>{{ itemName(item) }}</strong><small v-if="item.type === 'combo'">Combo · {{ item.components.length }} included products</small>
                       <small v-if="variantDescription(item.variant)">
                         {{ variantDescription(item.variant) }}
                       </small>
@@ -570,6 +571,27 @@ onBeforeUnmount(() => window.clearTimeout(copyStatusTimer))
                 </tbody>
               </table>
             </div>
+          </section>
+
+          <section v-if="combos.length" class="card">
+            <div class="card-header"><h2>Combo packing and dispatch</h2><p>Pick the listed quantities. Recorded sourcing locations appear where assigned.</p></div>
+            <details v-for="combo in combos" :key="combo.id" class="combo-packing" open>
+              <summary>{{ combo.item.item_name }} · {{ combo.item.item_code }} · {{ combo.quantity }} combos</summary>
+              <p>Base Rs. {{ formatAmount(combo.base_price) }} · Configured Rs. {{ formatAmount(combo.unit_price) }}
+                · Packaging {{ combo.packaging_weight?.value }} {{ combo.packaging_weight?.unit }} per combo
+                · Shipment {{ combo.shipment_weight_mg / 1000000 }} kg</p>
+              <ul>
+                <li v-for="component in combo.components" :key="component.order_item_id">
+                  <strong>{{ component.name }} · {{ component.variant_sku }} × {{ component.quantity }}</strong>
+                  <p>{{ component.variant_name }} · {{ variantDescription({ attributes: component.attributes }) }}
+                    <template v-if="component.location_id">· {{ component.location_name || ('Location ' + component.location_id) }}</template>
+                    · {{ component.unit_weight_mg / 1000000 }} kg each</p>
+                  <p>Variant addition Rs. {{ formatAmount(component.price_addition) }}
+                    · Allocated purchase value Rs. {{ formatAmount(component.allocated_line_total) }}</p>
+                  <p v-if="component.warranty">Warranty · {{ component.warranty.name }} · {{ component.warranty.duration_value }} {{ component.warranty.duration_unit }}</p>
+                </li>
+              </ul>
+            </details>
           </section>
 
           <section class="card">
@@ -983,6 +1005,9 @@ onBeforeUnmount(() => window.clearTimeout(copyStatusTimer))
 </template>
 
 <style scoped>
+.combo-packing { padding: .8rem 1rem; overflow-wrap: anywhere; }
+.combo-packing summary { cursor: pointer; font-weight: 700; }
+.combo-packing li { margin-block: .6rem; }
 .page-container {
   width: 100%;
   font-family: var(--font-family);

@@ -245,6 +245,7 @@ module.exports = {
     buildFileUrl,
     getResponsiveImageMetadata,
     isValidUploadedImagePath,
+    normalizeUploadPath,
     removeStoredFile,
     removeStoredImage
 };

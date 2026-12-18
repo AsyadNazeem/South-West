@@ -15,6 +15,7 @@
     "axios": "^1.20.0",
     "dompurify": "^3.4.17",
     "entities": "7.0.1",
+    "libphonenumber-js": "1.12.42",
     "lucide-vue-next": "^1.0.0",
     "vue": "^3.5.42",
     "vue-router": "^5.4.0"
