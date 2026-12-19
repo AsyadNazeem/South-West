@@ -1,4 +1,7 @@
 <script setup>
+import { comboImageUrl } from '@/services/comboCatalogue'
+import { comboPrice } from '@/utils/comboCatalogue'
+
 import HomeCampaignCountdown from '@/components/home/HomeCampaignCountdown.vue'
 
 const countdownDocked = ref(false)
@@ -143,6 +146,15 @@ function getProductList(responseData) {
 
 
 function getSuggestionImage(product) {
+  if (product.isComboSuggestion) {
+    return {
+      src: comboImageUrl(
+        product.cover_image || product.gallery_images?.[0]
+      ),
+      srcset: ''
+    }
+  }
+
   const images = Array.isArray(product.images) ? product.images : []
 
   const primaryImage =
@@ -188,6 +200,10 @@ function getSuggestionImage(product) {
 
 
 function getSuggestionPrice(product) {
+  if (product.isComboSuggestion) {
+    return comboPrice(product)
+  }
+
   const price = Number(product.price ?? product.selling_price)
   return Number.isFinite(price) && price > 0
     ? `Rs. ${price.toLocaleString('en-LK', { maximumFractionDigits: 0 })}`
@@ -195,6 +211,10 @@ function getSuggestionPrice(product) {
 }
 
 function getSuggestionLink(product) {
+  if (product.isComboSuggestion) {
+    return '/combo-offers/' + encodeURIComponent(product.slug)
+  }
+
   return productPathFor(product) || '/'
 }
 
@@ -227,6 +247,30 @@ function scheduleSearch() {
       // Ignore results from an older search.
       if (requestId !== searchRequestId) return
 
+      const comboResponse = await api.get(
+        '/store/combo-offers',
+        {
+          params: {
+            search: query.slice(0, 100),
+            page: 1
+          },
+          quiet: true
+        }
+      ).catch(() => null)
+
+      if (requestId !== searchRequestId) return
+
+      const comboSuggestions = (
+        Array.isArray(comboResponse?.data?.data)
+          ? comboResponse.data.data
+          : []
+      ).slice(0, 3).map(offer => ({
+        ...offer,
+        id: 'combo-' + offer.slug,
+        item_name: offer.name,
+        isComboSuggestion: true
+      }))
+
       const normalizedQuery = query.toLowerCase()
 
       searchSuggestions.value = productCache
@@ -245,7 +289,12 @@ function scheduleSearch() {
 
           return searchableText.includes(normalizedQuery)
         })
-        .slice(0, 7)
+        .slice(0, 7 - comboSuggestions.length)
+
+      searchSuggestions.value = [
+        ...comboSuggestions,
+        ...searchSuggestions.value
+      ]
 
     } catch (error) {
       if (requestId === searchRequestId) {
@@ -581,7 +630,7 @@ onUnmounted(() => {
               @keydown="handleSearchKeydown"
               enterkeyhint="search"
               autocomplete="off"
-              placeholder="Search products, brands and accessories"
+              placeholder="Search products, brands and combos"
               aria-label="Search products"
               aria-autocomplete="list"
               :aria-controls="searchOpen ? 'product-search-suggestions' : undefined"
@@ -614,7 +663,7 @@ onUnmounted(() => {
               class="search-suggestions"
           >
             <p v-if="searchLoading" class="search-suggestion-state" role="status">
-              Searching products...
+              Searching products and combos...
             </p>
 
             <p
@@ -622,7 +671,7 @@ onUnmounted(() => {
                 role="status"
                 class="search-suggestion-state"
             >
-              No matching products found.
+              No matching products or combos found.
             </p>
 
             <div id="product-search-suggestions" role="listbox" aria-label="Product suggestions">
@@ -665,6 +714,10 @@ onUnmounted(() => {
                     {{ product.item_name || product.name || 'Unnamed product' }}
                   </span>
                   <span class="search-suggestion-meta">
+                    <span
+                      v-if="product.isComboSuggestion"
+                      class="combo-search-badge"
+                    >Combo Offer</span>
                     <span v-if="product.brand">{{ product.brand }}</span>
                     <span v-if="product.item_code">{{ product.item_code }}</span>
                   </span>
@@ -1638,5 +1691,16 @@ onUnmounted(() => {
         position: sticky;
         top: calc(var(--strip-height) * -1);
     }
+}
+
+.combo-search-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-size: 10px;
+  font-weight: 700;
 }
 </style>

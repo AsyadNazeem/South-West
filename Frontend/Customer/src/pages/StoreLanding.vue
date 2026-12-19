@@ -209,6 +209,8 @@ onBeforeUnmount(() => {
     :error="categoryError"
   />
 
+  <div id="campaign-countdown-inline" />
+
   <main class="landing">
     <div class="landing-container">
       <template v-if="view">

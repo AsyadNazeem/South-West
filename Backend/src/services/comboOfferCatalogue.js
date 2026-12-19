@@ -151,14 +151,32 @@ function createComboOfferCatalogue(models) {
                     return sort === 'price-desc' ? -prices : prices;
                 };
                 const where = { ...visible };
-                if (search) where.name = { [Op.like]: '%' + search.replace(/[\\%_]/g, '\\$&') + '%' };
+                const searchTerm = search.trim().toLowerCase();
                 let before;
                 while (true) {
                     const offers = await ComboOffer.findAll({
                         where: { ...where, ...(before ? { id: { [Op.lt]: before } } : {}) },
                         order: [['id', 'DESC']], limit: 48, transaction
                     });
-                    candidates.push(...await hydrate(offers, transaction));
+                    const hydrated = await hydrate(offers, transaction);
+                    candidates.push(...hydrated.filter(row => {
+                        if (!searchTerm) return true;
+
+                        const fields = [
+                            row.offer.name,
+                            row.offer.description,
+                            row.offer.sku,
+                            ...row.included.map(
+                                component => component.item?.item_name
+                            )
+                        ];
+
+                        return fields.some(value =>
+                            String(value ?? '')
+                                .toLowerCase()
+                                .includes(searchTerm)
+                        );
+                    }));
                     if (sort !== 'newest') candidates.sort(byOfferPrice);
                     candidates.length = Math.min(candidates.length, need);
                     if (offers.length < 48 || (sort === 'newest' && candidates.length >= need)) break;

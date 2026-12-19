@@ -2582,7 +2582,7 @@ onMounted(() => { if (!comboMode.value) loadProduct() })
 .product-layout,
 .details-section,
 .state-message {
-  width: min(1280px, 94%);
+  width: min(var(--container-store, 1440px), 94%);
   margin-inline: auto;
 }
 

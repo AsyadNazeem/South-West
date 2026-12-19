@@ -88,7 +88,7 @@ watch([() => route.params.slug, () => route.query.edit, retry], async ([slug, ed
   color: var(--color-text);
   background: transparent;
 }
-.breadcrumbs, .state-message { width: min(1280px, 94%); margin-inline: auto; }
+.breadcrumbs, .state-message { width: min(var(--container-store, 1440px), 94%); margin-inline: auto; }
 .breadcrumbs { display: flex; flex-wrap: wrap; gap: .65rem; margin-bottom: 1rem; font-size: 13px; color: var(--color-text-muted); }
 .breadcrumbs a { color: inherit; text-decoration: none; }
 .breadcrumbs a:hover { color: var(--color-primary); }

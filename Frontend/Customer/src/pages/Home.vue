@@ -1,4 +1,6 @@
 <script setup>
+import ComboSearchResults from '@/components/combo/ComboSearchResults.vue'
+
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/services/api'
@@ -1315,6 +1317,11 @@ onBeforeUnmount(() => {
         </aside>
 
         <section class="shop-main">
+          <ComboSearchResults
+            v-if="searchQuery"
+            :query="searchQuery"
+          />
+
           <div class="shop-heading">
             <div>
             <h1 v-if="searchQuery">

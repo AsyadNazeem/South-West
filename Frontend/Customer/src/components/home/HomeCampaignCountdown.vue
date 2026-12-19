@@ -873,4 +873,114 @@ onBeforeUnmount(() => {
     box-shadow: none;
 }
 
+
+/* Storefront countdown desktop typography */
+@media (min-width: 901px) {
+    .campaign-countdown.countdown-inline .campaign-heading h2 {
+        font-size: clamp(28px, 3vw, 38px);
+    }
+
+    .countdown-inline .countdown-label {
+        font-size: 12px;
+    }
+
+    .countdown-inline .countdown-unit {
+        min-width: 84px;
+        padding: 12px 14px;
+    }
+
+    .countdown-inline .countdown-unit strong {
+        font-size: clamp(30px, 3vw, 42px);
+    }
+
+    .countdown-inline .countdown-unit span {
+        font-size: 11px;
+    }
+}
+
+
+/* Balanced mobile countdown */
+@media (max-width: 700px) {
+    .campaign-countdown.countdown-docked {
+        min-height: 0;
+        margin: 0;
+    }
+
+    .countdown-docked .countdown-content {
+        width: 100%;
+        min-height: 60px;
+        flex-direction: row;
+        flex-wrap: nowrap;
+        justify-content: space-between;
+        align-items: center;
+        padding: 7px 10px;
+        gap: 8px;
+    }
+
+    .countdown-docked .campaign-heading {
+        flex: 1;
+        min-width: 0;
+        text-align: center;
+        gap: 4px;
+    }
+
+    .countdown-docked .countdown-label {
+        display: block;
+        font-size: 9px;
+        letter-spacing: .1em;
+    }
+
+    .campaign-countdown.countdown-docked
+    .campaign-heading h2 {
+        font-size: clamp(11px, 3.5vw, 15px);
+        line-height: 1.25;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .countdown-docked .countdown-units {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        flex-shrink: 0;
+        width: auto;
+        gap: 4px;
+    }
+
+    .countdown-docked .countdown-unit {
+        display: grid;
+        justify-items: center;
+        min-width: clamp(34px, 12vw, 50px);
+        padding: 6px 3px;
+        gap: 4px;
+        border-radius: 5px;
+    }
+
+    .countdown-docked .countdown-unit strong {
+        font-size: clamp(16px, 4.5vw, 20px);
+        line-height: 1;
+    }
+
+    .countdown-docked .countdown-unit span {
+        font-size: clamp(6px, 1.8vw, 8px);
+        white-space: nowrap;
+        letter-spacing: 0;
+    }
+}
+
+@media (max-width: 350px) {
+    .countdown-docked .countdown-content {
+        padding-inline: 6px;
+        gap: 5px;
+    }
+
+    .countdown-docked .countdown-units {
+        gap: 3px;
+    }
+
+    .countdown-docked .countdown-label {
+        font-size: 8px;
+    }
+}
+
 </style>

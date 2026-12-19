@@ -515,7 +515,7 @@ function summaryDetails(component) {
 
 <style scoped>
 .combo-wizard { display: grid; gap: 12px; color: var(--color-text); }
-.wizard-progress, .wizard-summary, .wizard-notice, .wizard-loading { width: min(1280px, 94%); margin-inline: auto; box-sizing: border-box; }
+.wizard-progress, .wizard-summary, .wizard-notice, .wizard-loading { width: min(var(--container-store, 1440px), 94%); margin-inline: auto; box-sizing: border-box; }
 .muted { margin: 0; color: var(--color-text-muted); font-size: 13px; }
 button:disabled { cursor: not-allowed; opacity: .5; }
 
