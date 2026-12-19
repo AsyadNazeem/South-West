@@ -84,7 +84,7 @@ watch(
 
 <style scoped>
 .similar-products {
-  width: min(1280px, 94%);
+  width: min(var(--container-store, 1440px), 94%);
   margin: 34px auto 0;
 }
 
@@ -111,5 +111,9 @@ watch(
   margin: 7px 0 0;
   color: var(--color-text-muted);
   font-size: 14px;
+}
+
+.similar-products :deep(.product-grid) {
+  --max-cols: 6;
 }
 </style>

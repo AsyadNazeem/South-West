@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import ComboConfigurator from '@/components/combo/ComboConfigurator.vue'
 import NotFound from './NotFound.vue'
+import SimilarOffers from '@/components/combo/SimilarOffers.vue'
 import { cartMode, comboCartRequest } from '@/services/comboCart'
 import { getCombo, comboImageUrl } from '@/services/comboCatalogue'
 import { comboPrice } from '@/utils/comboCatalogue'
@@ -76,6 +77,11 @@ watch([() => route.params.slug, () => route.query.edit, retry], async ([slug, ed
 
     <ComboConfigurator v-else :key="offer.slug + (editLine?.key || '')"
       :offer="offer" :edit-line="editLine" :edit-mode="editMode" />
+
+    <SimilarOffers
+      v-if="state === 'ready' && offer && !editLine"
+      :slug="offer.slug"
+    />
   </main>
 </template>
 
