@@ -344,6 +344,12 @@ app.use('/api/contact-information', contactInformationRoutes);
 app.use('/api/merchant', require('./routes/merchantRoutes'));
 app.use('/api/stock-confirmation', stockConfirmationRoutes);
 app.use('/api/discount-campaigns', discountCampaignRoutes);
+
+app.get(
+    '/api/store/campaign-countdown',
+    require('./controllers/discountCampaignCountdownController')
+        .getFeaturedCountdown
+);
 app.use('/api/campaign-frames', campaignFrameRoutes);
 app.use('/api/store/website-theme', websiteThemeRoutes);
 app.use('/api/website-themes', websiteThemeAdminRoutes);

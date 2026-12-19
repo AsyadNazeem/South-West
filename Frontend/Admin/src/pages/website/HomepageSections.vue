@@ -63,6 +63,7 @@ const descriptions = {
   shop_categories: 'Shop by Category section.',
   shop_brands: 'Shop by Brand section.',
   discount_products: 'Discounted products displayed on the homepage.',
+  combo_offers: 'Featured combo offers displayed on the homepage.',
   top_rated_products: 'Highest-rated products based on customer reviews.',
   promo_banner_1: 'First promotional banner.',
   category_product_rows: 'Product rows grouped by category.',
@@ -70,22 +71,35 @@ const descriptions = {
   just_for_you: 'Recommended products on the homepage.',
 }
 
-function isAdjacentToCategoryRows(index) {
-  const current = sections.value[index]
-  if (!current || current.section_key === 'category_product_rows') return false
+function canInsertSection(section) {
+  return section.section_key !== 'category_product_rows'
+}
 
-  return (
-    sections.value[index - 1]?.section_key === 'category_product_rows' ||
-    sections.value[index + 1]?.section_key === 'category_product_rows'
-  )
+function selectedCategoryPosition(section) {
+  const settings = section.settings || {}
+
+  if (settings.after_category_id != null) {
+    return String(settings.after_category_id)
+  }
+
+  const row = settings.after_category_row
+
+  if (Number.isSafeInteger(row) && categoryRows.value.length) {
+    const category = categoryRows.value[
+      Math.min(row, categoryRows.value.length) - 1
+    ]
+
+    return category ? String(category.id) : ''
+  }
+
+  return ''
 }
 
 function updateRowPosition(section, value) {
-  const row = Number(value)
-
-  section.settings = value !== '' && Number.isInteger(row) && row >= 1 && row <= categoryRows.value.length
-    ? { after_category_row: row }
-    : {}
+  section.settings = value !== '' &&
+    categoryRows.value.some(category => String(category.id) === value)
+      ? { after_category_id: value }
+      : {}
 
   success.value = ''
 }
@@ -107,6 +121,13 @@ function snapshot() {
     ...section,
     settings: { ...section.settings },
   }))
+}
+
+async function refreshHomepageConfiguration() {
+  await Promise.all([
+    loadSections(),
+    loadCategoryRows(),
+  ])
 }
 
 async function loadSections() {
@@ -150,23 +171,10 @@ function moveSection(index, direction) {
     updated[index],
   ]
 
-  sections.value = updated.map((section, position) => {
-    const adjacent =
-      updated[position - 1]?.section_key === 'category_product_rows' ||
-      updated[position + 1]?.section_key === 'category_product_rows'
-
-    return {
-      ...section,
-      sort_order: position,
-      settings: !adjacent
-        ? Object.fromEntries(
-            Object.entries(section.settings || {}).filter(
-              ([key]) => key !== 'after_category_row'
-            )
-          )
-        : section.settings,
-    }
-  })
+  sections.value = updated.map((section, position) => ({
+    ...section,
+    sort_order: position,
+  }))
 
   success.value = ''
 }
@@ -195,12 +203,13 @@ async function saveChanges() {
     title: section.title.trim(),
     is_active: section.is_active,
     sort_order: index,
-    settings: section.section_key !== 'category_product_rows' &&
-      Number.isInteger(section.settings?.after_category_row)
-      ? {
-          after_category_row: section.settings.after_category_row,
-        }
-      : {},
+    settings: section.section_key === 'category_product_rows'
+      ? {}
+      : section.settings?.after_category_id
+        ? { after_category_id: String(section.settings.after_category_id) }
+        : selectedCategoryPosition(section)
+          ? { after_category_id: selectedCategoryPosition(section) }
+          : section.settings || {},
   }))
 
   if (payload.some(section => !section.title)) {
@@ -227,8 +236,7 @@ async function saveChanges() {
 }
 
 onMounted(() => {
-  loadSections()
-  loadCategoryRows()
+  refreshHomepageConfiguration()
 })
 </script>
 
@@ -245,7 +253,7 @@ onMounted(() => {
           class="secondary-button"
           type="button"
           :disabled="loading || saving"
-          @click="loadSections"
+          @click="refreshHomepageConfiguration"
         >
           <RefreshCw :size="16" :class="{ spinning: loading }" />
           Refresh
@@ -345,23 +353,31 @@ onMounted(() => {
             <p>{{ descriptions[section.section_key] || section.section_key }}</p>
 
             <label
-              v-if="isAdjacentToCategoryRows(index)"
+              v-if="canInsertSection(section)"
               class="banner-position-setting"
             >
               <span>Move between category product rows</span>
               <select
                 class="category-row-select"
-                :value="section.settings.after_category_row ?? ''"
+                :value="selectedCategoryPosition(section)"
                 :disabled="!canUpdate || saving || categoryRowsError || !categoryRows.length"
                 @change="updateRowPosition(section, $event.target.value)"
               >
                 <option value="">Normal position</option>
                 <option
-                  v-for="row in categoryRows.length"
-                  :key="row"
-                  :value="row"
+                  v-if="section.settings.after_category_id &&
+                    !categoryRows.some(c => String(c.id) === String(section.settings.after_category_id))"
+                  :value="String(section.settings.after_category_id)"
+                  disabled
                 >
-                  After {{ categoryRows[row - 1]?.name || `Row ${row}` }}
+                  Previously selected category unavailable
+                </option>
+                <option
+                  v-for="category in categoryRows"
+                  :key="category.id"
+                  :value="String(category.id)"
+                >
+                  After {{ category.name }}
                 </option>
               </select>
             </label>

@@ -28,6 +28,7 @@ const DEFAULT_HOMEPAGE_SECTIONS = [
   'shop_categories',
   'shop_brands',
   'discount_products',
+  'combo_offers',
   'top_rated_products',
   'promo_banner_1',
   'category_product_rows',
@@ -65,8 +66,7 @@ function homepageSectionOrder(sectionKey) {
   return section?.sort_order ?? 999
 }
 
-// Only the sections immediately surrounding Category Product Rows
-// can be inserted between its individual product rows.
+// Configured sections can be inserted after any available category.
 const insertedHomepageSections = computed(() => {
   const ordered = [...homepageSections.value].sort(
     (a, b) => a.sort_order - b.sort_order
@@ -85,11 +85,19 @@ const insertedHomepageSections = computed(() => {
     return []
   }
 
-  return ordered.filter((section, index) => {
+  return ordered.filter(section => {
     if (!section.is_active) return false
-    if (Math.abs(index - categoryIndex) !== 1) return false
+    if (section.section_key === 'category_product_rows') return false
 
-    const row = section.settings?.after_category_row
+    const settings = section.settings || {}
+
+    if (settings.after_category_id != null) {
+      return homepageCategories.value.some(
+        category => String(category.id) === String(settings.after_category_id)
+      )
+    }
+
+    const row = settings.after_category_row
 
     return Number.isSafeInteger(row) && row >= 1
   })
@@ -860,6 +868,9 @@ onBeforeUnmount(() => {
       :error="categoryError"
     />
 
+    <div v-if="$route.path === '/'" id="campaign-countdown-inline" />
+
+
     <main
       class="store-container"
       :class="{ 'landing-container': !isProductListing }"
@@ -1146,6 +1157,7 @@ onBeforeUnmount(() => {
           :style="{
             order: Math.min(
               homepageSectionOrder('discount_products'),
+              homepageSectionOrder('combo_offers'),
               homepageSectionOrder('top_rated_products'),
               homepageSectionOrder('promo_banner_1'),
               homepageSectionOrder('category_product_rows'),
@@ -1164,8 +1176,14 @@ onBeforeUnmount(() => {
         </div>
 
         <HomeComboOffers
-          v-if="comboOffersEnabled && catalogReady && activeCategory === 'All Products'"
-          :style="{ order: homepageSectionOrder('discount_products') }"
+          v-if="
+            comboOffersEnabled &&
+            catalogReady &&
+            homepageSectionKeys.includes('combo_offers') &&
+            !isInsertedHomepageSection('combo_offers') &&
+            activeCategory === 'All Products'
+          "
+          :style="{ order: homepageSectionOrder('combo_offers') }"
         />
 
         <div
@@ -1203,8 +1221,17 @@ onBeforeUnmount(() => {
             @vue:beforeUnmount="mountedInsertionTargets = {}"
           >
             <template #inserted-section="{ section }">
-              <HomeInsertedSection
+              <HomeComboOffers
                 v-if="
+                  section.section_key === 'combo_offers' &&
+                  comboOffersEnabled &&
+                  catalogReady &&
+                  activeCategory === 'All Products'
+                "
+              />
+
+              <HomeInsertedSection
+                v-else-if="
                   ['shop_categories', 'shop_brands'].includes(section.section_key) ||
                   (
                     catalogReady &&

@@ -1,4 +1,33 @@
 <script setup>
+import HomeCampaignCountdown from '@/components/home/HomeCampaignCountdown.vue'
+
+const countdownDocked = ref(false)
+
+function updateHeaderScroll() {
+    const inline = document.getElementById(
+        'campaign-countdown-inline'
+    )
+
+    const navigation = document.querySelector(
+        '.site-header .main-header'
+    )
+
+    if (!inline || !navigation) {
+        countdownDocked.value = false
+        return
+    }
+
+    const bannerBottom =
+        inline.getBoundingClientRect().bottom
+
+    const navBottom =
+        navigation.getBoundingClientRect().bottom
+
+    countdownDocked.value =
+        inline.offsetHeight > 0 &&
+        bannerBottom <= navBottom
+}
+
 import { comboCartCount } from '@/services/comboCart'
 import { productPathFor } from '@/utils/productSeo.js'
 import {computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref} from 'vue'
@@ -370,6 +399,9 @@ function handleKeydown(event) {
 }
 
 onMounted(() => {
+  window.addEventListener('scroll', updateHeaderScroll, {
+    passive: true
+  })
   loadCustomer()
 
   // Fires after login/logout in the same browser tab.
@@ -384,6 +416,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('scroll', updateHeaderScroll)
   window.removeEventListener('customer-request-logout', confirmLogout)
   window.removeEventListener('customer-auth-changed', handleAuthChanged)
   window.removeEventListener('storage', handleStorageChange)
@@ -394,7 +427,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <header class="site-header">
+  <header
+    class="site-header"
+  >
 
     <!-- Utility strip -->
     <div class="top-strip">
@@ -662,6 +697,9 @@ onUnmounted(() => {
         </RouterLink>
       </div>
     </div>
+    <HomeCampaignCountdown
+      :docked="countdownDocked"
+    />
   </header>
 
   <!--
@@ -1552,4 +1590,53 @@ onUnmounted(() => {
   width: min(100%, 165px);
 }
 
+
+/* Keep navigation and campaign countdown together. */
+.site-header {
+    position: sticky;
+    top: calc(var(--strip-height) * -1);
+    transition: transform 220ms ease;
+}
+
+.site-header.header-hidden:not(:focus-within) {
+    transform: translateY(-100%);
+}
+
+@media (max-width: 850px) {
+    .site-header {
+        position: sticky;
+        top: calc(var(--strip-height) * -1);
+    }
+}
+
+@media (max-height: 480px) and (orientation: landscape) {
+    .site-header {
+        position: relative;
+        top: 0;
+    }
+
+    .site-header.header-hidden:not(:focus-within) {
+        transform: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .site-header {
+        transition: none;
+    }
+}
+
+/* Navigation remains visible in both scroll directions. */
+.site-header {
+    position: sticky;
+    top: calc(var(--strip-height) * -1);
+    transform: none;
+}
+
+@media (max-width: 850px) {
+    .site-header {
+        position: sticky;
+        top: calc(var(--strip-height) * -1);
+    }
+}
 </style>

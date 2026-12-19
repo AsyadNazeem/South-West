@@ -12,6 +12,9 @@ import {
 import { getCampaignFrames } from '@/api/campaignFrameApi'
 
 import api from '@/api/axios'
+import CampaignCountdownSettings from '@/components/marketing/CampaignCountdownSettings.vue'
+
+const savedCountdownCampaign = ref(null)
 import itemApi from '@/api/itemApi'
 
 const route = useRoute()
@@ -233,8 +236,17 @@ function clearFieldError(field) {
 function toDateInput(value) {
     if (!value) return ''
 
-    // Handles ISO date strings and SQL date/datetime strings.
-    return String(value).slice(0, 10)
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(value))) {
+        return String(value)
+    }
+
+    const date = new Date(value)
+
+    if (!Number.isFinite(date.getTime())) return ''
+
+    return new Date(
+        date.getTime() + 19800000
+    ).toISOString().slice(0, 10)
 }
 
 
@@ -282,6 +294,8 @@ async function loadCampaign() {
     if (!campaign) {
         throw new Error('Campaign not found.')
     }
+
+    savedCountdownCampaign.value = campaign
 
     form.campaign_name = campaign.campaign_name || ''
     form.description = campaign.description || ''
@@ -399,10 +413,10 @@ function validate() {
     if (
         form.start_date &&
         form.end_date &&
-        form.end_date <= form.start_date
+        form.end_date < form.start_date
     ) {
         fieldErrors.end_date =
-            'End date must be later than the start date.'
+            'End date cannot be before the start date.'
     }
 
     if (
@@ -1099,6 +1113,39 @@ function goBack() {
                 </button>
             </footer>
         </form>
+
+        <section
+            v-if="isEdit && savedCountdownCampaign && !loading"
+            class="panel"
+            style="margin-top: 24px"
+        >
+            <div class="panel-heading">
+                <h2>Storefront Countdown</h2>
+                <p>
+                    Configure the featured campaign countdown.
+                </p>
+            </div>
+
+            <div class="panel-body">
+                <CampaignCountdownSettings
+                    :campaign="savedCountdownCampaign"
+                />
+            </div>
+        </section>
+
+        <section
+            v-else-if="!isEdit && !loading"
+            class="panel"
+            style="margin-top: 24px"
+        >
+            <div class="panel-heading">
+                <h2>Storefront Countdown</h2>
+                <p>
+                    Create the campaign first, then open
+                    Edit Campaign to configure its countdown.
+                </p>
+            </div>
+        </section>
     </main>
 </template>
 

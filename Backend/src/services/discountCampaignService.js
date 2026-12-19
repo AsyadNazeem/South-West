@@ -2,22 +2,26 @@
 
 const { Op } = require('sequelize');
 const db = require('../models');
+const {
+    expandCampaignCategories
+} = require('../utils/campaignCategoryHierarchy');
 
 const {
     DiscountCampaign,
     DiscountCampaignItem,
     DiscountCampaignCategory,
     DiscountCampaignBrand,
-    CampaignFrame
+    CampaignFrame,
+    Category
 } = db;
 
 /**
  * Return all campaigns that are active at the supplied time.
  */
 async function getActiveCampaigns(now = new Date(), transaction = undefined) {
-    return DiscountCampaign.findAll({
+    const campaigns = await DiscountCampaign.findAll({
         where: {
-            status: 'active',
+            status: { [Op.in]: ['active', 'scheduled'] },
             start_date: { [Op.lte]: now },
             end_date: { [Op.gte]: now }
         },
@@ -48,6 +52,33 @@ async function getActiveCampaigns(now = new Date(), transaction = undefined) {
         ],
         transaction
     });
+
+    const categoryCampaigns = campaigns.filter(
+        campaign => campaign.target_type === 'category'
+    );
+
+    if (!categoryCampaigns.length) return campaigns;
+
+    const categories = await Category.findAll({
+        attributes: ['id', 'parent_id'],
+        raw: true,
+        transaction
+    });
+
+    for (const campaign of categoryCampaigns) {
+        const expanded = expandCampaignCategories(
+            campaign.campaignCategories || [],
+            categories
+        );
+
+        campaign.campaignCategories = expanded;
+
+        if (typeof campaign.setDataValue === 'function') {
+            campaign.setDataValue('campaignCategories', expanded);
+        }
+    }
+
+    return campaigns;
 }
 
 /**

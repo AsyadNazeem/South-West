@@ -3,6 +3,37 @@
 
 const { Op } = require('sequelize');
 const {
+    normalizeCampaignDates
+} = require('../utils/discountCampaignSchedule');
+
+function campaignCalendarDate(value) {
+    const date = new Date(value);
+
+    return new Date(
+        date.getTime() + 19800000
+    ).toISOString().slice(0, 10);
+}
+
+function resolveCampaignDates(body, existing = null) {
+    const normalized = normalizeCampaignDates(
+        body.start_date,
+        body.end_date
+    );
+
+    if (
+        existing &&
+        campaignCalendarDate(existing.start_date) === body.start_date &&
+        campaignCalendarDate(existing.end_date) === body.end_date
+    ) {
+        return {
+            start_date: existing.start_date,
+            end_date: existing.end_date
+        };
+    }
+
+    return normalized;
+}
+const {
     sequelize,
     DiscountCampaign,
     DiscountCampaignItem,
@@ -151,15 +182,13 @@ const validateCampaignInput = (body, { partial = false } = {}) => {
     }
 
     if (body.start_date !== undefined && body.end_date !== undefined) {
-        const start = new Date(body.start_date);
-        const end = new Date(body.end_date);
-
-        if (
-            Number.isNaN(start.getTime()) ||
-            Number.isNaN(end.getTime()) ||
-            end <= start
-        ) {
-            errors.push('Valid dates are required, and end_date must be after start_date');
+        try {
+            normalizeCampaignDates(
+                body.start_date,
+                body.end_date
+            );
+        } catch (error) {
+            errors.push(error.message);
         }
     }
 
@@ -480,8 +509,7 @@ exports.createCampaign = async (req, res) => {
                 : null,
             visual_frame_enabled: req.body.visual_frame_enabled ?? false,
             visual_priority: Number(req.body.visual_priority ?? 0),
-            start_date: req.body.start_date,
-            end_date: req.body.end_date,
+            ...resolveCampaignDates(req.body),
             status: req.body.status ?? 'draft',
             created_by: getActorId(req),
         }, { transaction });
@@ -580,8 +608,7 @@ exports.updateCampaign = async (req, res) => {
             visual_priority: req.body.visual_priority !== undefined
                 ? Number(req.body.visual_priority)
                 : campaign.visual_priority,
-            start_date: req.body.start_date,
-            end_date: req.body.end_date,
+            ...resolveCampaignDates(req.body, campaign),
             status: req.body.status ?? campaign.status,
         }, { transaction });
 

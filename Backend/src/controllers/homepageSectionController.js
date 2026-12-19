@@ -1,26 +1,29 @@
 'use strict';
 
-const { sequelize, HomepageSection } = require('../models');
-
-const ALLOWED_KEYS = [
-    'hero_banner',
-    'shopping_benefits',
-    'shop_categories',
-    'shop_brands',
-    'discount_products',
-    'top_rated_products',
-    'promo_banner_1',
-    'category_product_rows',
-    'promo_banner_2',
-    'just_for_you',
-];
-
-const ALLOWED_KEY_SET = new Set(ALLOWED_KEYS);
+const { sequelize, HomepageSection, Category } = require('../models');
 
 const order = [
     ['sort_order', 'ASC'],
     ['id', 'ASC'],
 ];
+
+const normalizeSettings = settings => {
+    let value = settings;
+
+    if (typeof value === 'string') {
+        try {
+            value = JSON.parse(value);
+        } catch {
+            return {};
+        }
+    }
+
+    return value &&
+        typeof value === 'object' &&
+        !Array.isArray(value)
+        ? value
+        : {};
+};
 
 const serialize = section => {
     const value = section.get({ plain: true });
@@ -30,7 +33,7 @@ const serialize = section => {
         title: value.title,
         is_active: Boolean(value.is_active),
         sort_order: value.sort_order,
-        settings: value.settings || {},
+        settings: normalizeSettings(value.settings),
     };
 };
 
@@ -44,10 +47,12 @@ const getPublicSections = async (req, res) => {
             data: sections.map(serialize),
             combo_offers_enabled:
                 res.locals.comboOffersEnabled === true ||
-                await require('../services/comboCheckoutGate')
-                    .applicationComboEnabled(
-                        require('../models').sequelize
-                    ),
+                (
+                    process.env.NODE_ENV === 'development' &&
+                    process.env.COMBO_LOCAL_TEST === '1' &&
+                    await require('../services/comboInventory')
+                        .enabled(require('../models').sequelize)
+                ),
         });
     } catch (error) {
         console.error('Failed to load public homepage sections:', error);
@@ -78,9 +83,10 @@ const updateSections = async (req, res) => {
     const submitted = req.body?.sections;
 
     if (!Array.isArray(submitted) ||
-        submitted.length !== ALLOWED_KEYS.length) {
+        submitted.length === 0 ||
+        submitted.length > 200) {
         return res.status(400).json({
-            message: 'All ten homepage sections are required',
+            message: 'A valid homepage section configuration is required',
         });
     }
 
@@ -104,7 +110,8 @@ const updateSections = async (req, res) => {
             settings,
         } = section;
 
-        if (!ALLOWED_KEY_SET.has(section_key) ||
+        if (typeof section_key !== 'string' ||
+            !/^[a-z][a-z0-9_]{0,99}$/.test(section_key) ||
             seenKeys.has(section_key)) {
             return res.status(400).json({
                 message: 'Invalid or duplicate section key',
@@ -129,7 +136,7 @@ const updateSections = async (req, res) => {
 
         if (!Number.isInteger(sort_order) ||
             sort_order < 0 ||
-            sort_order >= ALLOWED_KEYS.length ||
+            sort_order >= submitted.length ||
             seenOrders.has(sort_order)) {
             return res.status(400).json({
                 message: `Invalid display order for ${section_key}`,
@@ -150,10 +157,19 @@ const updateSections = async (req, res) => {
         const allowedSettings =
             section_key === 'category_product_rows'
                 ? []
-                : ['after_category_row'];
+                : ['after_category_row', 'after_category_id'];
 
         if (settings !== undefined) {
             const keys = Object.keys(settings);
+
+            if (settings.after_category_id !== undefined &&
+                (typeof settings.after_category_id !== 'string' ||
+                 !/^[1-9][0-9]{0,19}$/.test(settings.after_category_id) ||
+                 settings.after_category_row !== undefined)) {
+                return res.status(400).json({
+                    message: 'Invalid category placement',
+                });
+            }
 
             if (keys.some(key => !allowedSettings.includes(key))) {
                 return res.status(400).json({
@@ -172,16 +188,6 @@ const updateSections = async (req, res) => {
         }
     }
 
-    const categorySection = submitted.find(
-        section => section.section_key === 'category_product_rows'
-    );
-
-    const categoryOrder = categorySection.sort_order;
-
-    const isAdjacentToCategoryRows = section =>
-        section.section_key !== 'category_product_rows' &&
-        Math.abs(section.sort_order - categoryOrder) === 1;
-
     try {
         await sequelize.transaction(async transaction => {
             const existing = await HomepageSection.findAll({
@@ -193,13 +199,42 @@ const updateSections = async (req, res) => {
                 existing.map(section => section.section_key)
             );
 
-            if (existing.length !== ALLOWED_KEYS.length ||
-                ALLOWED_KEYS.some(key => !existingKeys.has(key))) {
+            if (existing.length !== submitted.length ||
+                submitted.some(section =>
+                    !existingKeys.has(section.section_key)
+                )) {
                 const error = new Error(
                     'Homepage section configuration is incomplete'
                 );
                 error.status = 409;
                 throw error;
+            }
+
+            const previousSettings = new Map(
+                existing.map(section => [
+                    section.section_key,
+                    normalizeSettings(section.settings),
+                ])
+            );
+
+            for (const section of submitted) {
+                const categoryId = section.settings?.after_category_id;
+
+                if (categoryId !== undefined &&
+                    String(previousSettings.get(section.section_key)?.after_category_id) !== categoryId) {
+                    const category = await Category.findByPk(categoryId, {
+                        attributes: ['id'],
+                        transaction,
+                    });
+
+                    if (!category) {
+                        const error = new Error(
+                            'Selected homepage category no longer exists'
+                        );
+                        error.status = 409;
+                        throw error;
+                    }
+                }
             }
 
             for (const section of submitted) {
@@ -208,13 +243,7 @@ const updateSections = async (req, res) => {
                         title: section.title.trim(),
                         is_active: section.is_active,
                         sort_order: section.sort_order,
-                        settings: isAdjacentToCategoryRows(section) &&
-                            section.settings?.after_category_row !== undefined
-                            ? {
-                                after_category_row:
-                                    section.settings.after_category_row,
-                            }
-                            : {},
+                        settings: section.settings || {},
                     },
                     {
                         where: { section_key: section.section_key },

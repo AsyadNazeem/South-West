@@ -104,12 +104,38 @@ module.exports = (sequelize, DataTypes) => {
                 allowNull: false,
                 defaultValue: 0
             },
+
+            countdown_background_url: {
+                type: DataTypes.STRING(500),
+                allowNull: true,
+                defaultValue: null
+            },
+
+            countdown_overlay_opacity: {
+                type: DataTypes.INTEGER.UNSIGNED,
+                allowNull: false,
+                defaultValue: 45,
+                validate: {
+                    min: 30,
+                    max: 80
+                }
+            },
+
+            countdown_featured_slot: {
+                type: DataTypes.INTEGER.UNSIGNED,
+                allowNull: true,
+                defaultValue: null,
+                validate: {
+                    isIn: [[1]]
+                }
+            },
+
             start_date: {
-                type: DataTypes.DATE,
+                type: DataTypes.DATE(3),
                 allowNull: false
             },
             end_date: {
-                type: DataTypes.DATE,
+                type: DataTypes.DATE(3),
                 allowNull: false
             },
             status: {

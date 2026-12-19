@@ -48,6 +48,11 @@ const isStandaloneAuthPage = () => [
   <RouteProgress />
   <SiteHeader v-if="!isStandaloneAuthPage()" />
 
+  <div
+    v-if="!isStandaloneAuthPage() && route.path !== '/'"
+    id="campaign-countdown-inline"
+  />
+
   <RouterView />
   <div v-if="themeSlug === 'ramadan' && !isStandaloneAuthPage()" class="ramadan-ambient" aria-hidden="true">
     <i v-for="n in 6" :key="n" />
@@ -63,3 +68,10 @@ const isStandaloneAuthPage = () => [
   <AppFooter v-if="!isStandaloneAuthPage()" />
 
 </template>
+
+<style>
+#campaign-countdown-inline:not(:empty) {
+    width: min(var(--container-store, 1440px), 94%);
+    margin: 12px auto 16px;
+}
+</style>
