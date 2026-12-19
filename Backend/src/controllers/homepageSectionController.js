@@ -47,12 +47,10 @@ const getPublicSections = async (req, res) => {
             data: sections.map(serialize),
             combo_offers_enabled:
                 res.locals.comboOffersEnabled === true ||
-                (
-                    process.env.NODE_ENV === 'development' &&
-                    process.env.COMBO_LOCAL_TEST === '1' &&
-                    await require('../services/comboInventory')
-                        .enabled(require('../models').sequelize)
-                ),
+                await require('../services/comboCheckoutGate')
+                    .applicationComboEnabled(
+                        require('../models').sequelize
+                    ),
         });
     } catch (error) {
         console.error('Failed to load public homepage sections:', error);
