@@ -224,6 +224,29 @@ async function main() {
             sha256: feed.sha256
         }));
 
+
+        const {
+            publishDirectMetaCatalogFeed
+        } = require('../src/services/metaCatalogDirectFeed');
+
+        const direct = await publishDirectMetaCatalogFeed({
+            source: path.join(
+                actualUploadRoot,
+                'meta-catalog/products.csv'
+            ),
+            directory: '/home/southwes/public_html/api/feeds',
+            expectedSha256: feed.sha256
+        });
+
+        console.log(JSON.stringify({
+            event: 'meta_catalog_direct_feed_published',
+            timestamp: new Date().toISOString(),
+            success: true,
+            bytes: direct.bytes,
+            sha256: direct.sha256,
+            expiry: direct.deadline
+        }));
+
     } finally {
         await sequelize.close();
     }
