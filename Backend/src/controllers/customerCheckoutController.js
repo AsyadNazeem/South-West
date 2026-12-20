@@ -1733,6 +1733,13 @@ await OrderPromotion.create({
 
         await transaction.commit();
 
+        let metaPurchaseEventId;
+        try {
+            metaPurchaseEventId = await require('../services/metaPurchase').enqueuePurchase(
+                sequelize, req, order, payment_method, preparedItems, combos
+            );
+        } catch { /* Optional tracking cannot affect the committed order. */ }
+
         try {
             if (payment_method !== 'card' && !sandboxEmailsDisabled()) {
             const customer = db.Customer?.findByPk
@@ -1819,6 +1826,7 @@ await OrderPromotion.create({
                 total_amount: totalAmount,
                 currency: CURRENCY
             },
+            ...(metaPurchaseEventId && { meta_purchase_event_id: metaPurchaseEventId }),
             payment: {
                 method: payment_method,
                 status: 'unpaid',

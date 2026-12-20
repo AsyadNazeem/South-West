@@ -1928,6 +1928,13 @@ async function checkoutGuest(req, res) {
         await transaction.commit();
         transaction = null;
 
+        let metaPurchaseEventId;
+        try {
+            metaPurchaseEventId = await require('../services/metaPurchase').enqueuePurchase(
+                sequelize, req, order, paymentMethod, preparedItems, combos
+            );
+        } catch { /* Optional tracking cannot affect the committed order. */ }
+
         try {
             if (paymentMethod !== 'card' && !sandboxEmailsDisabled()) {
             const { getOrderEmailImages } =
@@ -1997,6 +2004,7 @@ async function checkoutGuest(req, res) {
                 payment,
                 normal_delivery_amount: deliveryPricing.normalDeliveryCharge,
                 additional_shipping_amount: deliveryPricing.additionalShippingAmount,
+                ...(metaPurchaseEventId && { meta_purchase_event_id: metaPurchaseEventId }),
                 replayed: false
             }
         });

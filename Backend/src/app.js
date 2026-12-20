@@ -195,6 +195,7 @@ app.use(cors({
     'Content-Type',
     'Authorization',
     'Idempotency-Key',
+    'X-Meta-Advertising-Grant',
     'X-Guest-Checkout-Token',
     'X-Gateway-Recovery-Token',
     'X-User-Activity-At'
@@ -233,6 +234,9 @@ app.use("/api/customers", customerRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/roles', roleRoutes);
 app.use("/api/customers", customerAddressRoutes);
+const metaPurchase = require('./services/metaPurchase');
+metaPurchase.consentRoutes(app, sequelize);
+
 app.use('/api/postcodes', require('./routes/postcodeRoutes'));
 app.use("/api/delivery-districts", deliveryDistrictRoutes);
 app.use("/api/delivery-areas", deliveryAreaRoutes);

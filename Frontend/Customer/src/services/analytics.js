@@ -99,14 +99,124 @@ export function metaAllowed() {
   return !isPrivateAnalyticsDocument && Boolean(configuredPixel()) && advertisingConsent().startsWith('accepted:')
 }
 
+let activeServerGrant
+let registrationChoice
+let registrationAttempts = 0
+let registrationTimer
+let registrationInFlight
+let registrationNeedsChoice
+const revokePrefix = 'southwestMetaRevoke:'
+const revocations = new Set()
+
+async function updateServerAdvertisingGrant(choice, accepted) {
+  const grant = choice.slice('accepted:'.length)
+  if ((accepted && !configuredPixel()) || globalThis.location?.origin !== 'https://southwest.lk' ||
+      !/^[a-f0-9-]{36}:\d{13}$/i.test(grant)) return { terminal: true }
+  try {
+    const api = new URL(import.meta.env.VITE_API_URL)
+    if (api.origin !== 'https://api.southwest.lk' || api.pathname.replace(/\/$/, '') !== '/api') return { terminal: true }
+    const response = await fetch(new URL('/api/meta-advertising-consent', api), {
+      method: 'POST', credentials: 'omit', redirect: 'error', keepalive: !accepted,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ grant, accepted }),
+      signal: AbortSignal.timeout(1500),
+    })
+    if (!accepted && [204, 400].includes(response.status)) return { terminal: true }
+    if (accepted && response.ok) {
+      const expiresAt = Date.parse((await response.json()).expiresAt)
+      if (expiresAt > Date.now()) return { grant, expiresAt }
+    }
+    return { needsChoice: accepted && response.status === 409, terminal: response.status >= 400 && response.status < 500 && response.status !== 429 }
+  } catch {
+    return { terminal: false }
+  }
+}
+
+async function revokeAdvertisingGrant(choice) {
+  if (!choice?.startsWith('accepted:') || revocations.has(choice)) return
+  const storage = getStorage('localStorage')
+  const key = revokePrefix + choice
+  try { storage?.setItem(key, '1') } catch { /* Retry in this tab when possible. */ }
+  revocations.add(choice)
+  try {
+    for (const delay of [0, 1000, 4000, 16000]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+      if ((await updateServerAdvertisingGrant(choice, false)).terminal) {
+        try { storage?.removeItem(key) } catch { /* Storage may be unavailable. */ }
+        break
+      }
+    }
+  } finally {
+    revocations.delete(choice)
+  }
+}
+
+function retryPendingRevocations() {
+  const storage = getStorage('localStorage')
+  try {
+    for (const key of Object.keys(storage ?? {})) {
+      if (key.startsWith(revokePrefix)) void revokeAdvertisingGrant(key.slice(revokePrefix.length))
+    }
+  } catch { /* Storage may be unavailable. */ }
+}
+
+function refreshServerAdvertisingGrant() {
+  const choice = advertisingConsent()
+  if (choice !== registrationChoice) {
+    clearTimeout(registrationTimer)
+    registrationTimer = undefined
+    registrationChoice = choice
+    registrationAttempts = 0
+    registrationNeedsChoice = false
+    activeServerGrant = undefined
+  }
+  if (!metaAllowed() || registrationTimer || registrationInFlight === choice || registrationAttempts >= 5) return
+  if (activeServerGrant?.expiresAt > Date.now() + 60 * 60 * 1000) return
+  registrationInFlight = choice
+  void updateServerAdvertisingGrant(choice, true).then(result => {
+    if (registrationInFlight === choice) registrationInFlight = undefined
+    if (choice !== advertisingConsent() || !metaAllowed()) return
+    if (result.grant) {
+      activeServerGrant = result
+      registrationAttempts = 0
+    } else {
+      registrationNeedsChoice = Boolean(result.needsChoice)
+      registrationAttempts = result.terminal ? 5 : registrationAttempts + 1
+    }
+    if (registrationAttempts >= 5) return
+    const delay = result.grant
+      ? Math.max(1000, Math.min(
+          result.expiresAt - Date.now(),
+          Math.max(60 * 60 * 1000, result.expiresAt - Date.now() - 60 * 60 * 1000)
+        ))
+      : Math.min(30000, 1000 * 2 ** (registrationAttempts - 1))
+    registrationTimer = setTimeout(() => {
+      registrationTimer = undefined
+      refreshServerAdvertisingGrant()
+    }, delay)
+    registrationTimer.unref?.()
+  })
+}
+
+export function purchaseAdvertisingHeaders(choice) {
+  return metaAllowed() && choice === advertisingConsent() &&
+    activeServerGrant?.grant === choice.slice('accepted:'.length) && activeServerGrant.expiresAt > Date.now()
+    ? { 'X-Meta-Advertising-Grant': activeServerGrant.grant } : {}
+}
+
 export function setCookiePreferences(analytics, advertising) {
   try {
     const storage = getStorage('localStorage')
     const previous = advertisingConsent()
+    const issuedAt = Number(previous.split(':')[2])
+    const reusable = /^accepted:[a-f0-9-]{36}:\d{13}$/i.test(previous) &&
+      Date.now() < issuedAt + 30 * 24 * 60 * 60 * 1000 &&
+      !(registrationChoice === previous && registrationNeedsChoice)
     const choice = advertising
-      ? (previous.startsWith('accepted:') ? previous : 'accepted:' + globalThis.crypto.randomUUID())
+      ? (reusable ? previous : 'accepted:' + globalThis.crypto.randomUUID() + ':' + Date.now())
       : 'rejected'
     storage?.setItem(ADVERTISING_KEY, choice)
+    if (previous !== choice) void revokeAdvertisingGrant(previous)
   } catch { /* Optional tracking fails closed. */ }
   setAnalyticsConsent(analytics)
   syncConsent()
@@ -118,16 +228,23 @@ export function syncConsent() {
       updateGoogleConsent('denied')
       try { getStorage('sessionStorage')?.removeItem(CAMPAIGN_KEY) } catch { /* Storage may be unavailable. */ }
     } else updateGoogleConsent('granted')
-    if (!metaAllowed()) {
-      stopMetaPixel()
-    }
+    refreshServerAdvertisingGrant()
+    if (!metaAllowed()) stopMetaPixel()
     if (currentPage) trackPageView(currentPage)
   } catch { /* A provider must never interrupt the storefront. */ }
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener?.('pageshow', syncConsent)
+  const resume = () => {
+    retryPendingRevocations()
+    syncConsent()
+  }
+  window.addEventListener?.('pageshow', resume)
+  window.addEventListener?.('online', resume)
   window.addEventListener?.('storage', event => {
+    if (event.key === ADVERTISING_KEY && event.oldValue !== advertisingConsent()) {
+      void revokeAdvertisingGrant(event.oldValue)
+    }
     if (!event.key || [CONSENT_KEY, ADVERTISING_KEY].includes(event.key)) syncConsent()
   })
 }
@@ -149,13 +266,13 @@ export function trackSearch(term) {
   return sendMetaEvent('Search', {}, metaAllowed)
 }
 
-export function trackMetaOnce(name, identity, items, value, persistent = false) {
+export function trackMetaOnce(name, identity, items, value, persistent = false, sharedEventId) {
   if (!metaAllowed() || !identity) return false
   const key = analyticsStorageKey('southwestMetaQueued', name, identity)
   const storage = getStorage(persistent ? 'localStorage' : 'sessionStorage')
   try {
     if (!storage || storage.getItem(key)) return false
-    const eventId = name === 'Purchase' ? globalThis.crypto?.randomUUID?.() : undefined
+    const eventId = name === 'Purchase' ? (sharedEventId || globalThis.crypto?.randomUUID?.()) : undefined
     storage.setItem(key, 'reserved')
     if (!trackMetaCommerce(name, items, value, eventId)) {
       storage.removeItem(key)
@@ -292,6 +409,7 @@ function safeCampaignValue(value, key) {
 
 export function trackPageView(route) {
   currentPage = route
+  refreshServerAdvertisingGrant()
   const pagePath = String(route?.path || '')
   if (pagePath !== lastPagePath) {
     lastPagePath = pagePath
@@ -388,7 +506,7 @@ export function metaComboItem(combo, quantity, price) {
 
 const CARD_INTENT_MAX_AGE = 24 * 60 * 60 * 1000
 
-export function rememberCardPurchase(orderId, items, consentAtSubmission) {
+export function rememberCardPurchase(orderId, items, consentAtSubmission, eventId) {
   if (!orderId || !metaAllowed() || consentAtSubmission !== advertisingConsent() || !metaCommerce(items)) return
   try {
     const storage = getStorage('localStorage')
@@ -398,6 +516,7 @@ export function rememberCardPurchase(orderId, items, consentAtSubmission) {
         expires: Date.now() + CARD_INTENT_MAX_AGE,
         consent: consentAtSubmission,
         items,
+        eventId,
       }))
     }
   } catch { /* Payment must proceed even without analytics storage. */ }
@@ -416,7 +535,7 @@ export function trackVerifiedCardPurchase(status) {
       storage.removeItem(key)
       return false
     }
-    const queued = trackMetaOnce('Purchase', status.orderId, intent.items, status.receipt.amount, true)
+    const queued = trackMetaOnce('Purchase', status.orderId, intent.items, status.receipt.amount, true, intent.eventId)
     if (queued) storage.removeItem(key)
     return queued
   } catch {

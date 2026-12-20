@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 const analyticsUrl = new URL('../src/services/analytics.js', import.meta.url)
 const structuredUrl = new URL('../src/utils/structuredData.js', import.meta.url)
 
-async function loadAnalyticsModule(pixelEnv) {
+async function loadAnalyticsModule(pixelEnv, apiUrl) {
   const directory = await mkdtemp(join(tmpdir(), 'southwest-analytics-'))
   const source = await readFile(analyticsUrl, 'utf8')
   const pixelUrl = new URL('../src/services/metaPixel.js', import.meta.url)
@@ -18,7 +18,7 @@ async function loadAnalyticsModule(pixelEnv) {
     await writeFile(mockPath, pixel.replace('env = import.meta.env', `env = ${JSON.stringify(pixelEnv)}`))
     pixelUrl.href = pathToFileURL(mockPath).href
   }
-  const testSource = source.replace('./metaPixel.js', pixelUrl.href).replace('../utils/shopPagination.js', new URL('../src/utils/shopPagination.js', import.meta.url).href).replace('import.meta.env?.VITE_GA_MEASUREMENT_ID', "'G-TEST123'")
+  const testSource = source.replace('import.meta.env.VITE_API_URL', JSON.stringify(apiUrl ?? '')).replace('./metaPixel.js', pixelUrl.href).replace('../utils/shopPagination.js', new URL('../src/utils/shopPagination.js', import.meta.url).href).replace('import.meta.env?.VITE_GA_MEASUREMENT_ID', "'G-TEST123'")
   const modulePath = join(directory, 'analytics.mjs')
   await writeFile(modulePath, testSource)
   try {
@@ -403,4 +403,58 @@ test('Google campaign storage begins only with analytics consent and clears on r
   assert.deepEqual(JSON.parse(storage.getItem('southwestCampaign')), { utm_source: 'launch' })
   analytics.setCookiePreferences(false, false)
   assert.equal(storage.getItem('southwestCampaign'), null)
+})
+
+test('browser COD and card Purchase preserve the backend event ID', async () => {
+  installBrowserStorage()
+  const { frames, messages } = installPixelBrowser()
+  const analytics = await loadAnalyticsModule(productionPixelEnv)
+  analytics.setCookiePreferences(false, true)
+  const items = [{ meta_id: 'sw-v-18', price: 80, quantity: 1 }]
+  const codId = '123e4567-e89b-42d3-a456-426614174000'
+  const cardId = '123e4567-e89b-42d3-a456-426614174001'
+  assert.equal(analytics.trackMetaOnce('Purchase', 'cod-order', items, 80, true, codId), true)
+  analytics.rememberCardPurchase('card-order', items, analytics.advertisingConsent(), cardId)
+  assert.equal(analytics.trackVerifiedCardPurchase({
+    orderId: 'card-order', gatewayStatus: 'confirmed', paymentStatus: 'paid', orderPaymentStatus: 'paid',
+    receipt: { currency: 'LKR', amount: '80.00' },
+  }), true)
+  frames[0].load()
+  assert.deepEqual(messages.map(message => [message.name, message.eventId]), [['Purchase', codId], ['Purchase', cardId]])
+})
+
+test('temporary grant failure retries and cross-tab withdrawal clears authorization', async t => {
+  const { storage } = installBrowserStorage()
+  installPixelBrowser()
+  const listeners = new Map()
+  window.addEventListener = (name, handler) => listeners.set(name, handler)
+  let accepted = 0
+  let revoked = 0
+  let resolveRevoke
+  const revokedRequest = new Promise(resolve => { resolveRevoke = resolve })
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const request = JSON.parse(options.body)
+    if (!request.accepted) {
+      revoked++
+      resolveRevoke()
+      return new Response(null, { status: 204 })
+    }
+    accepted++
+    return accepted === 1 ? new Response(null, { status: 503 })
+      : Response.json({ expiresAt: new Date(Date.now() + 23 * 60 * 60 * 1000).toISOString() })
+  })
+  const analytics = await loadAnalyticsModule(productionPixelEnv, 'https://api.southwest.lk/api')
+  analytics.setCookiePreferences(false, true)
+  const choice = analytics.advertisingConsent()
+  assert.deepEqual(analytics.purchaseAdvertisingHeaders(choice), {})
+  for (let i = 0; i < 40 && !Object.keys(analytics.purchaseAdvertisingHeaders(choice)).length; i++) {
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  assert.equal(accepted, 2)
+  assert.equal(analytics.purchaseAdvertisingHeaders(choice)['X-Meta-Advertising-Grant'], choice.slice(9))
+  storage.setItem('southwestAdvertisingConsent', 'rejected')
+  listeners.get('storage')({ key: 'southwestAdvertisingConsent', oldValue: choice })
+  assert.deepEqual(analytics.purchaseAdvertisingHeaders(choice), {})
+  await revokedRequest
+  assert.equal(revoked, 1)
 })

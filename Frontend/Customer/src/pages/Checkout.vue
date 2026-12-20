@@ -11,7 +11,7 @@ import api from '@/services/api'
 import { createPaymentFlow } from '@/services/gatewayPaymentFlow.js'
 import { GATEWAY_CUSTOMER_ENABLED, STAGING_GATEWAY, LOCAL_SANDBOX_GATEWAY, PRODUCTION_GATEWAY, readCardAvailability } from '@/services/gatewayPayment.js'
 import {
-  advertisingConsent, analyticsItem, metaComboItem, metaProductItem, rememberCardPurchase,
+  advertisingConsent, analyticsItem, metaComboItem, metaProductItem, purchaseAdvertisingHeaders, rememberCardPurchase,
   trackEventOncePerSession, trackMetaOnce, trackPurchaseOnce, trackVerifiedCardPurchase,
 } from '@/services/analytics'
 import CheckoutAddressForm from '@/components/CheckoutAddressForm.vue'
@@ -1075,6 +1075,8 @@ async function placeOrder(confirmedStockKey = '') {
       return
     }
 
+    const advertisingHeaders = purchaseAdvertisingHeaders(consentAtSubmission)
+
     // Capture the same quote sent to the order endpoint, after any awaited
     // availability check. The backend validates that fingerprint on creation.
     try {
@@ -1130,6 +1132,7 @@ billing_address: billingSameAsShipping.value
         ...guestHeaders(),
         headers: {
           ...guestHeaders().headers,
+          ...advertisingHeaders,
           'Idempotency-Key': idempotencyKey.value
         }
       })
@@ -1173,6 +1176,7 @@ const payload = {
 
       response = await api.post('/customer-checkout', payload, {
         headers: {
+          ...advertisingHeaders,
           'Idempotency-Key': idempotencyKey.value
         }
       })
@@ -1232,14 +1236,15 @@ const payload = {
         return analyticsItem(product, item.quantity || item.qty || 1)
       }).filter(item => item.item_id && item.quantity > 0)
       const total = Number(order.value.total_amount)
+      const eventId = responseData?.meta_purchase_event_id
       const confirmedMethod = createdOrder.payment_method ?? responseData?.payment?.method ??
         responseData?.payment?.payment_method
       if (response.status === 201 && consentAtSubmission === advertisingConsent()) {
         if (confirmedMethod === 'card') {
-          rememberCardPurchase(createdOrder.id, submittedMetaItems, consentAtSubmission)
+          rememberCardPurchase(createdOrder.id, submittedMetaItems, consentAtSubmission, eventId)
         } else if (confirmedMethod === 'cash' && paymentMethod.value?.value === 'cash' &&
             createdOrder.total_amount != null) {
-          trackMetaOnce('Purchase', createdOrder.id, submittedMetaItems, createdOrder.total_amount, true)
+          trackMetaOnce('Purchase', createdOrder.id, submittedMetaItems, createdOrder.total_amount, true, eventId)
         }
       }
       // Card purchase analytics must wait for verified settlement.
