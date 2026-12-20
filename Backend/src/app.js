@@ -346,6 +346,12 @@ app.use('/api/faqs', faqRoutes);
 app.use('/api/store/contact-information', publicContactInformationRoutes);
 app.use('/api/contact-information', contactInformationRoutes);
 app.use('/api/merchant', require('./routes/merchantRoutes'));
+
+// Meta Commerce Manager catalog feed.
+if (process.env.META_CATALOG_FEED_ENABLED === 'true') {
+    app.use('/api/feeds', require('./routes/metaCatalogRoutes'));
+}
+
 app.use('/api/stock-confirmation', stockConfirmationRoutes);
 app.use('/api/discount-campaigns', discountCampaignRoutes);
 
