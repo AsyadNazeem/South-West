@@ -79,3 +79,133 @@ test('isolated outbox errors retain an opaque event ID for both normal and combo
         assert.match(id, /^[a-f0-9-]{36}$/);
     }
 });
+
+
+const {
+    externalId,
+    policyAcceptsGrant,
+    matchingDataAllowed
+} = require('../services/metaPurchase');
+
+const restrictedEnv = {
+    ...env,
+    META_CAPI_MATCHING_POLICY: 'external_id_ua',
+    META_CAPI_TRUSTED_PROXY_IP: ''
+};
+
+function restrictedGrant() {
+    return '123e4567-e89b-82d3-a456-426614174000:' + Date.now();
+}
+
+test('restricted configuration requires no trusted proxy', () => {
+    assert.ok(configuration(restrictedEnv));
+    assert.equal(
+        configuration(restrictedEnv).matchingPolicy,
+        'external_id_ua'
+    );
+
+    assert.equal(configuration({
+        ...restrictedEnv,
+        META_CAPI_MATCHING_POLICY: 'ip_ua'
+    }), null);
+});
+
+test('restricted matching requires renewed advertising consent', () => {
+    const grant = restrictedGrant();
+    const legacy = grant.replace('-82d3-', '-42d3-');
+
+    assert.equal(policyAcceptsGrant('external_id_ua', grant), true);
+    assert.equal(policyAcceptsGrant('external_id_ua', legacy), false);
+    assert.equal(policyAcceptsGrant('ip_ua', grant), false);
+    assert.equal(policyAcceptsGrant('ip_ua', legacy), true);
+});
+
+test('external identifiers use deterministic domain-separated hashing', () => {
+    const grant = restrictedGrant();
+
+    const expected = require('node:crypto')
+        .createHash('sha256')
+        .update('southwest-meta-external-id-v1:' + grant)
+        .digest('hex');
+
+    assert.equal(externalId(grant), expected);
+    assert.match(expected, /^[a-f0-9]{64}$/);
+});
+
+test('restricted payload does not inspect IP or proxy headers', () => {
+    const grant = restrictedGrant();
+
+    const req = {
+        get socket() {
+            throw new Error('IP inspection forbidden');
+        },
+        get(key) {
+            assert.equal(key, 'user-agent');
+            return 'FixtureBrowser';
+        }
+    };
+
+    const payload = purchasePayload(
+        { total_amount: 6000 },
+        [{ variantId: 174, quantity: 1, lineTotal: 6000 }],
+        null,
+        req,
+        '',
+        'external_id_ua',
+        grant
+    );
+
+    assert.deepEqual(payload.user_data, {
+        external_id: [externalId(grant)],
+        client_user_agent: 'FixtureBrowser'
+    });
+
+    assert.equal(payload.custom_data.value, 6000);
+    assert.deepEqual(payload.custom_data.content_ids, ['sw-v-174']);
+    assert.equal(JSON.stringify(payload).includes(grant), false);
+});
+
+test('restricted worker rejects legacy IP and unexpected matching fields', () => {
+    const grant = restrictedGrant();
+
+    const valid = {
+        external_id: [externalId(grant)],
+        client_user_agent: 'FixtureBrowser'
+    };
+
+    assert.equal(
+        matchingDataAllowed(valid, 'external_id_ua', grant), true
+    );
+
+    for (const data of [
+        { ...valid, client_ip_address: '192.0.2.1' },
+        { ...valid, em: ['unexpected'] },
+        { ...valid, ph: ['unexpected'] },
+        { ...valid, external_id: ['incorrect'] },
+        { client_ip_address: '192.0.2.1', client_user_agent: 'Fixture' }
+    ]) {
+        assert.equal(
+            matchingDataAllowed(data, 'external_id_ua', grant),
+            false
+        );
+    }
+});
+
+test('restricted checkout rejects legacy consent before database access', async () => {
+    const grant = restrictedGrant().replace('-82d3-', '-42d3-');
+
+    const db = new Proxy({}, {
+        get() { throw new Error('Unexpected database access'); }
+    });
+
+    const req = {
+        get: key => ({
+            origin: 'https://southwest.lk',
+            'x-meta-advertising-grant': grant
+        })[key]
+    };
+
+    assert.equal(await enqueuePurchase(
+        db, req, {}, 'cash', [], null, restrictedEnv
+    ), undefined);
+});

@@ -29,7 +29,7 @@ const page = {
     },
     {
       title: 'Optional analytics and advertising',
-      text: 'With analytics consent, Google Tag Manager helps us measure storefront visits and shopping activity. With separate advertising consent, Meta Pixel helps us measure advertising performance. These services may receive browser or device information and details about shopping activity, including public catalogue identifiers, quantities, currency and order value. We store cookie preferences and use browser storage to limit repeated conversion events. Use Cookie settings to change either choice at any time. Essential store and checkout features remain available regardless of your choice.',
+      text: 'With analytics consent, Google Tag Manager helps us measure storefront visits and shopping activity. With separate advertising consent, Meta Pixel and, when enabled, server-side Conversions API measurement help us measure advertising performance and purchases. Restricted measurement uses a random identifier created for your advertising consent and a hashed version of that identifier is shared with Meta. Meta may also receive browser information and relevant shopping activity, such as public product identifiers, quantities, currency and order value. Restricted server-side matching excludes your IP address, name, contact details, account identifiers and the original consent credential. You can change or withdraw advertising consent at any time through Cookie settings. Withdrawal does not retract events already sent. Essential store and checkout features remain available regardless of your choice.',
     },
     {
       title: '6. Information Sharing',

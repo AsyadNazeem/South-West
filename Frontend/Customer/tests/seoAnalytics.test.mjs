@@ -8,6 +8,12 @@ import { pathToFileURL } from 'node:url'
 const analyticsUrl = new URL('../src/services/analytics.js', import.meta.url)
 const structuredUrl = new URL('../src/utils/structuredData.js', import.meta.url)
 
+function mockFetch(t, implementation) {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'fetch')
+  Object.defineProperty(globalThis, 'fetch', { configurable: true, writable: true, value: implementation })
+  t.after(() => Object.defineProperty(globalThis, 'fetch', descriptor))
+}
+
 async function loadAnalyticsModule(pixelEnv, apiUrl) {
   const directory = await mkdtemp(join(tmpdir(), 'southwest-analytics-'))
   const source = await readFile(analyticsUrl, 'utf8')
@@ -15,7 +21,7 @@ async function loadAnalyticsModule(pixelEnv, apiUrl) {
   if (pixelEnv) {
     const pixel = await readFile(pixelUrl, 'utf8')
     const mockPath = join(directory, 'metaPixel.mjs')
-    await writeFile(mockPath, pixel.replace('env = import.meta.env', `env = ${JSON.stringify(pixelEnv)}`))
+    await writeFile(mockPath, pixel.replaceAll('env = import.meta.env', `env = ${JSON.stringify(pixelEnv)}`))
     pixelUrl.href = pathToFileURL(mockPath).href
   }
   const testSource = source.replace('import.meta.env.VITE_API_URL', JSON.stringify(apiUrl ?? '')).replace('./metaPixel.js', pixelUrl.href).replace('../utils/shopPagination.js', new URL('../src/utils/shopPagination.js', import.meta.url).href).replace('import.meta.env?.VITE_GA_MEASUREMENT_ID', "'G-TEST123'")
@@ -432,7 +438,7 @@ test('temporary grant failure retries and cross-tab withdrawal clears authorizat
   let revoked = 0
   let resolveRevoke
   const revokedRequest = new Promise(resolve => { resolveRevoke = resolve })
-  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+  mockFetch(t, async (_url, options) => {
     const request = JSON.parse(options.body)
     if (!request.accepted) {
       revoked++
@@ -457,4 +463,83 @@ test('temporary grant failure retries and cross-tab withdrawal clears authorizat
   assert.deepEqual(analytics.purchaseAdvertisingHeaders(choice), {})
   await revokedRequest
   assert.equal(revoked, 1)
+})
+
+test('restricted consent rejects legacy preferences and registers a fresh v8 grant', async t => {
+  const { storage } = installBrowserStorage()
+  installPixelBrowser()
+  storage.setItem('southwestAdvertisingConsent', 'accepted:' + crypto.randomUUID() + ':' + Date.now())
+  let grant
+  mockFetch(t, async (_url, { body }) => {
+    const value = JSON.parse(body)
+    if (!value.accepted) return new Response(null, { status: 204 })
+    grant = value.grant
+    return Response.json({ expiresAt: new Date(Date.now() + 60000).toISOString() })
+  })
+  const analytics = await loadAnalyticsModule({ ...productionPixelEnv, VITE_META_CAPI_EXTERNAL_ID_ENABLED: 'true' }, 'https://api.southwest.lk/api')
+  assert.equal(analytics.metaAllowed(), false)
+  assert.equal(analytics.advertisingChoiceNeedsUpdate(), true)
+  analytics.setCookiePreferences(false, true)
+  for (let i = 0; i < 10 && !analytics.metaAllowed(); i++) await new Promise(resolve => setImmediate(resolve))
+  assert.match(grant, /^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}:\d{13}$/)
+  assert.equal(analytics.metaAllowed(), true)
+  assert.equal(analytics.purchaseAdvertisingHeaders(analytics.advertisingConsent())['X-Meta-Advertising-Grant'], grant)
+  analytics.setCookiePreferences(false, false)
+  assert.equal(analytics.metaAllowed(), false)
+})
+
+test('Pixel waits for the identical backend hash and drops hash work after consent invalidation', async t => {
+  const { createRequire } = await import('node:module')
+  const { externalId } = createRequire(import.meta.url)('../../../Backend/src/services/metaPurchase.js')
+  const { frames, messages } = installPixelBrowser()
+  const pixel = await readFile(new URL('../src/services/metaPixel.js', import.meta.url), 'utf8')
+  const source = pixel.replaceAll('env = import.meta.env', 'env = ' + JSON.stringify(productionPixelEnv))
+  const { sendMetaEvent, stopMetaPixel } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
+  const grant = '12345678-1234-8234-9234-123456789abc:' + Date.now()
+  const digest = crypto.subtle.digest.bind(crypto.subtle)
+  let finish
+  t.mock.method(crypto.subtle, 'digest', (...args) => new Promise(resolve => { finish = () => resolve(digest(...args)) }))
+  let allowed = true
+  sendMetaEvent('Purchase', {}, () => allowed, 'fixture', grant)
+  frames[0].load()
+  assert.equal(messages.length, 0)
+  allowed = false
+  await finish()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(messages.length, 0)
+  assert.equal(frames.length, 0)
+  allowed = true
+  sendMetaEvent('PageView', {}, () => allowed, undefined, grant)
+  sendMetaEvent('Purchase', {}, () => allowed, 'same-event', grant)
+  frames[0].load()
+  await finish()
+  for (let i = 0; i < 10 && messages.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(messages.map(message => message.name), ['PageView', 'Purchase'])
+  assert.equal(messages[1].externalId, externalId(grant))
+  assert.equal(messages[1].eventId, 'same-event')
+  assert.ok(!JSON.stringify(messages).includes(grant))
+  stopMetaPixel()
+})
+
+test('measurement iframe initializes with a validated digest and rejects identifier changes', async () => {
+  const { runInNewContext } = await import('node:vm')
+  const script = await readFile(new URL('../public/meta-measurement.js', import.meta.url), 'utf8')
+  const parent = {}
+  const scripts = []
+  let receive
+  const window = { parent, addEventListener(_name, handler) { receive = handler } }
+  runInNewContext(script, {
+    window, document: { createElement: () => ({}), head: { appendChild: node => scripts.push(node) } },
+  })
+  const emit = externalId => receive({ origin: 'https://southwest.lk', source: parent,
+    data: { id: '12345678', name: 'Purchase', eventId: '12345678-1234-4234-9234-123456789abc', externalId } })
+  emit('raw-grant')
+  assert.equal(scripts.length, 0)
+  const digest = 'a'.repeat(64)
+  emit(digest)
+  emit('b'.repeat(64))
+  assert.equal(scripts.length, 1)
+  assert.equal(window.fbq.queue.length, 3)
+  assert.equal(window.fbq.queue[1][2].external_id, digest)
+  assert.equal(window.fbq.queue[2][4].eventID, '12345678-1234-4234-9234-123456789abc')
 })

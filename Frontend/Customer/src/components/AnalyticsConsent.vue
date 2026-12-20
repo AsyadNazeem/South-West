@@ -1,17 +1,17 @@
 <script setup>
 import { ref } from 'vue'
 import {
-  advertisingConsent, getAnalyticsChoice, isPrivateAnalyticsDocument, setCookiePreferences,
+  advertisingChoiceNeedsUpdate, advertisingConsent, getAnalyticsChoice, isPrivateAnalyticsDocument, setCookiePreferences,
 } from '@/services/analytics'
 
-const open = ref(!getAnalyticsChoice() || !advertisingConsent())
+const open = ref(!getAnalyticsChoice() || !advertisingConsent() || advertisingChoiceNeedsUpdate())
 const managing = ref(false)
 const analytics = ref(false)
 const advertising = ref(false)
 
 function manage() {
   analytics.value = getAnalyticsChoice() === 'accepted'
-  advertising.value = advertisingConsent().startsWith('accepted:')
+  advertising.value = advertisingConsent().startsWith('accepted:') && !advertisingChoiceNeedsUpdate()
   managing.value = true
   open.value = true
 }
@@ -26,6 +26,7 @@ function choose(allowAnalytics, allowAdvertising) {
   <template v-if="!isPrivateAnalyticsDocument">
     <aside v-if="open" class="cookie-panel" aria-label="Cookie preferences">
       <p>Essential cookies keep the store working. You can choose whether to allow optional analytics and advertising cookies.</p>
+      <p>With advertising consent, Meta may receive browser information, shopping activity and a hashed identifier created for this consent choice. You can withdraw consent in Cookie settings.</p>
       <fieldset v-if="managing">
         <legend>Optional cookies</legend>
         <label><input v-model="analytics" type="checkbox"> Analytics</label>

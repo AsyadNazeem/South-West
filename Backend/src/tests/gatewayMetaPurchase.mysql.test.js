@@ -74,7 +74,7 @@ test('Meta outbox leases, consent, payment eligibility and retry on disposable M
                 if (retry) return new Response(null, { status: 429 });
                 return Response.json({ events_received: 1 });
             };
-            const config = { version: 'v26.0', pixel: '12345678', token: 'mock' };
+            const config = { version: 'v26.0', pixel: '12345678', token: 'mock', matchingPolicy: 'ip_ua' };
             await Promise.all([drain(db, config, mock), drain(db, config, mock)]);
             assert.deepEqual(calls, [ids[0]]);
             await connection.query("INSERT INTO payments VALUES (2,2,'paid','card',NOW())");

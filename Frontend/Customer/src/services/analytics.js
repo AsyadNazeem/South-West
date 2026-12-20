@@ -1,4 +1,4 @@
-import { configuredPixel, metaCommerce, sendMetaEvent, stopMetaPixel } from './metaPixel.js'
+import { configuredPixel, externalMatchingEnabled, metaCommerce, sendMetaEvent, stopMetaPixel, validExternalGrant } from './metaPixel.js'
 import { campaignKeys as CAMPAIGN_KEYS, parseShopPage } from '../utils/shopPagination.js'
 
 const MEASUREMENT_ID = import.meta.env?.VITE_GA_MEASUREMENT_ID
@@ -95,11 +95,34 @@ export function advertisingConsent() {
   try { return getStorage('localStorage')?.getItem(ADVERTISING_KEY) || '' } catch { return '' }
 }
 
+const acceptedPrefix = 'accepted:'
+const readGrant = choice => choice.slice(acceptedPrefix.length)
+
+export function advertisingChoiceNeedsUpdate(choice = advertisingConsent()) {
+  return externalMatchingEnabled() && choice.startsWith(acceptedPrefix) &&
+    (!validExternalGrant(readGrant(choice)) || (registrationChoice === choice && registrationNeedsChoice))
+}
+
+function advertisingAllowed() {
+  const choice = advertisingConsent()
+  return !isPrivateAnalyticsDocument && Boolean(configuredPixel()) &&
+    choice.startsWith(acceptedPrefix) && !advertisingChoiceNeedsUpdate(choice)
+}
+
 export function metaAllowed() {
-  return !isPrivateAnalyticsDocument && Boolean(configuredPixel()) && advertisingConsent().startsWith('accepted:')
+  if (!advertisingAllowed()) return false
+  return !externalMatchingEnabled() ||
+    (activeServerGrant?.grant === readGrant(advertisingConsent()) && activeServerGrant.expiresAt > Date.now())
+}
+
+function sendAdvertisingEvent(name, data, eventId) {
+  const choice = advertisingConsent()
+  const grant = externalMatchingEnabled() ? readGrant(choice) : undefined
+  return sendMetaEvent(name, data, () => metaAllowed() && advertisingConsent() === choice, eventId, grant)
 }
 
 let activeServerGrant
+let leaseTimer
 let registrationChoice
 let registrationAttempts = 0
 let registrationTimer
@@ -163,6 +186,9 @@ function retryPendingRevocations() {
 function refreshServerAdvertisingGrant() {
   const choice = advertisingConsent()
   if (choice !== registrationChoice) {
+    stopMetaPixel()
+    clearTimeout(leaseTimer)
+    if (externalMatchingEnabled()) metaPage = undefined
     clearTimeout(registrationTimer)
     registrationTimer = undefined
     registrationChoice = choice
@@ -170,17 +196,28 @@ function refreshServerAdvertisingGrant() {
     registrationNeedsChoice = false
     activeServerGrant = undefined
   }
-  if (!metaAllowed() || registrationTimer || registrationInFlight === choice || registrationAttempts >= 5) return
+  if (!advertisingAllowed() || registrationTimer || registrationInFlight === choice || registrationAttempts >= 5) return
   if (activeServerGrant?.expiresAt > Date.now() + 60 * 60 * 1000) return
   registrationInFlight = choice
   void updateServerAdvertisingGrant(choice, true).then(result => {
     if (registrationInFlight === choice) registrationInFlight = undefined
-    if (choice !== advertisingConsent() || !metaAllowed()) return
+    if (choice !== advertisingConsent() || !advertisingAllowed()) return
     if (result.grant) {
       activeServerGrant = result
       registrationAttempts = 0
+      if (externalMatchingEnabled()) {
+        clearTimeout(leaseTimer)
+        leaseTimer = setTimeout(() => {
+          if (!metaAllowed()) {
+            stopMetaPixel()
+            metaPage = undefined
+          }
+        }, Math.max(0, result.expiresAt - Date.now()))
+        leaseTimer.unref?.()
+      }
     } else {
       registrationNeedsChoice = Boolean(result.needsChoice)
+      if (externalMatchingEnabled() && registrationNeedsChoice) stopMetaPixel()
       registrationAttempts = result.terminal ? 5 : registrationAttempts + 1
     }
     if (registrationAttempts >= 5) return
@@ -195,6 +232,7 @@ function refreshServerAdvertisingGrant() {
       refreshServerAdvertisingGrant()
     }, delay)
     registrationTimer.unref?.()
+    if (result.grant && externalMatchingEnabled() && currentPage) trackPageView(currentPage)
   })
 }
 
@@ -204,6 +242,12 @@ export function purchaseAdvertisingHeaders(choice) {
     ? { 'X-Meta-Advertising-Grant': activeServerGrant.grant } : {}
 }
 
+function newAdvertisingGrant() {
+  const uuid = globalThis.crypto.randomUUID()
+  const versioned = externalMatchingEnabled() ? uuid.slice(0, 14) + '8' + uuid.slice(15) : uuid
+  return versioned + ':' + Date.now()
+}
+
 export function setCookiePreferences(analytics, advertising) {
   try {
     const storage = getStorage('localStorage')
@@ -211,9 +255,9 @@ export function setCookiePreferences(analytics, advertising) {
     const issuedAt = Number(previous.split(':')[2])
     const reusable = /^accepted:[a-f0-9-]{36}:\d{13}$/i.test(previous) &&
       Date.now() < issuedAt + 30 * 24 * 60 * 60 * 1000 &&
-      !(registrationChoice === previous && registrationNeedsChoice)
+      !(registrationChoice === previous && registrationNeedsChoice) && !advertisingChoiceNeedsUpdate(previous)
     const choice = advertising
-      ? (reusable ? previous : 'accepted:' + globalThis.crypto.randomUUID() + ':' + Date.now())
+      ? (reusable ? previous : acceptedPrefix + newAdvertisingGrant())
       : 'rejected'
     storage?.setItem(ADVERTISING_KEY, choice)
     if (previous !== choice) void revokeAdvertisingGrant(previous)
@@ -251,11 +295,11 @@ if (typeof window !== 'undefined') {
 
 export function trackMetaCommerce(name, items, total, eventId) {
   const payload = metaCommerce(items, total)
-  return payload ? sendMetaEvent(name, payload, metaAllowed, eventId) : false
+  return payload ? sendAdvertisingEvent(name, payload, eventId) : false
 }
 
 export function trackRegistration() {
-  return sendMetaEvent('CompleteRegistration', {}, metaAllowed)
+  return sendAdvertisingEvent('CompleteRegistration', {})
 }
 
 export function trackSearch(term) {
@@ -263,7 +307,7 @@ export function trackSearch(term) {
   // be distinguished from catalogue searches, even after format checks.
   if (typeof term !== 'string' || !term.trim() || term.length > 100 ||
       /@|https?:|[/\\]|(?:\d[ .()+-]*){8,}|[a-f0-9]{24,}|password|token|secret/i.test(term)) return false
-  return sendMetaEvent('Search', {}, metaAllowed)
+  return sendAdvertisingEvent('Search', {})
 }
 
 export function trackMetaOnce(name, identity, items, value, persistent = false, sharedEventId) {
@@ -427,7 +471,7 @@ export function trackPageView(route) {
   // route can contain a pasted token before the catalogue lookup succeeds.
   const metaPath = isProductPath ? '/product/:product' :
     combo ? '/combo-offers/:offer' : landing ? `/${landing[1]}/:collection` : pagePath
-  if (metaPage !== pagePath && sendMetaEvent('PageView', { page_path: metaPath }, metaAllowed)) metaPage = pagePath
+  if (metaPage !== pagePath && sendAdvertisingEvent('PageView', { page_path: metaPath })) metaPage = pagePath
   if (googlePage === pagePath) return
 
   const params = new URLSearchParams()
