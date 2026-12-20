@@ -316,6 +316,21 @@ app.use('/api/item-payment-prices', itemPaymentPriceRoutes);
 
 // Upload paths are generated with UUID filenames and replaced uploads get a
 // new path, so browsers can safely reuse these immutable files between visits.
+// Serve the prepared Meta feed without immutable caching.
+app.use('/uploads/meta-catalog/products.csv', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    return res.status(410).json({
+        error: 'Catalog feed URL retired'
+    });
+});
+
+if (process.env.META_CATALOG_FEED_ENABLED === 'true') {
+    app.use(
+        '/api/feeds',
+        require('./routes/metaCatalogStaticRoutes')
+    );
+}
+
 app.use('/uploads', express.static(UPLOAD_ROOT, {
     maxAge: '1y',
     immutable: true,

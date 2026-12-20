@@ -156,6 +156,10 @@ async function main() {
         prepareMetaCatalogImage
     } = require('../src/services/metaCatalogImages');
 
+    const {
+        publishMetaCatalogFeed
+    } = require('../src/services/metaCatalogStaticFeed');
+
     const { sequelize } = require('../src/models');
 
     try {
@@ -203,6 +207,22 @@ async function main() {
                 'META_CATALOG_IMAGE_PREPARATION_FAILED'
             );
         }
+
+        const feed = await publishMetaCatalogFeed(
+            rows,
+            {
+                uploadRoot: actualUploadRoot
+            }
+        );
+
+        console.log(JSON.stringify({
+            event: 'meta_catalog_feed_published',
+            timestamp: new Date().toISOString(),
+            success: true,
+            variants: feed.products,
+            bytes: feed.bytes,
+            sha256: feed.sha256
+        }));
 
     } finally {
         await sequelize.close();
