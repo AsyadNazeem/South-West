@@ -1,34 +1,60 @@
 <script setup>
-import { computed, ref } from 'vue'
-import { analyticsConfigured, getAnalyticsChoice, setAnalyticsConsent } from '@/services/analytics'
+import { ref } from 'vue'
+import {
+  advertisingConsent, getAnalyticsChoice, isPrivateAnalyticsDocument, setCookiePreferences,
+} from '@/services/analytics'
 
-const choice = ref(getAnalyticsChoice())
-const settingsOpen = ref(!choice.value)
-const enabled = analyticsConfigured
-const visible = computed(() => settingsOpen.value && enabled)
+const open = ref(!getAnalyticsChoice() || !advertisingConsent())
+const managing = ref(false)
+const analytics = ref(false)
+const advertising = ref(false)
 
-function choose(accepted) {
-  setAnalyticsConsent(accepted)
-  choice.value = accepted ? 'accepted' : 'rejected'
-  settingsOpen.value = false
+function manage() {
+  analytics.value = getAnalyticsChoice() === 'accepted'
+  advertising.value = advertisingConsent().startsWith('accepted:')
+  managing.value = true
+  open.value = true
+}
+
+function choose(allowAnalytics, allowAdvertising) {
+  setCookiePreferences(allowAnalytics, allowAdvertising)
+  open.value = managing.value = false
 }
 </script>
 
 <template>
-  <aside v-if="visible" class="analytics-consent" role="dialog" aria-label="Analytics preferences">
-    <p>We use optional analytics to understand how the store is used. You can continue without analytics.</p>
-    <div>
-      <button type="button" @click="choose(false)">Decline</button>
-      <button type="button" @click="choose(true)">Accept analytics</button>
-    </div>
-  </aside>
-  <button v-else-if="enabled" class="analytics-settings" type="button" @click="settingsOpen = true">
-    Analytics settings
-  </button>
+  <template v-if="!isPrivateAnalyticsDocument">
+    <aside v-if="open" class="cookie-panel" aria-label="Cookie preferences">
+      <p>Essential cookies keep the store working. You can choose whether to allow optional analytics and advertising cookies.</p>
+      <fieldset v-if="managing">
+        <legend>Optional cookies</legend>
+        <label><input v-model="analytics" type="checkbox"> Analytics</label>
+        <label><input v-model="advertising" type="checkbox"> Advertising and marketing</label>
+      </fieldset>
+      <div class="cookie-actions">
+        <button type="button" @click="choose(false, false)">Reject optional</button>
+        <button v-if="managing" type="button" @click="choose(analytics, advertising)">Save preferences</button>
+        <button v-else type="button" @click="manage">Manage preferences</button>
+        <button type="button" @click="choose(true, true)">Accept all</button>
+      </div>
+    </aside>
+    <button v-else class="cookie-settings" type="button" @click="manage">Cookie settings</button>
+  </template>
 </template>
 
 <style scoped>
-.analytics-consent{position:fixed;z-index:1200;left:16px;bottom:16px;max-width:520px;padding:16px;background:#fff;border:1px solid #dce2e7;border-radius:10px;box-shadow:0 8px 30px #172b3a24;color:#263238;font:14px/1.5 inherit}
-.analytics-consent p{margin:0 0 12px}.analytics-consent div{display:flex;justify-content:flex-end;gap:8px}.analytics-consent button{padding:8px 12px;border:1px solid #147d78;border-radius:6px;background:#fff;color:#176b68;cursor:pointer}.analytics-consent button:last-child{background:#147d78;color:#fff}
-.analytics-settings{position:fixed;z-index:1199;left:12px;bottom:10px;padding:5px 8px;border:1px solid #dce2e7;border-radius:5px;background:#fff;color:#52616b;font-size:11px;cursor:pointer}
+.cookie-panel, .cookie-settings {
+  position: fixed;
+  z-index: 1200;
+  inset-inline-start: 1rem;
+  bottom: 1rem;
+  background: var(--color-surface, white);
+  color: var(--color-text, #263238);
+  border: 1px solid var(--color-border, #dce2e7);
+  border-radius: .6rem;
+}
+.cookie-panel { width: min(32rem, calc(100% - 2rem)); padding: 1rem; box-shadow: 0 8px 30px #172b3a24; }
+.cookie-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+.cookie-panel label { display: block; }
+.cookie-panel button, .cookie-settings { padding: .4rem .65rem; cursor: pointer; }
 </style>

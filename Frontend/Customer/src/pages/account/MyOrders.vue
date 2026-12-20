@@ -1,4 +1,5 @@
 <script setup>
+import { trackVerifiedCardPurchase } from '@/services/analytics'
 import ComboPurchasedLine from '@/components/combo/ComboPurchasedLine.vue'
 import { productPathFor } from '@/utils/productSeo.js'
 import AccountPageHeader from '@/components/account/AccountPageHeader.vue'
@@ -116,6 +117,7 @@ async function resumeCardPayment(order) {
   try {
     const flow = createPaymentFlow({
       api,
+      onVerifiedReceipt: trackVerifiedCardPurchase,
       storage: window.sessionStorage,
       recoveryStorage: window.localStorage,
       navigate: url => window.location.assign(url)

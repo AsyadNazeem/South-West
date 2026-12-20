@@ -8,10 +8,17 @@ import { pathToFileURL } from 'node:url'
 const analyticsUrl = new URL('../src/services/analytics.js', import.meta.url)
 const structuredUrl = new URL('../src/utils/structuredData.js', import.meta.url)
 
-async function loadAnalyticsModule() {
+async function loadAnalyticsModule(pixelEnv) {
   const directory = await mkdtemp(join(tmpdir(), 'southwest-analytics-'))
   const source = await readFile(analyticsUrl, 'utf8')
-  const testSource = source.replace('../utils/shopPagination.js', new URL('../src/utils/shopPagination.js', import.meta.url).href).replace('import.meta.env?.VITE_GA_MEASUREMENT_ID', "'G-TEST123'")
+  const pixelUrl = new URL('../src/services/metaPixel.js', import.meta.url)
+  if (pixelEnv) {
+    const pixel = await readFile(pixelUrl, 'utf8')
+    const mockPath = join(directory, 'metaPixel.mjs')
+    await writeFile(mockPath, pixel.replace('env = import.meta.env', `env = ${JSON.stringify(pixelEnv)}`))
+    pixelUrl.href = pathToFileURL(mockPath).href
+  }
+  const testSource = source.replace('./metaPixel.js', pixelUrl.href).replace('../utils/shopPagination.js', new URL('../src/utils/shopPagination.js', import.meta.url).href).replace('import.meta.env?.VITE_GA_MEASUREMENT_ID', "'G-TEST123'")
   const modulePath = join(directory, 'analytics.mjs')
   await writeFile(modulePath, testSource)
   try {
@@ -172,4 +179,228 @@ test('consented numbered Shop page view retains all supported attribution fields
   const url = new URL(event[2].page_location)
   assert.equal(url.pathname, '/shop/page/2')
   assert.deepEqual(Object.fromEntries(url.searchParams), query)
+})
+
+const productionPixelEnv = {
+  PROD: true, MODE: 'production', VITE_META_PIXEL_ENABLED: 'true', VITE_META_PIXEL_ID: '12345678',
+}
+
+function installPixelBrowser() {
+  const scripts = installAnalyticsBrowser()
+  const frames = []
+  const messages = []
+  globalThis.location = new URL('https://southwest.lk/')
+  window.location = globalThis.location
+  document.body = { appendChild(frame) { frames.push(frame) } }
+  document.createElement = tag => tag === 'iframe' ? {
+    setAttribute(key, value) { this[key] = value },
+    addEventListener(_name, callback) { this.load = callback },
+    contentWindow: { postMessage(message) { messages.push(message) } },
+    remove() { frames.splice(frames.indexOf(this), 1) },
+  } : {}
+  return { frames, scripts, messages }
+}
+
+test('Meta requires an approved production build and exact HTTPS origin', async () => {
+  const { configuredPixel } = await import('../src/services/metaPixel.js')
+  const location = new URL('https://southwest.lk/')
+  assert.equal(configuredPixel({}, location), null)
+  for (const override of [
+    { VITE_META_PIXEL_ID: '' }, { VITE_META_PIXEL_ENABLED: 'false' },
+    { PROD: false, MODE: 'development' }, { MODE: 'staging' }, { MODE: 'preview' },
+  ]) assert.equal(configuredPixel({ ...productionPixelEnv, ...override }, location), null)
+  for (const url of ['https://staging.southwest.lk/', 'https://www.southwest.lk/', 'http://southwest.lk/', 'http://localhost:5173/']) {
+    assert.equal(configuredPixel(productionPixelEnv, new URL(url)), null)
+  }
+  assert.equal(configuredPixel(productionPixelEnv, location), productionPixelEnv.VITE_META_PIXEL_ID)
+})
+
+test('independent consent and sandboxed page delivery with revocation', async () => {
+  installBrowserStorage()
+  const { frames, scripts, messages } = installPixelBrowser()
+  const analytics = await loadAnalyticsModule(productionPixelEnv)
+  const home = { path: '/', query: { search: 'person@example.com' } }
+  analytics.trackPageView(home)
+  assert.equal(frames.length, 0)
+  assert.equal(scripts.length, 0)
+  analytics.setCookiePreferences(true, false)
+  assert.equal(scripts.length, 1)
+  assert.equal(frames.length, 0)
+  analytics.setCookiePreferences(false, true)
+  assert.equal(frames.length, 1)
+  assert.equal(frames[0].sandbox, 'allow-scripts')
+  assert.equal(frames[0].referrerPolicy, 'no-referrer')
+  assert.equal(frames[0].src, '/meta-measurement.html')
+  frames[0].load()
+  analytics.trackPageView(home)
+  analytics.trackPageView({ path: '/brand/example/page/2' })
+  analytics.trackPageView({ path: '/guest-orders/123' })
+  analytics.trackPageView({ path: '/checkout/private-token', meta: { noAnalytics: true } })
+  assert.deepEqual(messages.map(message => message.data.page_path), ['/', '/brand/:collection'])
+  analytics.setCookiePreferences(false, false)
+  assert.equal(frames.length, 0)
+  assert.equal(analytics.trackRegistration(), false)
+  analytics.setCookiePreferences(true, true)
+  assert.equal(analytics.trackRegistration(), true)
+  assert.equal(scripts.length, 1)
+})
+
+test('pending Pixel frames discard queued events when consent is revoked', async () => {
+  installBrowserStorage()
+  const { frames, messages } = installPixelBrowser()
+  const analytics = await loadAnalyticsModule(productionPixelEnv)
+  analytics.setCookiePreferences(false, true)
+  assert.equal(analytics.trackSearch('desk lamp'), true)
+  assert.equal(analytics.trackSearch('person@example.com'), false)
+  assert.equal(analytics.trackSearch('password: abc'), false)
+  const oldFrame = frames[0]
+  analytics.setCookiePreferences(false, false)
+  oldFrame.load()
+  assert.deepEqual(messages, [])
+})
+
+test('private invitation documents never load either provider', async () => {
+  installBrowserStorage()
+  const { frames, scripts } = installPixelBrowser()
+  window.location = new URL('https://southwest.lk/product/lamp#review-token=private')
+  const analytics = await loadAnalyticsModule(productionPixelEnv)
+  analytics.setCookiePreferences(true, true)
+  assert.equal(analytics.trackRegistration(), false)
+  assert.equal(analytics.trackEvent('test'), false)
+  assert.equal(frames.length, 0)
+  assert.equal(scripts.length, 0)
+})
+
+test('validated mixed-cart events and independent Google and Meta purchase markers', async () => {
+  installBrowserStorage()
+  const { frames, messages } = installPixelBrowser()
+  const analytics = await loadAnalyticsModule(productionPixelEnv)
+  analytics.setCookiePreferences(true, true)
+  const items = [
+    analytics.metaProductItem({ email: 'person@example.com' }, 2, 100, { id: '18' }),
+    analytics.metaComboItem({ reference: 'WINDOW-KIT', customerName: 'Private' }, 1, 450),
+  ]
+  assert.equal(analytics.trackMetaOnce('InitiateCheckout', 'cart', items), true)
+  assert.equal(analytics.trackMetaOnce('InitiateCheckout', 'cart', items), false)
+  assert.equal(analytics.trackMetaOnce('AddPaymentInfo', 'cart', items, 700), true)
+  assert.equal(analytics.trackPurchaseOnce('9876', { items, value: 700 }), true)
+  assert.equal(analytics.trackMetaOnce('Purchase', '9876', items, 700, true), true)
+  assert.equal(analytics.trackMetaOnce('Purchase', '9876', items, 700, true), false)
+  frames[0].load()
+  assert.deepEqual(messages.map(message => message.name), ['InitiateCheckout', 'AddPaymentInfo', 'Purchase'])
+  assert.deepEqual(messages[2].data, {
+    currency: 'LKR', value: 700, content_type: 'product',
+    content_ids: ['sw-v-18', 'combo-WINDOW-KIT'], num_items: 3,
+    contents: [{ id: 'sw-v-18', quantity: 2, item_price: 100 }, { id: 'combo-WINDOW-KIT', quantity: 1, item_price: 450 }],
+  })
+  assert.doesNotMatch(JSON.stringify(messages), /9876|person@example|Private/)
+  assert.equal(analytics.trackMetaCommerce('AddToCart', [{ ...items[0], price: Infinity }]), false)
+  assert.equal(analytics.trackMetaCommerce('AddToCart', [{ ...items[0], quantity: -1 }]), false)
+})
+
+test('card purchase requires current checkout intent and a confirmed paid receipt', async () => {
+  installBrowserStorage()
+  const { frames, messages } = installPixelBrowser()
+  const analytics = await loadAnalyticsModule(productionPixelEnv)
+  analytics.setCookiePreferences(false, true)
+  const status = {
+    orderId: '123', gatewayStatus: 'confirmed', paymentStatus: 'paid', orderPaymentStatus: 'paid',
+    receipt: { amount: '90.00', currency: 'LKR', orderReference: 'private-reference' },
+  }
+  assert.equal(analytics.trackVerifiedCardPurchase(status), false)
+  analytics.rememberCardPurchase('123', [{ meta_id: 'sw-v-18', price: 80, quantity: 1 }], analytics.advertisingConsent())
+  for (const paymentStatus of ['pending', 'failed', 'cancelled', 'refunded', 'partially_refunded']) {
+    assert.equal(analytics.trackVerifiedCardPurchase({ ...status, paymentStatus }), false)
+  }
+  const queued = await Promise.all([
+    Promise.resolve().then(() => analytics.trackVerifiedCardPurchase(status)),
+    Promise.resolve().then(() => analytics.trackVerifiedCardPurchase(status)),
+  ])
+  assert.deepEqual(queued, [true, false])
+  frames[0].load()
+  assert.equal(messages.length, 1)
+  assert.equal(messages[0].data.value, 90)
+  assert.doesNotMatch(JSON.stringify(messages), /private-reference/)
+})
+
+test('Meta sandbox initializes once and accepts only messages from the production parent', async () => {
+  const { runInNewContext } = await import('node:vm')
+  const frameScript = await readFile(new URL('../public/meta-measurement.js', import.meta.url), 'utf8')
+  let messageHandler
+  const scripts = []
+  const parent = {}
+  const window = {
+    parent,
+    addEventListener(_name, handler) { messageHandler = handler },
+  }
+  runInNewContext(frameScript, {
+    window,
+    document: { createElement: () => ({}), head: { appendChild: script => scripts.push(script) } },
+  })
+  const data = { id: '12345678', name: 'PageView', data: { page_path: '/' } }
+  messageHandler({ origin: 'https://staging.southwest.lk', source: parent, data })
+  messageHandler({ origin: 'https://southwest.lk', source: {}, data })
+  assert.equal(scripts.length, 0)
+
+  messageHandler({ origin: 'https://southwest.lk', source: parent, data })
+  messageHandler({ origin: 'https://southwest.lk', source: parent, data: { ...data, name: 'Purchase' } })
+  assert.equal(scripts.length, 1)
+  assert.equal(scripts[0].async, true)
+  assert.equal(scripts[0].src, 'https://connect.facebook.net/en_US/fbevents.js')
+  // With the SDK blocked, commands stay in its stub without throwing.
+  assert.equal(JSON.stringify(window.fbq.queue.map(call => Array.from(call).slice(0, 3))),
+    JSON.stringify([
+      ['set', 'autoConfig', false], ['init', '12345678'],
+      ['trackSingle', '12345678', 'PageView'], ['trackSingle', '12345678', 'Purchase'],
+    ]))
+})
+
+test('Meta PageView follows navigation and never includes dynamic URL segments', async () => {
+  installBrowserStorage()
+  const { frames, messages } = installPixelBrowser()
+  const analytics = await loadAnalyticsModule(productionPixelEnv)
+  analytics.setCookiePreferences(false, true)
+  const product = { path: '/product/pasted-token-123e4567-e89b-12d3-a456-426614174000' }
+  analytics.trackPageView(product)
+  frames[0].load()
+  analytics.trackPageView({ ...product, query: { variant: '18' } })
+  analytics.setCookiePreferences(false, false)
+  analytics.setCookiePreferences(false, true)
+  assert.equal(frames.length, 0)
+  analytics.trackPageView({ path: '/payment-result', query: { orderId: '123' } })
+  analytics.trackPageView(product)
+  frames[0].load()
+  assert.deepEqual(messages.map(message => message.data.page_path), ['/product/:product', '/product/:product'])
+  assert.doesNotMatch(JSON.stringify(messages), /pasted-token|123e4567|orderId/)
+})
+
+test('purchase values come from order totals while catalogue lines retain their own quantities', async () => {
+  const { metaCommerce } = await import('../src/services/metaPixel.js')
+  const product = { meta_id: 'sw-v-18', quantity: 2, price: '10.90' }
+  const combo = { item_id: 'combo-DESK-KIT', quantity: 3, price: '52.80' }
+  for (const [lines, authoritativeTotal, quantities] of [
+    [[product], '30.80', [2]],
+    [[combo], '172.40', [3]],
+    [[product, combo], '184.20', [2, 3]],
+  ]) {
+    const event = metaCommerce(lines, authoritativeTotal)
+    assert.equal(event.value, Number(authoritativeTotal))
+    assert.equal(event.currency, 'LKR')
+    assert.deepEqual(event.contents.map(line => line.quantity), quantities)
+    assert.equal(event.num_items, quantities.reduce((sum, n) => sum + n, 0))
+    assert.equal(event.contents.length, lines.length)
+  }
+})
+
+test('Google campaign storage begins only with analytics consent and clears on revocation', async () => {
+  const { storage } = installBrowserStorage()
+  installAnalyticsBrowser()
+  const analytics = await loadAnalyticsModule()
+  analytics.rememberCampaignParams('?utm_source=launch')
+  assert.equal(storage.getItem('southwestCampaign'), null)
+  analytics.trackPageView({ path: '/', query: { utm_source: 'launch' } })
+  analytics.setCookiePreferences(true, false)
+  assert.deepEqual(JSON.parse(storage.getItem('southwestCampaign')), { utm_source: 'launch' })
+  analytics.setCookiePreferences(false, false)
+  assert.equal(storage.getItem('southwestCampaign'), null)
 })

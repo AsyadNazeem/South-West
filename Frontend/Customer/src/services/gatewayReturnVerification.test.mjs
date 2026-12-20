@@ -54,6 +54,7 @@ function fixture({
   principal = { type: 'customer' },
   statuses = [pending, paid],
   postError = false,
+  onVerifiedReceipt,
   postResult = { checked: true, settled: true }
 } = {}) {
   const calls = []
@@ -91,6 +92,7 @@ function fixture({
   const flow = createPaymentFlow({
     api,
     storage,
+    onVerifiedReceipt,
     enabled: true
   })
 
@@ -227,4 +229,26 @@ test('order-specific status page can verify pending payment', async () => {
     f.calls.map(call => call.method),
     ['GET', 'POST', 'GET']
   )
+})
+
+test('measurement receives only the receipt from an authorized confirmed status', async () => {
+  const receipt = { orderReference: 'SW-21', amount: '90.00', currency: 'LKR' }
+  const observed = []
+  const { flow } = fixture({
+    statuses: [
+      { ...pending, receipt },
+      { ...paid, paymentStatus: 'refunded', orderPaymentStatus: 'refunded', receipt },
+      { ...paid, receipt },
+    ],
+    postResult: { settled: true, receipt },
+    onVerifiedReceipt(status) {
+      observed.push(status.receipt.amount)
+      throw new Error('Tracking unavailable')
+    },
+  })
+
+  assert.equal((await flow.refresh({ verify: true })).state, 'refunded')
+  assert.deepEqual(observed, [])
+  assert.equal((await flow.refresh()).state, 'confirmed')
+  assert.deepEqual(observed, ['90.00'])
 })

@@ -117,7 +117,7 @@ export function validateHostedPaymentUrl(value, environment = 'sandbox') {
 
 export function createGatewayPaymentApi(
   api,
-  { enabled = GATEWAY_CUSTOMER_ENABLED } = {}
+  { enabled = GATEWAY_CUSTOMER_ENABLED, onVerifiedReceipt } = {}
 ) {
   function requestDetails(orderId, principal) {
     if (enabled !== true) {
@@ -319,6 +319,7 @@ export function createGatewayPaymentApi(
         currency: receipt.currency,
         canViewOrder: principal.type === 'customer' && receipt.canViewOrder === true
       }
+      try { onVerifiedReceipt?.(status) } catch { /* Measurement is independent of payment verification. */ }
     }
     return status
   }

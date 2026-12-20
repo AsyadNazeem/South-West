@@ -3,7 +3,7 @@ import { listingMeta } from './listingMeta.js'
 import { createRouter, createWebHistory } from 'vue-router'
 import { setPageMeta, uniqueCanonical } from '@/composables/usePageMeta'
 import { hasShopFilters } from '../utils/shopPagination.js'
-import { rememberCampaignParams, trackPageView } from '@/services/analytics'
+import { isolateGoogleNavigation, trackPageView } from '@/services/analytics'
 import {
     productPublicId,
     isProductRouteIndexable,
@@ -250,9 +250,11 @@ router.beforeEach(to => {
     const product = path.match(/^\/product\/([^/]+)$/i)
     if (product && productPublicId(product[1])) path = '/product/' + product[1]
     if (path !== to.path) return { path, query: to.query, hash: to.hash, replace: true }
+    if (isolateGoogleNavigation(to.fullPath)) return false
 })
 
-router.afterEach((to, from) => {
+router.afterEach((to, from, failure) => {
+    if (failure) return
     const isShop = to.path === '/shop' || Boolean(to.params.page)
     const index = to.meta.index === true && (isShop ? !hasShopFilters(to.query) : isProductRouteIndexable(to.query))
     const preserveStaticProductMeta = shouldPreserveStaticProductMeta({
@@ -284,7 +286,6 @@ router.afterEach((to, from) => {
             type: to.name === 'product-details' ? 'product' : 'website',
         })
     }
-    rememberCampaignParams(to.fullPath.includes('?') ? to.fullPath.slice(to.fullPath.indexOf('?')) : '')
     trackPageView(to)
 })
 

@@ -1,9 +1,16 @@
+import { configuredPixel, metaCommerce, sendMetaEvent, stopMetaPixel } from './metaPixel.js'
 import { campaignKeys as CAMPAIGN_KEYS, parseShopPage } from '../utils/shopPagination.js'
 
 const MEASUREMENT_ID = import.meta.env?.VITE_GA_MEASUREMENT_ID
 const GTM_CONTAINER_ID = import.meta.env?.VITE_GTM_CONTAINER_ID ?? 'GTM-WVVWN69R'
 export const analyticsConfigured = Boolean(GTM_CONTAINER_ID || MEASUREMENT_ID)
-const CONSENT_KEY = 'southwestAnalyticsConsent'
+const CONSENT_KEY = 'southwestAnalyticsConsentV2'
+const ADVERTISING_KEY = 'southwestAdvertisingConsent'
+const googleAdvertisingDenied = { ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' }
+let currentPage
+let googlePage
+let metaPage
+let lastPagePath
 const CAMPAIGN_KEY = 'southwestCampaign'
 
 const PUBLIC_PATHS = new Set(['/', '/shop', '/offers', '/categories', '/brands', '/about', '/contact', '/faq', '/shipping', '/returns', '/privacy-policy', '/terms'])
@@ -13,11 +20,33 @@ let initialized = false
 // document, even after its private URL fragment is removed.
 export const isPrivateAnalyticsDocument =
   typeof window !== 'undefined' && (
-    window.location.pathname === '/reset-password' ||
+    /^\/reset-password\/?$/.test(window.location.pathname) ||
     new URLSearchParams(
       window.location.hash.slice(1)
     ).has('review-token')
   )
+
+// A tag manager runs in the top-level document. Keep it out of documents
+// that carry private URL state, including after the router removes that state.
+export function privateGoogleUrl(url) {
+  return /^\/(?:account|auth|guest-orders|login|register|set-password|verify-email|forgot-password|reset-password|payment-result)(?:\/|$)/.test(url.pathname) ||
+    /^\/checkout\//.test(url.pathname) ||
+    Boolean(url.hash) ||
+    [...url.searchParams].some(([key, value]) =>
+      !(CAMPAIGN_KEYS.includes(key) && safeCampaignValue(value, key) &&
+        /^[a-zA-Z0-9_-]{1,100}$/.test(value)) &&
+      !(key === 'variant' && url.pathname.startsWith('/product/') && /^[1-9]\d{0,19}$/.test(value)))
+}
+
+const googlePrivateDocument = typeof window !== 'undefined' && privateGoogleUrl(new URL(window.location.href))
+
+export function isolateGoogleNavigation(href) {
+  if (!initialized || !href.startsWith('/') || href.startsWith('//')) return false
+  const destination = new URL(href, window.location.origin)
+  if (destination.origin !== window.location.origin || !privateGoogleUrl(destination)) return false
+  window.location.assign(destination.href)
+  return true
+}
 
 function getStorage(storageName) {
   try {
@@ -37,7 +66,9 @@ export function getAnalyticsChoice() {
 
 function updateGoogleConsent(value) {
   if (initialized && typeof window !== 'undefined' && typeof window.gtag === 'function') {
-    window.gtag('consent', 'update', { analytics_storage: value })
+    try {
+      window.gtag('consent', 'update', { analytics_storage: value, ...googleAdvertisingDenied })
+    } catch { /* A failed Google tag must not block other providers. */ }
   }
 }
 
@@ -53,14 +84,93 @@ export function setAnalyticsConsent(accepted) {
     storage?.setItem(CONSENT_KEY, 'accepted')
     if (storage?.getItem(CONSENT_KEY) === 'accepted') {
       initializeAnalytics()
+      updateGoogleConsent('granted')
       return
     }
   } catch { /* storage may be unavailable */ }
   updateGoogleConsent('denied')
 }
 
+export function advertisingConsent() {
+  try { return getStorage('localStorage')?.getItem(ADVERTISING_KEY) || '' } catch { return '' }
+}
+
+export function metaAllowed() {
+  return !isPrivateAnalyticsDocument && Boolean(configuredPixel()) && advertisingConsent().startsWith('accepted:')
+}
+
+export function setCookiePreferences(analytics, advertising) {
+  try {
+    const storage = getStorage('localStorage')
+    const previous = advertisingConsent()
+    const choice = advertising
+      ? (previous.startsWith('accepted:') ? previous : 'accepted:' + globalThis.crypto.randomUUID())
+      : 'rejected'
+    storage?.setItem(ADVERTISING_KEY, choice)
+  } catch { /* Optional tracking fails closed. */ }
+  setAnalyticsConsent(analytics)
+  syncConsent()
+}
+
+export function syncConsent() {
+  try {
+    if (!hasAnalyticsConsent()) {
+      updateGoogleConsent('denied')
+      try { getStorage('sessionStorage')?.removeItem(CAMPAIGN_KEY) } catch { /* Storage may be unavailable. */ }
+    } else updateGoogleConsent('granted')
+    if (!metaAllowed()) {
+      stopMetaPixel()
+    }
+    if (currentPage) trackPageView(currentPage)
+  } catch { /* A provider must never interrupt the storefront. */ }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener?.('pageshow', syncConsent)
+  window.addEventListener?.('storage', event => {
+    if (!event.key || [CONSENT_KEY, ADVERTISING_KEY].includes(event.key)) syncConsent()
+  })
+}
+
+export function trackMetaCommerce(name, items, total, eventId) {
+  const payload = metaCommerce(items, total)
+  return payload ? sendMetaEvent(name, payload, metaAllowed, eventId) : false
+}
+
+export function trackRegistration() {
+  return sendMetaEvent('CompleteRegistration', {}, metaAllowed)
+}
+
+export function trackSearch(term) {
+  // Record the action without free text. Names and addresses cannot reliably
+  // be distinguished from catalogue searches, even after format checks.
+  if (typeof term !== 'string' || !term.trim() || term.length > 100 ||
+      /@|https?:|[/\\]|(?:\d[ .()+-]*){8,}|[a-f0-9]{24,}|password|token|secret/i.test(term)) return false
+  return sendMetaEvent('Search', {}, metaAllowed)
+}
+
+export function trackMetaOnce(name, identity, items, value, persistent = false) {
+  if (!metaAllowed() || !identity) return false
+  const key = analyticsStorageKey('southwestMetaQueued', name, identity)
+  const storage = getStorage(persistent ? 'localStorage' : 'sessionStorage')
+  try {
+    if (!storage || storage.getItem(key)) return false
+    const eventId = name === 'Purchase' ? globalThis.crypto?.randomUUID?.() : undefined
+    storage.setItem(key, 'reserved')
+    if (!trackMetaCommerce(name, items, value, eventId)) {
+      storage.removeItem(key)
+      return false
+    }
+    storage.setItem(key, eventId ? `queued:${eventId}` : 'queued')
+    return true
+  } catch {
+    return false
+  }
+}
+
 function initializeAnalytics() {
-  if (isPrivateAnalyticsDocument) return
+  if (isPrivateAnalyticsDocument || googlePrivateDocument ||
+      (typeof window !== 'undefined' && privateGoogleUrl(new URL(window.location.href)))) return
   if (!analyticsConfigured || !hasAnalyticsConsent() || typeof window === 'undefined' || typeof document === 'undefined') return
 
   if (!window.dataLayer) window.dataLayer = []
@@ -68,15 +178,12 @@ function initializeAnalytics() {
     window.gtag = function gtag() { window.dataLayer.push(arguments) }
   }
 
-  if (initialized) {
-    updateGoogleConsent('granted')
-    return
-  }
+  if (initialized) return
 
   initialized = true
+  window.gtag('consent', 'default', { analytics_storage: 'denied', ...googleAdvertisingDenied })
   window.gtag('js', new Date())
-  window.gtag('consent', 'default', { analytics_storage: 'denied' })
-  window.gtag('consent', 'update', { analytics_storage: 'granted' })
+  window.gtag('consent', 'update', { analytics_storage: 'granted', ...googleAdvertisingDenied })
 
   const useTagManager = Boolean(GTM_CONTAINER_ID)
   if (!useTagManager && MEASUREMENT_ID) {
@@ -101,8 +208,9 @@ function initializeAnalytics() {
 export function trackEvent(name, params = {}) {
   if (isPrivateAnalyticsDocument) return false
   try {
+    if (typeof window !== 'undefined' && privateGoogleUrl(new URL(window.location.href))) return false
     initializeAnalytics()
-    if (!initialized || !hasAnalyticsConsent() || typeof window === 'undefined' || typeof window.gtag !== 'function') return false
+    if (googlePrivateDocument || !initialized || !hasAnalyticsConsent() || typeof window === 'undefined' || typeof window.gtag !== 'function') return false
     window.gtag('event', name, params)
     return true
   } catch {
@@ -183,12 +291,26 @@ function safeCampaignValue(value, key) {
 }
 
 export function trackPageView(route) {
+  currentPage = route
+  const pagePath = String(route?.path || '')
+  if (pagePath !== lastPagePath) {
+    lastPagePath = pagePath
+    googlePage = metaPage = undefined
+  }
   if (!route || route.meta?.requiresCustomerAuth || route.meta?.noAnalytics) return
-  if (/^\/(account|cart|checkout|login|register|set-password|verify-email)(\/|$)/.test(route.path)) return
-  const pagePath = String(route.path || '')
   const isProductPath = /^\/product\/[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pagePath)
   const numbered = pagePath.match(/^\/shop\/page\/([0-9]+)$/)
-  if (!PUBLIC_PATHS.has(pagePath) && !isProductPath && !(numbered && parseShopPage(numbered[1]) >= 2)) return
+  const combo = /^\/combo-offers\/[a-z0-9-]+$/.test(pagePath)
+  const landing = pagePath.match(/^\/(category|brand)\/[a-z0-9-]+(?:\/page\/[1-9]\d*)?$/)
+  if (!PUBLIC_PATHS.has(pagePath) && pagePath !== '/combo-offers' && !isProductPath && !combo &&
+      !landing && !(numbered && parseShopPage(numbered[1]) >= 2)) return
+
+  // Dynamic route segments originate in the browser URL. A public-looking
+  // route can contain a pasted token before the catalogue lookup succeeds.
+  const metaPath = isProductPath ? '/product/:product' :
+    combo ? '/combo-offers/:offer' : landing ? `/${landing[1]}/:collection` : pagePath
+  if (metaPage !== pagePath && sendMetaEvent('PageView', { page_path: metaPath }, metaAllowed)) metaPage = pagePath
+  if (googlePage === pagePath) return
 
   const params = new URLSearchParams()
   for (const key of CAMPAIGN_KEYS) {
@@ -198,10 +320,13 @@ export function trackPageView(route) {
   }
   const query = params.toString()
   const pageTitle = typeof document !== 'undefined' ? document.title : ''
-  trackEvent('page_view', {
+  if (trackEvent('page_view', {
     page_title: String(pageTitle).slice(0, 200),
     page_location: `https://southwest.lk${pagePath}${query ? `?${query}` : ''}`,
-  })
+  })) {
+    googlePage = pagePath
+    rememberCampaignParams(query)
+  }
 }
 
 export function analyticsItem(product, quantity = 1) {
@@ -220,6 +345,7 @@ export function trackProductView(product, priceOverride, variant) {
   const item = analyticsItem(product)
   if (variant?.variant_sku) item.item_variant = String(variant.variant_sku)
   if (Number.isFinite(Number(priceOverride)) && Number(priceOverride) > 0) item.price = Number(priceOverride)
+  trackMetaCommerce('ViewContent', [metaProductItem(product, 1, priceOverride, variant)])
   trackEvent('view_item', { currency: 'LKR', value: item.price, items: [item] })
 }
 
@@ -227,10 +353,12 @@ export function trackAddToCart(product, quantity = 1, priceOverride, variant) {
   const item = analyticsItem(product, quantity)
   if (variant?.variant_sku) item.item_variant = String(variant.variant_sku)
   if (Number.isFinite(Number(priceOverride)) && Number(priceOverride) > 0) item.price = Number(priceOverride)
+  trackMetaCommerce('AddToCart', [metaProductItem(product, quantity, priceOverride, variant)])
   trackEvent('add_to_cart', { currency: 'LKR', value: item.price * item.quantity, items: [item] })
 }
 
 export function rememberCampaignParams(search) {
+  if (!hasAnalyticsConsent() || isPrivateAnalyticsDocument || googlePrivateDocument) return
   const storage = getStorage('sessionStorage')
   if (!storage) return
   try {
@@ -242,4 +370,56 @@ export function rememberCampaignParams(search) {
     }
     if (Object.keys(campaign).length) storage.setItem(CAMPAIGN_KEY, JSON.stringify(campaign))
   } catch { /* storage may be unavailable */ }
+}
+
+export function metaProductItem(product, quantity = 1, price, variant) {
+  const variantId = variant?.id ?? variant?.variant_id ?? product?.variant_id
+  return {
+    item_id: product?.public_id,
+    meta_id: /^[1-9]\d{0,19}$/.test(String(variantId ?? '')) ? `sw-v-${variantId}` : undefined,
+    quantity,
+    price: price ?? product?.price ?? product?.selling_price,
+  }
+}
+
+export function metaComboItem(combo, quantity, price) {
+  return { item_id: combo.reference ? `combo-${combo.reference}` : undefined, quantity, price }
+}
+
+const CARD_INTENT_MAX_AGE = 24 * 60 * 60 * 1000
+
+export function rememberCardPurchase(orderId, items, consentAtSubmission) {
+  if (!orderId || !metaAllowed() || consentAtSubmission !== advertisingConsent() || !metaCommerce(items)) return
+  try {
+    const storage = getStorage('localStorage')
+    const key = analyticsStorageKey('southwestMetaCheckout', 'card', orderId)
+    if (!storage?.getItem(key)) {
+      storage?.setItem(key, JSON.stringify({
+        expires: Date.now() + CARD_INTENT_MAX_AGE,
+        consent: consentAtSubmission,
+        items,
+      }))
+    }
+  } catch { /* Payment must proceed even without analytics storage. */ }
+}
+
+export function trackVerifiedCardPurchase(status) {
+  if (!status?.receipt || status.gatewayStatus !== 'confirmed' ||
+      status.paymentStatus !== 'paid' || status.orderPaymentStatus !== 'paid' ||
+      status.receipt.currency !== 'LKR' || !metaAllowed()) return false
+  try {
+    const storage = getStorage('localStorage')
+    const key = analyticsStorageKey('southwestMetaCheckout', 'card', status.orderId)
+    const intent = JSON.parse(storage?.getItem(key) ?? 'null')
+    if (!intent) return false
+    if (!(Date.now() < intent.expires) || intent.consent !== advertisingConsent()) {
+      storage.removeItem(key)
+      return false
+    }
+    const queued = trackMetaOnce('Purchase', status.orderId, intent.items, status.receipt.amount, true)
+    if (queued) storage.removeItem(key)
+    return queued
+  } catch {
+    return false
+  }
 }

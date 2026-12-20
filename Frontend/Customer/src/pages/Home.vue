@@ -1,4 +1,5 @@
 <script setup>
+import { trackSearch } from '@/services/analytics'
 import ComboSearchResults from '@/components/combo/ComboSearchResults.vue'
 
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -480,6 +481,7 @@ const DEFAULT_FILTERS = {
 const filters = ref({ ...DEFAULT_FILTERS })
 const appliedFilters = ref({ ...DEFAULT_FILTERS })
 
+let lastMeasuredSearch = ''
 const searchQuery = computed(() =>
     typeof route.query.search === 'string' ? route.query.search.trim() : '',
 )
@@ -750,6 +752,10 @@ async function loadProducts(reset = true) {
     }
 
     if (reset) {
+      if (lastMeasuredSearch !== searchQuery.value) {
+        lastMeasuredSearch = searchQuery.value
+        trackSearch(lastMeasuredSearch)
+      }
       products.value = list
     } else {
       const existingIds = new Set(

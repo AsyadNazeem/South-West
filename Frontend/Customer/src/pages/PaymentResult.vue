@@ -1,4 +1,5 @@
 <script setup>
+import { trackVerifiedCardPurchase } from '@/services/analytics'
 import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { PRODUCTION_GATEWAY } from '../services/gatewayPayment.js'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -92,6 +93,7 @@ async function refresh() {
   try {
     const flow = createPaymentFlow({
       api,
+      onVerifiedReceipt: trackVerifiedCardPurchase,
       storage: window.sessionStorage,
       recoveryStorage: window.localStorage,
       navigate: url => window.location.assign(url)
@@ -143,6 +145,7 @@ async function resumePayment() {
   try {
     const flow = createPaymentFlow({
       api,
+      onVerifiedReceipt: trackVerifiedCardPurchase,
       storage: window.sessionStorage,
       recoveryStorage: window.localStorage,
       navigate: url => window.location.assign(url)
@@ -174,6 +177,7 @@ async function finishPayment() {
   try {
     const flow = createPaymentFlow({
       api,
+      onVerifiedReceipt: trackVerifiedCardPurchase,
       storage: window.sessionStorage,
       recoveryStorage: window.localStorage
     })

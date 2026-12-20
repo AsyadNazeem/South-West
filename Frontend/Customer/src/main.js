@@ -7,7 +7,6 @@ import router from './router'
 import { nextTick } from 'vue'
 import { useWebsiteTheme } from './composables/useWebsiteTheme'
 import {
-    setAnalyticsConsent,
     isPrivateAnalyticsDocument
 } from './services/analytics'
 
@@ -18,9 +17,6 @@ if (isPrivateAnalyticsDocument) {
     referrerPolicy.name = 'referrer'
     referrerPolicy.content = 'no-referrer'
     document.head.appendChild(referrerPolicy)
-} else {
-    // Temporary launch behavior to enable analytics without a consent prompt.
-    setAnalyticsConsent(true)
 }
 
 const app = createApp(App).use(router)

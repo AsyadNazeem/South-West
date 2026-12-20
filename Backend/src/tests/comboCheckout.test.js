@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { allocateComponentCents, sourceComboStock } = require('../services/comboCheckout');
+const { allocateComponentCents, comboQuoteSummary, sourceComboStock } = require('../services/comboCheckout');
 const { parsePackagingWeight } = require('../services/comboCheckoutWeight');
 
 test('proportional allocations distribute cents deterministically per purchased unit', () => {
@@ -45,4 +45,23 @@ test('checkout rejects configurations that can each be sourced only at different
     ];
     for (const group of groups) assert.ok(sourceComboStock([group], supply).size);
     assert.throws(() => sourceComboStock(groups, supply), { code: 'COMBO_STOCK_UNAVAILABLE' });
+});
+
+test('combo quote includes the public offer reference without exposing internal inventory IDs', () => {
+    const quote = comboQuoteSummary({ subtotal: '250.00', groups: [{
+        combo_id: '128',
+        sku: 'DESK-KIT',
+        key: 'cart-line',
+        name: 'Desk kit',
+        quantity: 2,
+        unit_price: '125.00',
+        line_total: '250.00',
+        components: [{ variant_id: '42', name: 'Desk', variant_name: 'White', attributes: [] }]
+    }] });
+
+    assert.equal(quote.combo_lines[0].reference, 'DESK-KIT');
+    assert.equal(quote.combo_lines[0].unit_price, '125.00');
+    assert.equal(quote.combo_lines[0].quantity, 2);
+    assert.equal(quote.combo_lines[0].combo_id, undefined);
+    assert.equal(quote.combo_lines[0].components[0].variant_id, undefined);
 });

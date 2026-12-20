@@ -237,8 +237,8 @@ function comboQuoteSummary(prepared) {
     if (!prepared) return {};
     return {
         combo_subtotal: prepared.subtotal,
-        combo_lines: prepared.groups.map(({ key, name, cover_image, quantity, unit_price, line_total, components }) => ({
-            key, name, cover_image, quantity, unit_price, line_total,
+        combo_lines: prepared.groups.map(({ key, sku, name, cover_image, quantity, unit_price, line_total, components }) => ({
+            key, reference: sku, name, cover_image, quantity, unit_price, line_total,
             components: components.map(({ name, variant_name, attributes }) => ({ name, variant_name, attributes }))
         }))
     };

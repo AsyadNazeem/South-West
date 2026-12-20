@@ -1,4 +1,5 @@
 <script setup>
+import AnalyticsConsent from './components/AnalyticsConsent.vue'
 import ProductCategoryNav from '@/layouts/ProductCategoryNav.vue'
 
 import { computed } from 'vue'
@@ -48,6 +49,7 @@ const isStandaloneAuthPage = () => [
 
 <template>
   <RouteProgress />
+  <AnalyticsConsent />
   <SiteHeader v-if="!isStandaloneAuthPage()" />
 
   <ProductCategoryNav

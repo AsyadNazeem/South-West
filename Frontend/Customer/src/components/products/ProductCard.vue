@@ -4,7 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import api from '@/services/api'
 import { getCustomerWishlistItemIds, updateCustomerWishlistItem } from '@/services/customerWishlist'
-import { analyticsItem, trackAddToCart, trackEvent } from '@/services/analytics'
+import { analyticsItem, metaProductItem, trackAddToCart, trackEvent, trackMetaCommerce } from '@/services/analytics'
 import {
   getMediaUrl,
   getResponsiveImageSrcSet,
@@ -276,6 +276,7 @@ async function handleWishlist() {
   try {
     if (next) {
       await wishlistApi.add()
+      trackMetaCommerce('AddToWishlist', [metaProductItem(props.product)])
     } else {
       await wishlistApi.remove()
     }
@@ -370,7 +371,7 @@ async function handleAddToCart() {
     }
 
     cartState.value = 'added'
-    try { trackAddToCart(props.product, 1) } catch { /* Analytics must not affect cart updates. */ }
+    try { trackAddToCart(props.product, 1, price.value, variant) } catch { /* Analytics must not affect cart updates. */ }
     showToast('Added to cart')
 
     clearTimeout(cartTimer)

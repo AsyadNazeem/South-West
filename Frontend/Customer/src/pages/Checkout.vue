@@ -10,7 +10,10 @@ import { useRoute, useRouter } from 'vue-router'
 import api from '@/services/api'
 import { createPaymentFlow } from '@/services/gatewayPaymentFlow.js'
 import { GATEWAY_CUSTOMER_ENABLED, STAGING_GATEWAY, LOCAL_SANDBOX_GATEWAY, PRODUCTION_GATEWAY, readCardAvailability } from '@/services/gatewayPayment.js'
-import { analyticsItem, trackEventOncePerSession, trackPurchaseOnce } from '@/services/analytics'
+import {
+  advertisingConsent, analyticsItem, metaComboItem, metaProductItem, rememberCardPurchase,
+  trackEventOncePerSession, trackMetaOnce, trackPurchaseOnce, trackVerifiedCardPurchase,
+} from '@/services/analytics'
 import CheckoutAddressForm from '@/components/CheckoutAddressForm.vue'
 import StockConfirmationDialog from '@/components/StockConfirmationDialog.vue'
 
@@ -19,6 +22,7 @@ const router = useRouter()
 
 const gatewayFlow = createPaymentFlow({
   api,
+  onVerifiedReceipt: trackVerifiedCardPurchase,
   storage: {
     getItem: key => window.sessionStorage.getItem(key),
     setItem: (key, value) => window.sessionStorage.setItem(key, value),
@@ -327,6 +331,21 @@ function getCheckoutAnalyticsItems() {
   }).filter(item => item.item_id && item.quantity > 0)
 }
 
+function getMetaCheckoutItems() {
+  if (!quote.value) return []
+  return [
+    ...(quote.value.items ?? []).map(line => metaProductItem(
+      line.item ?? line.product ?? line, line.quantity, line.final_unit_price ?? line.discounted_price ?? line.unit_price,
+      { id: line.variant_id },
+    )),
+    ...(quote.value.combo_lines ?? []).map(line => metaComboItem(line, line.quantity, line.unit_price)),
+  ]
+}
+
+function metaCheckoutIdentity(items) {
+  return JSON.stringify(items.map(item => [item.meta_id ?? item.item_id, item.quantity]).sort())
+}
+
 function checkoutItemsIdentity(items) {
   const identity = items.map(item => ({ item_id: item.item_id, quantity: item.quantity }))
     .sort((left, right) => left.item_id.localeCompare(right.item_id) || left.quantity - right.quantity)
@@ -334,6 +353,11 @@ function checkoutItemsIdentity(items) {
 }
 
 function trackCheckoutStartAndShipping() {
+  const metaItems = getMetaCheckoutItems()
+  if (metaItems.length) {
+    const subtotal = Number(quote.value.subtotal) - Number(quote.value.discount_amount ?? 0)
+    trackMetaOnce('InitiateCheckout', metaCheckoutIdentity(metaItems), metaItems, subtotal)
+  }
   const items = getCheckoutAnalyticsItems()
   if (!items.length) return
 
@@ -1020,6 +1044,8 @@ async function placeOrder(confirmedStockKey = '') {
   }
 
   submitting.value = true
+  const consentAtSubmission = advertisingConsent()
+  let submittedMetaItems = []
 
   try {
     const checkoutItems = getCheckoutAnalyticsItems()
@@ -1048,6 +1074,16 @@ async function placeOrder(confirmedStockKey = '') {
       error.value = 'Card payment cannot start. The PAYable sandbox is not configured or available.'
       return
     }
+
+    // Capture the same quote sent to the order endpoint, after any awaited
+    // availability check. The backend validates that fingerprint on creation.
+    try {
+      submittedMetaItems = getMetaCheckoutItems()
+      if (submittedMetaItems.length) {
+        trackMetaOnce('AddPaymentInfo', `${metaCheckoutIdentity(submittedMetaItems)}:${paymentMethod.value.value}`,
+          submittedMetaItems, quote.value.total_amount)
+      }
+    } catch { /* Analytics must not affect order submission. */ }
 
     let response
 
@@ -1196,6 +1232,16 @@ const payload = {
         return analyticsItem(product, item.quantity || item.qty || 1)
       }).filter(item => item.item_id && item.quantity > 0)
       const total = Number(order.value.total_amount)
+      const confirmedMethod = createdOrder.payment_method ?? responseData?.payment?.method ??
+        responseData?.payment?.payment_method
+      if (response.status === 201 && consentAtSubmission === advertisingConsent()) {
+        if (confirmedMethod === 'card') {
+          rememberCardPurchase(createdOrder.id, submittedMetaItems, consentAtSubmission)
+        } else if (confirmedMethod === 'cash' && paymentMethod.value?.value === 'cash' &&
+            createdOrder.total_amount != null) {
+          trackMetaOnce('Purchase', createdOrder.id, submittedMetaItems, createdOrder.total_amount, true)
+        }
+      }
       // Card purchase analytics must wait for verified settlement.
       if (order.value.payment_method === 'cash' && paymentMethod.value?.value === 'cash') {
         trackPurchaseOnce(createdOrder.id || createdOrder.order_number, {

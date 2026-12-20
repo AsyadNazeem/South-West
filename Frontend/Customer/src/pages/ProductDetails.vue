@@ -18,7 +18,7 @@ import { formatMeasure, formatAttributeLabel } from '@/utils/measure.js'
 import VariantSelector from '@/components/VariantSelector.vue'
 import SimilarProducts from '@/components/products/SimilarProducts.vue'
 import { setPageMeta } from '@/composables/usePageMeta'
-import { trackAddToCart, trackProductView } from '@/services/analytics'
+import { metaProductItem, trackAddToCart, trackMetaCommerce, trackProductView } from '@/services/analytics'
 import { breadcrumbSchema, productSchema, setStructuredData } from '@/utils/structuredData'
 import { productMetadata, productPathFor, productPublicId, isDefinitiveProductAbsence, isProductRouteIndexable } from '@/utils/productSeo'
 import { readStaticProductData } from '@/utils/staticProductData'
@@ -561,6 +561,7 @@ async function toggleWishlist() {
         item_id: product.value.id
       })
 
+      trackMetaCommerce('AddToWishlist', [metaProductItem(product.value, 1, price.value, selectedVariant.value)])
       wishlisted.value = true
       wishlistMessage.value = 'Added to your wishlist.'
     }
@@ -1532,6 +1533,11 @@ onUnmounted(unlockPageScroll)
 // --------------------------------------------------
 
 watch(selectedVariantId, onVariantChange)
+watch(() => [product.value?.public_id, selectedVariant.value?.id, price.value], ([id, variant, amount], [priorId, priorVariant]) => {
+  if (!props.comboProduct && !usingStaticProductData.value && id === priorId && variant && variant !== priorVariant && amount !== null) {
+    trackMetaCommerce('ViewContent', [metaProductItem(product.value, 1, amount, selectedVariant.value)])
+  }
+})
 
 watch(() => route.params.productSlug, () => {
   if (comboMode.value) return

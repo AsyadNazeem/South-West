@@ -7,6 +7,7 @@ import SimilarOffers from '@/components/combo/SimilarOffers.vue'
 import { cartMode, comboCartRequest } from '@/services/comboCart'
 import { getCombo, comboImageUrl } from '@/services/comboCatalogue'
 import { comboPrice } from '@/utils/comboCatalogue'
+import { metaComboItem, trackMetaCommerce } from '@/services/analytics'
 import { setPageMeta } from '@/composables/usePageMeta'
 
 const route = useRoute()
@@ -16,6 +17,7 @@ const retry = ref(0)
 const editLine = ref(null)
 const editMode = computed(() => cartMode(route.query.guest === '1'))
 const problem = ref('')
+let viewedOffer
 
 watch([() => route.params.slug, () => route.query.edit, retry], async ([slug, editKey], _old, cleanup) => {
   if (route.name !== 'combo-detail') return
@@ -39,6 +41,11 @@ watch([() => route.params.slug, () => route.query.edit, retry], async ([slug, ed
     if (controller.signal.aborted) return
     offer.value = data
     state.value = 'ready'
+    if (!editKey && viewedOffer !== data.reference) {
+      viewedOffer = data.reference
+      const displayedPrice = data.available ? data.available_from_price : data.minimum_configured_price
+      trackMetaCommerce('ViewContent', [metaComboItem(data, 1, displayedPrice)])
+    }
     setPageMeta({
       title: data.name + ' | South West Combo Offers',
       description: data.description?.replace(/\s+/g, ' ').trim().slice(0, 160) || 'Discover the products included in this South West combo.',

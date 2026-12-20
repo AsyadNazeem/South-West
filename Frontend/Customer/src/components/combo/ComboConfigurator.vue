@@ -1,4 +1,5 @@
 <script setup>
+import { metaComboItem, trackMetaCommerce } from '@/services/analytics'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { cartMode, comboCartRequest, startComboCheckout } from '@/services/comboCart'
@@ -154,9 +155,11 @@ async function saveToCart() {
   cartError.value = ''
   const mode = props.editLine ? props.editMode : cartMode()
   const data = configuration()
+  const submittedPrice = comboUnit.value
   try {
     await comboCartRequest(props.editLine ? 'patch' : 'post', { mode, key: props.editLine?.key, data })
     saved.value = true
+    if (!props.editLine) trackMetaCommerce('AddToCart', [metaComboItem(props.offer, data.quantity, submittedPrice)])
     if (props.editLine) {
       await router.push({ path: '/cart', query: mode === 'guest' && cartMode() === 'customer' ? { guest: '1' } : {} })
     }

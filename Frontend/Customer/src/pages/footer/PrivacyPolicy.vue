@@ -28,6 +28,10 @@ const page = {
       text: 'Our website uses browser storage and essential technical mechanisms to support account authentication, customer sessions, guest checkout, and website functionality. For example, session storage may be used to retain a customer authentication token, customer profile information, or a guest checkout token during a browsing session. Google sign-in also uses a temporary security cookie during the authentication process. You can manage cookies and browser storage through your browser settings. Disabling certain storage features may affect website functionality.',
     },
     {
+      title: 'Optional analytics and advertising',
+      text: 'With analytics consent, Google Tag Manager helps us measure storefront visits and shopping activity. With separate advertising consent, Meta Pixel helps us measure advertising performance. These services may receive browser or device information and details about shopping activity, including public catalogue identifiers, quantities, currency and order value. We store cookie preferences and use browser storage to limit repeated conversion events. Use Cookie settings to change either choice at any time. Essential store and checkout features remain available regardless of your choice.',
+    },
+    {
       title: '6. Information Sharing',
       text: 'We do not sell or rent your personal information. We may share relevant information when necessary with service providers involved in operating our website, hosting our systems, providing Google sign-in, communicating with customers, processing payments when an enabled payment service is used, or delivering orders. Information may also be disclosed where required by law or where necessary to protect the rights, security, and property of South West, our customers, or others.',
     },

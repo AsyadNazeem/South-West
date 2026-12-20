@@ -1,4 +1,5 @@
 <script setup>
+import { trackRegistration } from '@/services/analytics'
 import { ref } from 'vue'
 import { useRouter, RouterLink } from 'vue-router'
 import api from '@/services/api.js'
@@ -66,6 +67,7 @@ async function register() {
       password: form.value.password,
     })
 
+    if (response.status === 201) trackRegistration()
     const email = form.value.email.trim().toLowerCase()
 
     // Keep only the email needed for the next verification step.

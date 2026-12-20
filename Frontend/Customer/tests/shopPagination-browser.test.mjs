@@ -74,7 +74,7 @@ test('Shop discovery and navigation before and after JavaScript on desktop and m
     assert.equal(page.url(),origin+'/shop/page/2?'+campaign)
     assert.match(await page.locator('meta[name=robots]').getAttribute('content'),/^index/)
     if (enabled) {
-      assert.deepEqual(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('southwestCampaign'))),Object.fromEntries(new URLSearchParams(campaign)))
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('southwestCampaign')), null)
     }
     await page.goto(origin+'/shop/page/2')
     await page.reload()

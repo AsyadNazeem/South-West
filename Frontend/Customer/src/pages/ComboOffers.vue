@@ -1,4 +1,5 @@
 <script setup>
+import { trackSearch } from '@/services/analytics'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ComboOfferCard from '@/components/combo/ComboOfferCard.vue'
@@ -15,6 +16,7 @@ const offers = ref([])
 const hasMore = ref(false)
 const state = ref('loading')
 const retry = ref(0)
+let lastSearch = ''
 
 watch([key, retry], async (_value, _previous, cleanup) => {
   if (route.name !== 'combo-listing') return
@@ -24,6 +26,10 @@ watch([key, retry], async (_value, _previous, cleanup) => {
   try {
     const response = await listCombos(query.value, controller.signal)
     if (controller.signal.aborted) return
+    if (lastSearch !== query.value.search) {
+      lastSearch = query.value.search
+      trackSearch(lastSearch)
+    }
     offers.value = response.data
     hasMore.value = response.has_more
     state.value = 'ready'

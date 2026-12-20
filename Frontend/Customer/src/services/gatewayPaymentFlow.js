@@ -9,9 +9,10 @@ export function createPaymentFlow({
   storage,
   recoveryStorage = null,
   navigate,
+  onVerifiedReceipt,
   enabled = GATEWAY_CUSTOMER_ENABLED
 }) {
-  const gateway = createGatewayPaymentApi(api, { enabled })
+  const gateway = createGatewayPaymentApi(api, { enabled, onVerifiedReceipt })
   const key = 'southWestPendingGatewayPayment'
   const recoveryKey = 'southWestGuestPaymentRecovery'
   let starting = false
