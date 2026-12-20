@@ -59,7 +59,11 @@ async function login() {
       return
     }
 
-    await router.push('/')
+    const returnPath = route.query.redirect
+    const safePath = typeof returnPath === 'string' && /^\/(?![\\/])/.test(returnPath) &&
+      !/[\\\u0000-\u001f]/.test(returnPath)
+    const destination = safePath ? router.resolve(returnPath) : null
+    await router.push(destination?.matched.length && destination.name !== route.name ? destination.fullPath : '/')
   } catch (error) {
     if (error.response?.data?.verification_required) {
       verificationEmail.value = error.response.data.email || identifier.value.trim().toLowerCase()

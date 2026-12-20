@@ -1,9 +1,14 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { addFixedComboToCart } from '@/services/comboCart'
+import { metaComboItem, trackMetaCommerce } from '@/services/analytics'
+import { ShoppingCart } from 'lucide-vue-next'
+import ComboWishlistButton from './ComboWishlistButton.vue'
 import ComboOfferImage from './ComboOfferImage.vue'
 import { comboComparison, comboPrice } from '@/utils/comboCatalogue'
 
-const props = defineProps({ offer: { type: Object, required: true } })
+const props = defineProps({ offer: { type: Object, required: true }, unavailable: Boolean })
 const comparison = computed(() => comboComparison(props.offer))
 const price = computed(() => comboPrice(props.offer))
 
@@ -11,6 +16,30 @@ const detailLink = computed(() => ({
   name: 'combo-detail',
   params: { slug: props.offer.slug }
 }))
+
+const router = useRouter()
+const adding = ref(false)
+const cartMessage = ref('')
+
+async function addToCart() {
+  if (adding.value || props.unavailable || !props.offer.available) return
+  const offer = props.offer
+  cartMessage.value = ''
+  adding.value = true
+  try {
+    const confirmed = await addFixedComboToCart(offer)
+    if (!confirmed) {
+      await router.push({ name: 'combo-detail', params: { slug: offer.slug } })
+      return
+    }
+    cartMessage.value = 'Added to cart'
+    trackMetaCommerce('AddToCart', [metaComboItem(offer, 1, confirmed.configured_price)])
+  } catch (error) {
+    cartMessage.value = error.response?.data?.message || 'Could not add this combo to cart.'
+  } finally {
+    adding.value = false
+  }
+}
 
 // Availability chip next to the price ("In stock" / "Only 3 left"), same as the product card
 const stockChip = computed(() => {
@@ -28,51 +57,54 @@ const stockChip = computed(() => {
 </script>
 
 <template>
-  <article class="combo-card" :class="{ 'is-out': !offer.available }">
+  <article
+    class="combo-card"
+    :class="{ 'is-out': !offer.available, 'is-ended': unavailable, 'is-pair': Number(offer.product_count) === 2 }"
+  >
     <div class="image-wrap">
-      <RouterLink
-        :to="detailLink"
+      <component
+        :is="unavailable ? 'div' : 'RouterLink'"
+        :to="unavailable ? undefined : detailLink"
         class="image-link"
         :aria-label="'View Combo: ' + offer.name"
       >
         <ComboOfferImage :image="offer.cover_image" :name="offer.name" size="card" />
-      </RouterLink>
+      </component>
 
       <span class="tag combo">Combo</span>
-      <span v-if="!offer.available" class="tag out">Out of stock</span>
+      <p v-if="cartMessage" class="cart-message" role="status">{{ cartMessage }}</p>
+      <span v-if="unavailable || !offer.available" class="tag out">{{ unavailable ? 'Unavailable' : 'Out of stock' }}</span>
 
-      <!-- Circle button, bottom right of the image (same spot as the product card actions) -->
       <div class="card-actions">
-        <RouterLink
-          :to="detailLink"
-          class="card-action-btn"
-          title="View combo"
-          aria-hidden="true"
-          tabindex="-1"
-        >
+        <ComboWishlistButton :offer="offer" />
+        <button v-if="!unavailable && offer.available" type="button" class="card-action-btn"
+          :disabled="adding" title="Add to cart" :aria-label="'Add to cart: ' + offer.name" @click="addToCart">
+          <ShoppingCart aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+
+    <component :is="unavailable ? 'div' : 'RouterLink'" :to="unavailable ? undefined : detailLink" class="card-link">
+      <div class="body">
+        <p v-if="offer.product_count" class="brand">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path
-              d="M5 12h14m-6-6 6 6-6 6"
+              d="m12 3 9 5-9 5-9-5 9-5Z M3 13l9 5 9-5"
               stroke="currentColor"
               stroke-width="2"
               stroke-linecap="round"
               stroke-linejoin="round"
             />
           </svg>
-        </RouterLink>
-      </div>
-    </div>
-
-    <RouterLink :to="detailLink" class="card-link">
-      <div class="body">
-        <p class="brand">{{ offer.product_count }} included products</p>
+          <span>{{ offer.product_count }} included products</span>
+        </p>
         <h3 class="name">{{ offer.name }}</h3>
 
         <p v-if="offer.requires_configuration" class="note">
           Variant selection required
         </p>
 
-        <div class="price-row">
+        <div v-if="!unavailable" class="price-row">
           <div class="price-block">
             <span class="price-label">Combo Price</span>
 
@@ -90,7 +122,7 @@ const stockChip = computed(() => {
           </span>
         </div>
       </div>
-    </RouterLink>
+    </component>
   </article>
 </template>
 
@@ -112,10 +144,27 @@ const stockChip = computed(() => {
     transform var(--transition-fast);
 }
 
+/* Thin accent bar along the top edge. It paints over the border, so it adds no height. */
+.combo-card::before {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 4;
+  height: 3px;
+  background: linear-gradient(90deg, var(--color-primary), var(--color-accent, var(--color-primary)));
+  content: '';
+  pointer-events: none;
+}
+
+.combo-card.is-out::before {
+  background: var(--color-border);
+}
+
 /* Hover effects only on devices that can hover */
 @media (hover: hover) {
   .combo-card:hover {
-    border-color: var(--color-border);
+    border-color: color-mix(in srgb, var(--color-primary) 35%, var(--color-border));
     box-shadow: 0 10px 28px rgb(0 0 0 / 9%);
     transform: translateY(-2px);
   }
@@ -136,7 +185,13 @@ const stockChip = computed(() => {
   margin: 6px 6px 0;
   overflow: hidden;
   border-radius: 10px;
-  background: var(--color-surface-muted);
+  /* Soft glow behind the products instead of a flat tint */
+  background: radial-gradient(
+    120% 90% at 50% 35%,
+    var(--color-surface) 0%,
+    var(--color-surface-muted) 100%
+  );
+  box-shadow: inset 0 0 0 1px var(--color-border-soft);
 }
 
 .image-link {
@@ -175,6 +230,31 @@ const stockChip = computed(() => {
   opacity: 0.55;
 }
 
+/* "+" between the two products of a pair combo */
+.combo-card.is-pair .image-wrap::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin: -15px 0 0 -15px;
+  padding-bottom: 2px;
+  box-sizing: border-box;
+  border: 1px solid var(--color-border);
+  border-radius: 50%;
+  background: var(--color-surface);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+  color: var(--color-primary);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1;
+  content: '+';
+  pointer-events: none;
+}
+
 /* ---------- Tags ---------- */
 .tag {
   position: absolute;
@@ -194,6 +274,7 @@ const stockChip = computed(() => {
   background: var(--color-accent, #e0bd70);
   color: var(--color-on-accent, #30250d);
   border: 1px solid color-mix(in srgb, var(--color-accent-deep, var(--color-accent, #b38b39)) 55%, transparent);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 14%);
   font-size: 10px;
   font-weight: var(--font-weight-bold);
   letter-spacing: 0.08em;
@@ -216,6 +297,10 @@ const stockChip = computed(() => {
   display: flex;
 }
 
+.card-actions { gap: 6px; }
+.is-ended .image-wrap, .is-ended .body { filter: grayscale(1); }
+.is-ended .body { color: var(--color-text-muted); }
+
 .card-action-btn {
   display: grid;
   place-items: center;
@@ -228,12 +313,16 @@ const stockChip = computed(() => {
   color: var(--color-primary);
   box-shadow: 0 2px 8px rgb(0 0 0 / 14%);
   text-decoration: none;
+  cursor: pointer;
   transition:
     background var(--transition-fast),
     color var(--transition-fast),
     border-color var(--transition-fast),
     transform var(--transition-fast);
 }
+
+.cart-message { position: absolute; z-index: 4; inset-inline: 8px; bottom: 48px; margin: 0; padding: 4px 8px; border-radius: 6px; background: var(--color-surface); text-align: center; font-size: 12px; }
+.card-action-btn:disabled { opacity: .55; cursor: wait; }
 
 .card-action-btn svg {
   width: 18px;
@@ -250,20 +339,15 @@ const stockChip = computed(() => {
   transform: scale(0.92);
 }
 
-/* Mouse users: the button appears while hovering the image.
-   Touch screens have no hover, so there it stays visible. */
 @media (hover: hover) and (pointer: fine) {
   .card-actions {
     opacity: 0;
-    transform: translateY(8px);
     pointer-events: none;
-    transition: opacity var(--transition-fast), transform var(--transition-fast);
   }
 
-  .image-wrap:hover .card-actions,
-  .image-wrap:focus-within .card-actions {
+  .combo-card:hover .card-actions,
+  .combo-card:focus-within .card-actions {
     opacity: 1;
-    transform: translateY(0);
     pointer-events: auto;
   }
 }
@@ -300,19 +384,33 @@ const stockChip = computed(() => {
   padding: 12px;
 }
 
-/* Small pill, same spot and style as the brand on a product */
+/* Small pill with a layers icon */
 .brand {
+  display: inline-flex;
+  align-items: center;
   align-self: flex-start;
+  gap: 5px;
   max-width: 100%;
   margin: 0;
   padding: 2px 9px;
-  overflow: hidden;
   border-radius: var(--radius-pill);
   background: var(--color-surface-muted);
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-medium);
   line-height: 1.4;
+}
+
+.brand svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--color-primary);
+}
+
+.brand span {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -395,7 +493,13 @@ const stockChip = computed(() => {
   font-size: var(--font-size-xs);
 }
 
+/* Soft green chip. The negative margin cancels the padding, so the row height is unchanged. */
 .save {
+  align-self: flex-start;
+  margin-block: -1px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--color-success-bg);
   color: var(--color-success);
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-semibold);
@@ -449,6 +553,13 @@ const stockChip = computed(() => {
   .image-wrap {
     margin: 4px 4px 0;
     border-radius: 9px;
+  }
+
+  .combo-card.is-pair .image-wrap::after {
+    width: 22px;
+    height: 22px;
+    margin: -11px 0 0 -11px;
+    font-size: 16px;
   }
 
   .tag {

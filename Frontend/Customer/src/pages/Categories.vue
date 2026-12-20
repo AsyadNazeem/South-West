@@ -100,10 +100,6 @@ onMounted(loadCategories)
   padding: 28px 0 68px;
   background: var(--color-background, #f8f9fb);
 }
-.directory-container {
-  width: min(100% - 40px, 1320px);
-  margin: 0 auto;
-}
 .directory-breadcrumb {
   display: flex;
   gap: 10px;
@@ -178,7 +174,4 @@ onMounted(loadCategories)
   text-align: center;
 }
 .error { color: #b42318; }
-@media (max-width: 600px) {
-  .directory-container { width: min(100% - 28px, 1320px); }
-}
 </style>

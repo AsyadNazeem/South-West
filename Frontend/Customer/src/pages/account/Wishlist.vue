@@ -1,4 +1,7 @@
 <script setup>
+import ComboOfferCard from '@/components/combo/ComboOfferCard.vue'
+import { getCombo } from '@/services/comboCatalogue'
+import { savedCombos } from '@/services/comboWishlist'
 import { productPathFor } from '@/utils/productSeo.js'
 import AccountConfirmDialog from '@/components/account/AccountConfirmDialog.vue'
 import AccountPageHeader from '@/components/account/AccountPageHeader.vue'
@@ -7,12 +10,32 @@ import {
   getResponsiveImageSrcSet,
   getResponsiveImageUrl,
 } from '@/utils/mediaUrl'
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '@/services/api'
 
 const router = useRouter()
 const wishlist = ref([])
+const comboStatus = ref({})
+const savedOffers = computed(() => savedCombos.value.map(snapshot => ({
+  offer: comboStatus.value[snapshot.slug]?.offer ?? snapshot,
+  unavailable: comboStatus.value[snapshot.slug]?.unavailable ?? false,
+})))
+
+watch(savedCombos, async (entries, _previous, cleanup) => {
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  await Promise.all(entries.map(async snapshot => {
+    let status
+    try {
+      status = { offer: await getCombo(snapshot.slug, controller.signal) }
+    } catch (error) {
+      status = { unavailable: [404, 410].includes(error.response?.status), offer: snapshot }
+    }
+    if (!controller.signal.aborted) comboStatus.value = { ...comboStatus.value, [snapshot.slug]: status }
+  }))
+}, { immediate: true })
+
 const loading = ref(true)
 const errorMessage = ref('')
 const removingIds = ref([])
@@ -241,7 +264,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="wishlist-page">
-    <AccountPageHeader title="Wishlist" description="Keep track of the products you’ve saved.">
+    <AccountPageHeader title="Wishlist" description="Keep track of the products and combos you’ve saved.">
       <button v-if="!loading && wishlist.length" type="button" class="btn" :disabled="loading" @click="loadWishlist">
         Refresh
       </button>
@@ -272,14 +295,14 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Empty -->
-    <div v-else-if="!wishlist.length" class="state">
+    <div v-else-if="!wishlist.length && !savedOffers.length" class="state">
       <h3>Your wishlist is empty</h3>
       <p class="muted">Save products you're interested in and find them here later.</p>
       <RouterLink to="/" class="btn primary">Browse products</RouterLink>
     </div>
 
     <!-- Products -->
-    <div v-else class="wishlist-list">
+    <div v-else-if="wishlist.length" class="wishlist-list">
       <article v-for="entry in wishlist" :key="entry.id" class="card" :class="{ unavailable: isUnavailable(entry) }">
 
         <div class="media">
@@ -340,6 +363,15 @@ onBeforeUnmount(() => {
       </article>
     </div>
 
+    <section v-if="savedOffers.length" class="saved-combos" aria-label="Saved combos">
+      <h2>Saved combos</h2>
+      <p class="muted">Combo saves are stored in this browser.</p>
+      <div class="wishlist-list">
+        <ComboOfferCard v-for="entry in savedOffers" :key="entry.offer.slug"
+          :offer="entry.offer" :unavailable="entry.unavailable" />
+      </div>
+    </section>
+
     <AccountConfirmDialog v-if="removal" title="Remove from wishlist?" :description="entryName(removal)" confirm-label="Remove product"
       :busy="isRemoving(removal)" @cancel="removal = null" @confirm="removeFromWishlist(removal)" />
   </section>
@@ -347,6 +379,9 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .wishlist-page { width: 100%; min-width: 0; color: var(--color-text); }
+.saved-combos { margin-top: 24px; }
+.saved-combos h2 { margin: 0 0 4px; }
+.saved-combos .wishlist-list { margin-top: 12px; }
 .muted { margin: 0; color: var(--color-text-muted); font-size: 12px; overflow-wrap: anywhere; }
 button:disabled { cursor: not-allowed; opacity: .55; }
 

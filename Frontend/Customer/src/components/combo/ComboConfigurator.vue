@@ -1,4 +1,5 @@
 <script setup>
+import ComboWishlistButton from './ComboWishlistButton.vue'
 import { metaComboItem, trackMetaCommerce } from '@/services/analytics'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -354,7 +355,10 @@ function summaryDetails(component) {
     <!-- Final summary -->
     <section v-if="wantReview && components.length" class="wizard-summary" aria-labelledby="summary-title">
       <div class="summary-main">
-        <h2 id="summary-title" class="summary-title">Review your combo</h2>
+        <div class="summary-title-row">
+          <h2 id="summary-title" class="summary-title">Review your combo</h2>
+          <ComboWishlistButton v-if="!editLine" :offer="offer" detail />
+        </div>
         <p class="muted">{{ offer.name }}</p>
 
         <ul class="summary-items">
@@ -467,6 +471,9 @@ function summaryDetails(component) {
       :combo-variant-id="displayVariant?.id"
       :combo-quantity="maxQuantity"
     >
+      <template #combo-wishlist>
+        <ComboWishlistButton v-if="!editLine" :offer="offer" detail />
+      </template>
       <template #combo-price>
         <ComboVariantPicker
           v-if="current.variants.length > 1"
@@ -517,6 +524,7 @@ function summaryDetails(component) {
 </template>
 
 <style scoped>
+.summary-title-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 .combo-wizard { display: grid; gap: 12px; color: var(--color-text); }
 .wizard-progress, .wizard-summary, .wizard-notice, .wizard-loading { width: min(var(--container-store, 1440px), 94%); margin-inline: auto; box-sizing: border-box; }
 .muted { margin: 0; color: var(--color-text-muted); font-size: 13px; }

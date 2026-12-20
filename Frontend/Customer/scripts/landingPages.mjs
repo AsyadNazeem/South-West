@@ -18,7 +18,11 @@ function documentFor(shell,meta,body,schema) {
   }
   if (schema) html=html.replace('</head>',()=>'<script id="southwest-jsonld-landing" type="application/ld+json">'+JSON.stringify(schema).replaceAll('<','\\u003c')+'</script></head>')
   if (!html.includes('<div id="app"></div>')) throw new Error('Missing landing mount point')
-  return html.replace('<div id="app"></div>',()=>'<div id="app"><main style="max-width:76rem;margin:auto;padding:1rem">'+body+'</main></div>')
+  const directory = meta.path === '/categories' || meta.path === '/brands'
+  const content = directory
+    ? '<main><div class="directory-container">'+body+'</div></main>'
+    : '<main style="max-width:76rem;margin:auto;padding:1rem">'+body+'</main>'
+  return html.replace('<div id="app"></div>',()=>'<div id="app">'+content+'</div>')
 }
 
 export function groupLandings(inventory,products) {

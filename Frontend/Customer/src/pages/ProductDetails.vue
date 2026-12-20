@@ -1761,6 +1761,7 @@ onMounted(() => { if (!comboMode.value) loadProduct() })
       />
     </svg>
   </button>
+  <slot v-else name="combo-wishlist" />
 </div>
 
 <p

@@ -82,7 +82,7 @@ onMounted(loadContactInformation)
 
 <template>
   <main class="contact-page">
-    <div class="contact-shell">
+    <div class="contact-shell storefront-container">
       <header class="contact-hero">
         <span class="hero-eyebrow">WE ARE HERE TO HELP</span>
         <h1>Contact Us</h1>
@@ -342,8 +342,7 @@ onMounted(loadContactInformation)
 }
 
 .contact-shell {
-  width: min(1040px, calc(100% - 48px));
-  margin: 0 auto;
+  overflow-wrap: anywhere;
 }
 
 /* Header */
@@ -369,7 +368,6 @@ onMounted(loadContactInformation)
 }
 
 .hero-description {
-  max-width: 760px;
   margin-top: 18px;
   color: var(--cp-muted);
   font-size: 15px;
@@ -413,7 +411,7 @@ onMounted(loadContactInformation)
 /* Contact methods, side by side */
 .method-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
   gap: 14px;
 }
 
@@ -490,7 +488,7 @@ onMounted(loadContactInformation)
 /* Business info and social, side by side */
 .details-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
   gap: 14px;
   margin-top: 14px;
 }
@@ -528,7 +526,7 @@ onMounted(loadContactInformation)
 
 .details-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
   gap: 22px 20px;
   margin-top: 22px;
 }
@@ -633,7 +631,7 @@ onMounted(loadContactInformation)
 /* Help cards, side by side */
 .help-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
   gap: 14px;
 }
 
@@ -795,7 +793,6 @@ onMounted(loadContactInformation)
 
 /* Responsive */
 @media (max-width: 700px) {
-  .contact-shell { width: min(100% - 28px, 1040px); }
   .contact-page { padding-bottom: 56px; }
   .details-card, .help-card, .method-card { padding: 22px; }
   .faq-strip { flex-direction: column; align-items: flex-start; padding: 22px; }

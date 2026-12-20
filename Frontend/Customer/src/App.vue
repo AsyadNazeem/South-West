@@ -80,7 +80,6 @@ const isStandaloneAuthPage = () => [
 
 <style>
 #campaign-countdown-inline:not(:empty) {
-    width: min(var(--container-store, 1440px), 94%);
-    margin: 12px auto 16px;
+    margin-block: 12px 16px;
 }
 </style>

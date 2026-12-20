@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import api from './api'
+import { getCombo, previewComboConfiguration } from './comboCatalogue'
 
 const root = '/store/combo-offers/cart/'
 const marker = 'guestComboCart'
@@ -51,4 +52,26 @@ export async function mergePendingGuestCombos() {
 export async function startComboCheckout(data, mode = cartMode()) {
   const response = await api.post('/store/combo-offers/checkout/' + mode, data)
   return response.data.checkout_url
+}
+
+// The list payload does not expose component IDs. Resolve fixed selections
+// from the current configuration and let the cart endpoint revalidate them.
+export async function addFixedComboToCart(offer) {
+  if (offer.requires_configuration !== false) return null
+  const detail = await getCombo(offer.slug)
+  if (detail.requires_configuration !== false) return null
+  if (!detail.available || !detail.cart_enabled) throw new Error('This combo is no longer available.')
+  const preview = await previewComboConfiguration(detail.slug, {
+    revision: detail.revision, selections: [], quantity: 1, confirm: false,
+  })
+  if (!preview.components?.length || preview.components.some(component => component.variants.length !== 1)) return null
+  const selections = preview.components.map(component => ({
+    component_id: component.id,
+    variant_id: component.variants[0].id,
+  }))
+  const input = { revision: preview.revision, selections, quantity: 1 }
+  const confirmed = await previewComboConfiguration(detail.slug, { ...input, confirm: true })
+  if (!confirmed.complete || !confirmed.available) throw new Error('This combo is no longer available.')
+  await comboCartRequest('post', { data: { slug: detail.slug, ...input } })
+  return confirmed
 }

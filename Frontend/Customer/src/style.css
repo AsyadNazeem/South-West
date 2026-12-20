@@ -310,3 +310,12 @@ html::-webkit-scrollbar,
 body::-webkit-scrollbar {
   display: none;
 }
+
+/* Shared outer width for storefront content and the inline campaign banner. */
+.storefront-container,
+.directory-container,
+#campaign-countdown-inline:not(:empty) {
+  box-sizing: border-box;
+  width: min(var(--container-store, 1440px), 94%);
+  margin-inline: auto;
+}

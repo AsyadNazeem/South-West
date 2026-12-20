@@ -1,5 +1,6 @@
 <script setup>
 import { ref } from 'vue'
+import { Cookie } from 'lucide-vue-next'
 import {
   advertisingConsent, getAnalyticsChoice, isPrivateAnalyticsDocument, setCookiePreferences,
 } from '@/services/analytics'
@@ -38,7 +39,16 @@ function choose(allowAnalytics, allowAdvertising) {
         <button type="button" @click="choose(true, true)">Accept all</button>
       </div>
     </aside>
-    <button v-else class="cookie-settings" type="button" @click="manage">Cookie settings</button>
+    <button
+      v-else
+      class="cookie-settings"
+      type="button"
+      aria-label="Cookie settings"
+      title="Cookie settings"
+      @click="manage"
+    >
+      <Cookie :size="15" aria-hidden="true" />
+    </button>
   </template>
 </template>
 
@@ -56,5 +66,18 @@ function choose(allowAnalytics, allowAdvertising) {
 .cookie-panel { width: min(32rem, calc(100% - 2rem)); padding: 1rem; box-shadow: 0 8px 30px #172b3a24; }
 .cookie-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
 .cookie-panel label { display: block; }
-.cookie-panel button, .cookie-settings { padding: .4rem .65rem; cursor: pointer; }
+.cookie-panel button { padding: .4rem .65rem; cursor: pointer; }
+.cookie-settings {
+  display: grid;
+  place-items: center;
+  inline-size: 28px;
+  block-size: 28px;
+  padding: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.cookie-settings:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
 </style>
