@@ -1,9 +1,25 @@
 const origin = 'https://southwest.lk'
 const events = new Set(['PageView', 'ViewContent', 'Search', 'AddToCart', 'AddToWishlist',
   'InitiateCheckout', 'AddPaymentInfo', 'CompleteRegistration', 'Purchase'])
-let frame
-let queue = []
-let ready = false
+let session
+const grantSyntax = /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:\d{13}$/
+
+export function externalMatchingEnabled(env = import.meta.env) {
+  return env?.VITE_META_CAPI_EXTERNAL_ID_ENABLED === 'true'
+}
+
+export function validExternalGrant(grant, now = Date.now()) {
+  if (!grantSyntax.test(grant ?? '')) return false
+  const issued = Number(grant.split(':')[1])
+  return issued <= now + 60000 && issued + 30 * 86400000 > now
+}
+
+export async function deriveMetaExternalId(grant) {
+  if (!validExternalGrant(grant)) return null
+  const bytes = new TextEncoder().encode('southwest-meta-external-id-v1:' + grant)
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
 
 export function configuredPixel(env = import.meta.env, location = globalThis.location) {
   return env?.PROD && env.MODE === 'production' && env.VITE_META_PIXEL_ENABLED === 'true' &&
@@ -12,38 +28,80 @@ export function configuredPixel(env = import.meta.env, location = globalThis.loc
 }
 
 export function stopMetaPixel() {
-  frame?.remove()
-  frame = undefined
-  queue = []
-  ready = false
+  const previous = session
+  session = undefined
+  if (!previous) return
+  clearTimeout(previous.expiry)
+  previous.queue.length = 0
+  previous.frame.remove()
 }
 
-export function sendMetaEvent(name, data, allowed, eventId) {
+function flush(state) {
+  if (session !== state) return
+  if (!state.allowed()) {
+    stopMetaPixel()
+    return
+  }
+  if (!state.ready || !state.initialized) return
+  try {
+    for (const message of state.queue.splice(0)) {
+      if (session !== state || !state.allowed()) break
+      state.frame.contentWindow.postMessage({
+        ...message, ...(state.externalId && { externalId: state.externalId }),
+      }, '*')
+    }
+  } catch {
+    stopMetaPixel()
+  }
+}
+
+export function sendMetaEvent(name, data, allowed, eventId, grant) {
   try {
     const id = configuredPixel()
     if (!id || !events.has(name) || !allowed()) return false
-    if (!frame) {
-      const target = document.createElement('iframe')
-      target.hidden = true
-      target.title = 'Advertising measurement'
-      target.setAttribute('sandbox', 'allow-scripts')
-      target.referrerPolicy = 'no-referrer'
-      target.src = '/meta-measurement.html'
-      target.addEventListener('load', () => {
-        if (frame !== target || !allowed()) return
-        ready = true
-        for (const message of queue.splice(0)) target.contentWindow.postMessage(message, '*')
+    if (grant !== undefined && !validExternalGrant(grant)) return false
+    if (session && session.grant !== grant) stopMetaPixel()
+    if (!session) {
+      const frame = document.createElement('iframe')
+      frame.hidden = true
+      frame.title = 'Advertising measurement'
+      frame.setAttribute('sandbox', 'allow-scripts')
+      frame.referrerPolicy = 'no-referrer'
+      frame.src = '/meta-measurement.html'
+      const state = { frame, grant, allowed, queue: [], ready: false, initialized: grant === undefined }
+      session = state
+      frame.addEventListener('load', () => {
+        state.ready = true
+        flush(state)
       }, { once: true })
-      document.body.appendChild(target)
-      frame = target
+      document.body.appendChild(frame)
+      if (grant !== undefined) {
+        const remaining = Number(grant.split(':')[1]) + 30 * 86400000 - Date.now()
+        const expire = () => {
+          if (session !== state) return
+          if (!state.allowed()) stopMetaPixel()
+          else {
+            state.expiry = setTimeout(expire, Math.min(86400000, Number(grant.split(':')[1]) + 30 * 86400000 - Date.now()))
+            state.expiry.unref?.()
+          }
+        }
+        state.expiry = setTimeout(expire, Math.min(86400000, remaining))
+        state.expiry.unref?.()
+        void deriveMetaExternalId(grant).then(externalId => {
+          if (session !== state) return
+          if (!externalId || !state.allowed()) return stopMetaPixel()
+          state.externalId = externalId
+          state.initialized = true
+          flush(state)
+        }).catch(() => { if (session === state) stopMetaPixel() })
+      }
     }
-    const message = { id, name, data, ...(eventId && { eventId }) }
-    // The sandbox has an opaque origin. Only validated public data crosses it.
-    if (ready) frame.contentWindow.postMessage(message, '*')
-    else if (queue.length < 50) queue.push(message)
-    else return false
+    if (session.queue.length >= 50) return false
+    session.queue.push({ id, name, data, ...(eventId && { eventId }) })
+    flush(session)
     return true
   } catch {
+    stopMetaPixel()
     return false
   }
 }
