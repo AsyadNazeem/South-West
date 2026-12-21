@@ -1,0 +1,281 @@
+import csv
+import io
+import re
+import sys
+
+from collections import Counter
+from datetime import datetime
+from decimal import Decimal
+from urllib.parse import urlsplit, parse_qs
+
+EXPECTED_HEADERS = [
+    "id",
+    "title",
+    "description",
+    "availability",
+    "condition",
+    "price",
+    "link",
+    "image_link",
+    "brand",
+    "sale_price",
+    "sale_price_effective_date",
+    "item_group_id",
+    "additional_image_link",
+]
+
+REQUIRED_FIELDS = EXPECTED_HEADERS[:9]
+
+errors = []
+ids = set()
+groups = Counter()
+availability = Counter()
+discounted = 0
+dated_discounts = 0
+additional_images = 0
+
+
+def check(condition, product_id, message):
+    if not condition:
+        errors.append(f"{product_id}: {message}")
+
+
+def parse_price(value):
+    if not re.fullmatch(r"[0-9]+\.[0-9]{2} LKR", value):
+        return None
+
+    amount = Decimal(value.split()[0])
+
+    return amount if amount > 0 else None
+
+
+def valid_meta_image_url(value):
+    import re
+
+    return isinstance(value, str) and bool(
+        re.fullmatch(
+            r"https://api\.southwest\.lk/uploads/"
+            r"meta-catalog/images/[a-f0-9]{64}\.jpg",
+            value
+        )
+    )
+
+
+def valid_url(value, hostname, prefix):
+    try:
+        url = urlsplit(value)
+
+        return (
+            url.scheme == "https"
+            and url.netloc == hostname
+            and url.path.startswith(prefix)
+            and len(url.path) > len(prefix)
+        )
+    except ValueError:
+        return False
+
+
+def valid_sale_period(value):
+    try:
+        start, end = value.split("/")
+
+        start = datetime.fromisoformat(
+            start.replace("Z", "+00:00")
+        )
+
+        end = datetime.fromisoformat(
+            end.replace("Z", "+00:00")
+        )
+
+        return (
+            start.tzinfo is not None
+            and end.tzinfo is not None
+            and start < end
+        )
+    except (ValueError, TypeError):
+        return False
+
+
+raw = sys.stdin.buffer.read().decode("utf-8", errors="strict")
+
+reader = csv.DictReader(
+    io.StringIO(raw, newline=""),
+    strict=True
+)
+
+if reader.fieldnames != EXPECTED_HEADERS:
+    raise SystemExit("ERROR: Unexpected CSV headers.")
+
+row_count = 0
+
+for row in reader:
+    row_count += 1
+
+    if None in row or any(v is None for v in row.values()):
+        errors.append(f"Row {row_count}: Invalid column count")
+        continue
+
+    product_id = row["id"]
+
+    check(
+        bool(re.fullmatch(r"sw-v-[1-9][0-9]{0,19}", product_id)),
+        product_id,
+        "Invalid product identifier"
+    )
+
+    check(product_id not in ids, product_id, "Duplicate ID")
+    ids.add(product_id)
+
+    for field in REQUIRED_FIELDS:
+        check(
+            bool(row[field].strip()),
+            product_id,
+            f"Missing required field: {field}"
+        )
+
+    check(len(row["title"]) <= 150, product_id, "Title too long")
+    check(
+        len(row["description"]) <= 5000,
+        product_id,
+        "Description too long"
+    )
+
+    check(
+        len(row["brand"]) <= 100,
+        product_id,
+        "Brand too long"
+    )
+
+    check(
+        row["availability"] in {"in stock", "out of stock"},
+        product_id,
+        "Invalid availability"
+    )
+
+    availability[row["availability"]] += 1
+
+    check(
+        row["condition"] in {"new", "used", "refurbished"},
+        product_id,
+        "Invalid condition"
+    )
+
+    price = parse_price(row["price"])
+
+    check(price is not None, product_id, "Invalid regular price")
+
+    check(
+        valid_url(row["link"], "southwest.lk", "/product/"),
+        product_id,
+        "Invalid product URL"
+    )
+
+    try:
+        variant = parse_qs(
+            urlsplit(row["link"]).query
+        ).get("variant", [])
+
+        check(
+            variant == [product_id.removeprefix("sw-v-")],
+            product_id,
+            "Product URL variant does not match catalog ID"
+        )
+    except ValueError:
+        errors.append(f"{product_id}: Malformed product URL")
+
+    check(
+        valid_meta_image_url(row["image_link"]),
+        product_id,
+        "Invalid primary image URL"
+    )
+
+    if row["sale_price"]:
+        discounted += 1
+
+        sale = parse_price(row["sale_price"])
+
+        check(
+            sale is not None and price is not None and sale < price,
+            product_id,
+            "Invalid sale price"
+        )
+
+        if row["sale_price_effective_date"]:
+            dated_discounts += 1
+
+            check(
+                valid_sale_period(row["sale_price_effective_date"]),
+                product_id,
+                "Invalid campaign date range"
+            )
+    else:
+        check(
+            not row["sale_price_effective_date"],
+            product_id,
+            "Campaign dates without a sale price"
+        )
+
+    if row["item_group_id"]:
+        groups[row["item_group_id"]] += 1
+
+        check(
+            bool(re.fullmatch(
+                r"sw-p-[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}",
+                row["item_group_id"]
+            )),
+            product_id,
+            "Invalid group identifier"
+        )
+
+    if row["additional_image_link"]:
+        images = row["additional_image_link"].split(",")
+
+        additional_images += len(images)
+
+        check(len(images) <= 10, product_id, "Too many images")
+
+        check(
+            len(images) == len(set(images)),
+            product_id,
+            "Duplicate additional images"
+        )
+
+        for image in images:
+            check(
+                valid_meta_image_url(image),
+                product_id,
+                "Invalid additional image URL"
+            )
+
+            check(
+                image != row["image_link"],
+                product_id,
+                "Primary image repeated in additional images"
+            )
+
+if not row_count:
+    errors.append("Catalog contains no product rows.")
+
+print("\nMETA CATALOG CSV VALIDATION")
+print("=" * 60)
+print(f"CSV columns:             {len(EXPECTED_HEADERS)}")
+print(f"Product variants:        {row_count}")
+print(f"Unique IDs:              {len(ids)}")
+print(f"In stock:                {availability['in stock']}")
+print(f"Out of stock:            {availability['out of stock']}")
+print(f"Discounted variants:     {discounted}")
+print(f"Dated discounts:         {dated_discounts}")
+print(f"Product groups:          {len(groups)}")
+print(f"Grouped variants:        {sum(groups.values())}")
+print(f"Additional images:       {additional_images}")
+print(f"Validation errors:       {len(errors)}")
+
+if errors:
+    print("\nVALIDATION ERRORS")
+
+    for error in errors:
+        print(error)
+
+    raise SystemExit(1)
+
+print("\nSUCCESS: All CSV rows passed local validation.")
