@@ -1,6 +1,6 @@
 'use strict';
 
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash, createHmac } = require('node:crypto');
 const { isIP } = require('node:net');
 const { rateLimit } = require('express-rate-limit');
 const { QueryTypes } = require('sequelize');
@@ -53,15 +53,98 @@ function clientAddress(req, proxyIp) {
     return typeof forwarded === 'string' && isIP(forwarded.trim()) ? forwarded.trim() : null;
 }
 
+const externalGrantPattern =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:\d{13}$/;
+
+function externalId(grant) {
+    if (
+        typeof grant !== 'string' ||
+        !externalGrantPattern.test(grant)
+    ) return null;
+
+    return createHash('sha256')
+        .update('southwest-meta-external-id-v1:' + grant)
+        .digest('hex');
+}
+
+function policyAcceptsGrant(policy, grant) {
+    if (typeof grant !== 'string') return false;
+
+    if (policy === 'external_id_ua') {
+        return Boolean(externalId(grant));
+    }
+
+    return policy === 'ip_ua' &&
+        !externalGrantPattern.test(grant.toLowerCase());
+}
+
+function validUserAgent(ua) {
+    return typeof ua === 'string' &&
+        /^[ -~]{1,512}$/.test(ua);
+}
+
+function matchingUserData(req, proxyIp, policy, grant) {
+    const ua = req.get('user-agent');
+
+    if (!validUserAgent(ua)) return null;
+
+    if (policy === 'external_id_ua') {
+        const id = externalId(grant);
+
+        if (!id || !grantExpiry(grant)) return null;
+
+        return {
+            external_id: [id],
+            client_user_agent: ua
+        };
+    }
+
+    if (policy !== 'ip_ua') return null;
+
+    const ip = clientAddress(req, proxyIp);
+
+    if (!isIP(ip || '')) return null;
+
+    return {
+        client_ip_address: ip,
+        client_user_agent: ua
+    };
+}
+
+function matchingDataAllowed(data, policy, grant) {
+    if (
+        !data ||
+        !validUserAgent(data.client_user_agent) ||
+        !policyAcceptsGrant(policy, grant)
+    ) return false;
+
+    const keys = Object.keys(data).sort().join(',');
+
+    if (policy === 'external_id_ua') {
+        return keys === 'client_user_agent,external_id' &&
+            Array.isArray(data.external_id) &&
+            data.external_id.length === 1 &&
+            data.external_id[0] === externalId(grant);
+    }
+
+    return keys === 'client_ip_address,client_user_agent' &&
+        Boolean(isIP(data.client_ip_address || ''));
+}
+
 function configuration(env = process.env) {
     if (env.NODE_ENV !== 'production' || env.APP_ENV !== 'production' ||
-        env.META_CAPI_ENABLED !== 'true' || env.META_CAPI_MATCHING_POLICY !== 'ip_ua' || !isIP(env.META_CAPI_TRUSTED_PROXY_IP || '') ||
+        env.META_CAPI_ENABLED !== 'true' ||
+        !['ip_ua', 'external_id_ua'].includes(env.META_CAPI_MATCHING_POLICY) ||
+        (env.META_CAPI_MATCHING_POLICY === 'ip_ua' &&
+            !isIP(env.META_CAPI_TRUSTED_PROXY_IP || '')) ||
         !/^\d{5,30}$/.test(env.META_PIXEL_ID || '') ||
         !/^v(?:25|26)\.0$/.test(env.META_GRAPH_API_VERSION || '') ||
         !/^[A-Za-z0-9_-]{20,2048}$/.test(env.META_CAPI_ACCESS_TOKEN || '') ||
         (env.META_CAPI_TEST_EVENT_CODE && !/^[A-Za-z0-9_-]{1,80}$/.test(env.META_CAPI_TEST_EVENT_CODE))) return null;
     return { pixel: env.META_PIXEL_ID, version: env.META_GRAPH_API_VERSION,
-        token: env.META_CAPI_ACCESS_TOKEN, testCode: env.META_CAPI_TEST_EVENT_CODE };
+        token: env.META_CAPI_ACCESS_TOKEN,
+        matchingPolicy: env.META_CAPI_MATCHING_POLICY,
+        testCode: env.META_CAPI_TEST_EVENT_CODE };
 }
 
 const query = (db, sql, replacements = {}, type) => db.query(sql, { replacements, type, logging: false });
@@ -72,7 +155,15 @@ function consentRoutes(app, db) {
         const { grant, accepted } = req.body || {};
         const expiry = grantExpiry(grant);
         if (!expiry || typeof accepted !== 'boolean') return res.sendStatus(400);
-        if (accepted && !configuration()) return res.sendStatus(404);
+        if (accepted) {
+            const config = configuration();
+
+            if (!config) return res.sendStatus(404);
+
+            if (!policyAcceptsGrant(config.matchingPolicy, grant)) {
+                return res.sendStatus(409);
+            }
+        }
         try {
             const expiry = await changeGrant(db, grant, accepted);
             if (!accepted) return res.sendStatus(204);
@@ -83,7 +174,10 @@ function consentRoutes(app, db) {
     });
 }
 
-function purchasePayload(order, products, combos, req, proxyIp) {
+function purchasePayload(
+    order, products, combos, req, proxyIp,
+    policy = 'ip_ua', grant
+) {
     const contents = [
         ...products.map(line => ({
             id: `sw-v-${line.variantId}`, quantity: Number(line.quantity),
@@ -94,15 +188,17 @@ function purchasePayload(order, products, combos, req, proxyIp) {
         }))
     ];
     const value = Number(order.total_amount);
-    const ip = clientAddress(req, proxyIp);
-    const ua = req.get('user-agent');
-    if (!isIP(ip || '') || typeof ua !== 'string' || !/^[ -~]{1,512}$/.test(ua) ||
+    const userData = matchingUserData(
+        req, proxyIp, policy, grant
+    );
+
+    if (!userData ||
         order.total_amount == null || !Number.isFinite(value) || value < 0 || !contents.length ||
         contents.some(line => !/^(sw-v-[1-9]\d{0,19}|combo-[A-Za-z0-9][A-Za-z0-9._-]{0,99})$/.test(line.id) ||
             !Number.isSafeInteger(line.quantity) || line.quantity <= 0 ||
             !Number.isFinite(line.item_price) || line.item_price < 0)) return null;
     return {
-        user_data: { client_ip_address: ip, client_user_agent: ua },
+        user_data: userData,
         custom_data: { currency: 'LKR', value, contents, content_type: 'product',
             content_ids: contents.map(line => line.id),
             num_items: contents.reduce((sum, line) => sum + line.quantity, 0) }
@@ -110,13 +206,39 @@ function purchasePayload(order, products, combos, req, proxyIp) {
 }
 
 async function enqueuePurchase(db, req, order, method, products, combos, env = process.env) {
-    if (!configuration(env) || !['cash', 'card'].includes(method) || req.get('origin') !== storefront) return undefined;
+    const config = configuration(env);
+
+    if (!config || !['cash', 'card'].includes(method) ||
+        req.get('origin') !== storefront) return undefined;
+
     const grant = req.get('x-meta-advertising-grant');
-    if (!grantExpiry(grant)) return undefined;
-    const payload = purchasePayload(order, products, combos, req, env.META_CAPI_TRUSTED_PROXY_IP);
+
+    if (!grantExpiry(grant) ||
+        !policyAcceptsGrant(config.matchingPolicy, grant)) {
+        return undefined;
+    }
+
+    const payload = purchasePayload(
+        order, products, combos, req,
+        env.META_CAPI_TRUSTED_PROXY_IP,
+        config.matchingPolicy, grant
+    );
     if (!payload) return undefined;
 
-    const eventId = randomUUID();
+    const secret = env.META_CAPI_EVENT_ID_SECRET;
+    if (!/^[a-f0-9]{64}$/.test(secret || '')) return undefined;
+
+    const digest = createHmac('sha256', secret)
+        .update('southwest-meta-purchase-v1:' + String(order.id))
+        .digest('hex');
+
+    const eventId = [
+        digest.slice(0, 8),
+        digest.slice(8, 12),
+        '8' + digest.slice(13, 16),
+        'a' + digest.slice(17, 20),
+        digest.slice(20, 32)
+    ].join('-');
     // Called after checkout commits. A separate connection cannot poison
     // the commerce transaction, even when MySQL rolls back a deadlock victim.
     const write = db.query(`INSERT INTO meta_purchase_outbox
@@ -135,7 +257,31 @@ async function enqueuePurchase(db, req, order, method, products, combos, env = p
             new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); })
         ]);
         return inserted === 0 ? undefined : eventId;
-    } catch {
+    } catch (error) {
+        const duplicate =
+            error?.name === 'SequelizeUniqueConstraintError' ||
+            error?.original?.code === 'ER_DUP_ENTRY' ||
+            error?.parent?.code === 'ER_DUP_ENTRY';
+
+        if (duplicate) {
+            try {
+                const [existing] = await query(db,
+                    `SELECT m.event_id FROM meta_purchase_outbox m
+                    JOIN meta_advertising_grants g ON g.grant_id=m.grant_id
+                    WHERE m.order_id=:orderId
+                    AND m.grant_id=:grant AND m.method=:method
+                    AND g.revoked=FALSE AND g.expires_at>NOW(3)
+                    LIMIT 1`,
+                    { orderId: String(order.id), grant, method },
+                    QueryTypes.SELECT
+                );
+                return existing?.event_id || undefined;
+            } catch {
+                console.warn('[meta-purchase] duplicate lookup failed');
+                return undefined;
+            }
+        }
+
         console.warn('[meta-purchase] queue write failed');
         return eventId;
     } finally {
@@ -186,7 +332,14 @@ async function drain(db, config, fetcher) {
             AND g.revoked=FALSE AND g.expires_at>NOW(3) AND ${eligible}`, { lease, orderId }, QueryTypes.SELECT);
         if (!claimed) continue;
         const data = typeof claimed.payload === 'string' ? JSON.parse(claimed.payload) : claimed.payload;
-        const result = Number(claimed.event_time) > 0 ? await send(config, {
+        const matchingAllowed = matchingDataAllowed(
+            data?.user_data,
+            config.matchingPolicy,
+            claimed.grant_id
+        );
+
+        const result = matchingAllowed &&
+            Number(claimed.event_time) > 0 ? await send(config, {
             event_name: 'Purchase', event_id: claimed.event_id, event_time: Number(claimed.event_time),
             action_source: 'website', event_source_url: storefront + '/',
             user_data: data.user_data, custom_data: data.custom_data
@@ -202,4 +355,4 @@ async function drain(db, config, fetcher) {
     }
 }
 
-module.exports = { configuration, consentRoutes, enqueuePurchase, purchasePayload, clientAddress, grantExpiry, changeGrant, send, drain };
+module.exports = { configuration, consentRoutes, enqueuePurchase, purchasePayload, clientAddress, grantExpiry, changeGrant, send, drain, externalId, policyAcceptsGrant, matchingDataAllowed };
