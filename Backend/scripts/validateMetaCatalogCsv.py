@@ -1,4 +1,6 @@
+import argparse
 import csv
+import json
 import io
 import re
 import sys
@@ -23,6 +25,11 @@ EXPECTED_HEADERS = [
     "item_group_id",
     "additional_image_link",
 ]
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--media-feed", action="store_true")
+parser.add_argument("--emit-rows", action="store_true")
+options = parser.parse_args()
 
 REQUIRED_FIELDS = EXPECTED_HEADERS[:9]
 
@@ -50,8 +57,15 @@ def parse_price(value):
 
 
 def valid_meta_image_url(value):
-    import re
-
+    if options.media_feed:
+        # Static media may use the media host, main host or existing API images.
+        # Exclude credentials, redirects encoded in query strings and dot segments.
+        return bool(re.fullmatch(
+            r"https://(?:media\.southwest\.lk|api\.southwest\.lk|southwest\.lk)"
+            r"/(?:images|uploads|meta-catalog)/(?:[A-Za-z0-9_-]+/)*"
+            r"[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:jpg|jpeg|png|webp)",
+            value, re.IGNORECASE
+        ))
     return isinstance(value, str) and bool(
         re.fullmatch(
             r"https://api\.southwest\.lk/uploads/"
@@ -107,6 +121,7 @@ if reader.fieldnames != EXPECTED_HEADERS:
     raise SystemExit("ERROR: Unexpected CSV headers.")
 
 row_count = 0
+validated_rows = []
 
 for row in reader:
     row_count += 1
@@ -116,6 +131,8 @@ for row in reader:
         continue
 
     product_id = row["id"]
+    if options.emit_rows:
+        validated_rows.append(row)
 
     check(
         bool(re.fullmatch(r"sw-v-[1-9][0-9]{0,19}", product_id)),
@@ -255,6 +272,12 @@ for row in reader:
 
 if not row_count:
     errors.append("Catalog contains no product rows.")
+
+if options.emit_rows:
+    if errors:
+        raise SystemExit("ERROR: Catalogue validation failed.")
+    print(json.dumps(validated_rows, ensure_ascii=False))
+    raise SystemExit(0)
 
 print("\nMETA CATALOG CSV VALIDATION")
 print("=" * 60)

@@ -6,7 +6,10 @@ const path = require('node:path');
 const PRODUCTION_ROOT =
     '/home/southwes/southwest-backend';
 
-async function main() {
+async function main(args = process.argv.slice(2)) {
+    const writeReview = args[1] === '--private-review';
+    const dryRun = args[0] === '--media-dry-run' && (args.length === 1 || (args.length === 2 && writeReview));
+    if (args.length && !dryRun) throw new Error('META_CATALOG_UNRECOGNIZED_ARGUMENTS');
     const started = Date.now();
 
     const root = await fs.realpath(
@@ -160,9 +163,11 @@ async function main() {
         publishMetaCatalogFeed
     } = require('../src/services/metaCatalogStaticFeed');
 
-    const { sequelize } = require('../src/models');
-
+    const { acquireCatalogLock } = require('../src/services/metaCatalogLock');
+    const release = await acquireCatalogLock(path.join(root, '.meta-catalog-worker.lock'));
+    let sequelize;
     try {
+        ({ sequelize } = require('../src/models'));
         sequelize.options.logging = false;
 
         await verifyPayableLiveDatabaseIdentity(
@@ -170,6 +175,18 @@ async function main() {
         );
 
         const rows = await metaCatalog();
+        const { mediaFeedConfig, publishMediaFeed } = require('../src/services/metaCatalogMediaFeed');
+        const { resolvePreparedMetaCatalogImage } = require('../src/services/metaCatalogImages');
+        const mediaConfig = mediaFeedConfig();
+        const publishMedia = () => publishMediaFeed(mediaConfig, {
+            rows, dryRun, writeReview,
+            resolveImage: url => resolvePreparedMetaCatalogImage(url, { uploadRoot: actualUploadRoot })
+        });
+
+        if (dryRun) {
+            console.log(JSON.stringify({ event: 'meta_catalog_media_feed', ...await publishMedia() }));
+            return;
+        }
 
         const result = await prepareMetaCatalogImages(
             rows,
@@ -195,14 +212,17 @@ async function main() {
             elapsed_ms: Date.now() - started
         }));
 
-        if (!result.success) {
-            for (const failure of result.failures) {
-                console.error(
-                    '[meta-catalog] Image failed:',
-                    failure.source
-                );
+        let mediaFailure;
+        if (mediaConfig.enabled) {
+            try {
+                console.log(JSON.stringify({ event: 'meta_catalog_media_feed', ...await publishMedia() }));
+            } catch (error) {
+                // A media destination failure must not stop the existing managed feeds.
+                mediaFailure = error;
             }
+        }
 
+        if (!result.success) {
             throw new Error(
                 'META_CATALOG_IMAGE_PREPARATION_FAILED'
             );
@@ -247,17 +267,23 @@ async function main() {
             expiry: direct.deadline
         }));
 
+        if (mediaFailure) throw mediaFailure;
+
     } finally {
-        await sequelize.close();
+        try {
+            await sequelize?.close();
+        } finally {
+            await release();
+        }
     }
 }
 
 if (require.main === module) {
     main().catch(error => {
-        console.error(
-            '[meta-catalog] Worker execution failed:',
-            error.message
-        );
+        const code = error.message === 'PUBLISHER_LOCK_UNAVAILABLE' ||
+            /^META_CATALOG_[A-Z_]+$/.test(error.message)
+            ? error.message : 'META_CATALOG_WORKER_FAILED';
+        console.error(JSON.stringify({ event: 'meta_catalog_worker_failed', code }));
 
         process.exitCode = 1;
     });
