@@ -145,6 +145,37 @@ class HostingConfigTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "operator review"):
                     merge_hosting_config(drift, CANDIDATE)
 
+    def test_exact_cpanel_production_policy_reconciles_once(self):
+        live = (TOOLS / "tests/fixtures/cpanel-combo-live.htaccess").read_bytes()
+        self.assertEqual(hashlib.sha256(live).hexdigest(),
+                         "d35464edd11185505faa0e0ae403e4defe318648f0020e7b7ba1673d0cd4728d")
+        merged = merge_hosting_config(live, CANDIDATE)
+        error_start = live.index(hosting_config.ERROR_DOCUMENT)
+        handler_start = live.index(PHP_BEGIN)
+        expected_tail = live[error_start:live.index(b"# South West combo-offer indexing policy")] + live[handler_start:]
+        self.assertEqual(merged, CANDIDATE + b"\n" + expected_tail)
+        self.assertEqual(merged.count(hosting_config.COMBO_CONDITION), 1)
+        self.assertEqual(merged.count(hosting_config.COMBO_HEADERS), 1)
+        self.assertEqual(hashlib.sha256(merged).hexdigest(),
+                         "fa354122c7a44420a4a1eaf2788171b25400169ce72a38f7957a132b83cebdcf")
+        self.assertEqual(merge_hosting_config(merged, CANDIDATE), merged)
+
+    def test_exact_cpanel_layout_rejects_policy_and_route_drift(self):
+        live = (TOOLS / "tests/fixtures/cpanel-combo-live.htaccess").read_bytes()
+        tail = hosting_config.LIVE_COMBO_POLICY
+        for variant in (
+            live.replace(b"^/combo-offers(/|[?]|$)", b"^/"),
+            live.replace(b'X-Robots-Tag "noindex, follow"', b'X-Robots-Tag "index, follow"'),
+            live.replace(tail, tail + b"\n\n" + tail),
+            live.replace(tail + b"\n\n", b"").replace(hosting_config.ERROR_DOCUMENT, tail + b"\n\n" + hosting_config.ERROR_DOCUMENT),
+            live.replace(b"RewriteRule ^payment-result/?$", b"RewriteRule ^payment-result/+$"),
+            live.replace(b"RewriteBase /", b"RewriteBase /foreign"),
+            CANDIDATE + b"\n" + live[live.index(hosting_config.ERROR_DOCUMENT):],
+        ):
+            with self.subTest(digest=hashlib.sha256(variant).hexdigest()):
+                with self.assertRaisesRegex(ValueError, "operator review"):
+                    merge_hosting_config(variant, CANDIDATE)
+
     def test_valid_merge(self):
         self.assertEqual(
             merge_hosting_config(LIVE, CANDIDATE),

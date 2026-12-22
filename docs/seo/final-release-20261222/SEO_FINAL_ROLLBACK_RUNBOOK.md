@@ -23,3 +23,5 @@ check_sha "$BEFORE_COMBO" "$LIVE_COMBO"
 ~~~
 
 Check prior HTTPS and www behaviour, the original Shop and product, missing product status, utility and encoded payment routes, API, catalogue health and the next scheduled SEO refresh. Preserve all backups and evidence. Do not restore the entire web root or database for this source-only release.
+
+The operator verified the current backup set. Restore the exact transaction before-image. When prepared against the reviewed live file, the restored .htaccess digest is `d35464edd11185505faa0e0ae403e4defe318648f0020e7b7ba1673d0cd4728d`. Keep the captured production file and fixture separate.

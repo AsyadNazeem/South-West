@@ -44,10 +44,73 @@ OPAQUE_ROUTE_START = b"    RewriteRule ^(?:payment-result|cart|login|register|"
 OPAQUE_ROUTE_LIVE = OPAQUE_ROUTE_START.replace(b"payment-result|", b"")
 
 
-def reviewed_live_routes(prefix):
+ERROR_DOCUMENT = b"<Files 403.shtml>\norder allow,deny\nallow from all\n</Files>"
+COMBO_CONDITION = (
+    b"<IfModule mod_setenvif.c>\n"
+    b'    SetEnvIf Request_URI "^/combo-offers(/|$)" SW_COMBO_NOINDEX=1\n'
+    b"</IfModule>"
+)
+COMBO_HEADERS = (
+    b'    Header always set X-Robots-Tag "noindex, follow" env=SW_COMBO_NOINDEX\n'
+    b'    Header always set X-Robots-Tag "noindex, follow" env=REDIRECT_SW_COMBO_NOINDEX\n'
+)
+HEADER_MODULE = b"<IfModule mod_headers.c>\n"
+MEASUREMENT_BLOCK = HEADER_MODULE + b'    <Files "meta-measurement.html">\n'
+HOST_SEPARATOR = rb"(?:[ \t]*\r?\n)+"
+LIVE_COMBO_POLICY = (
+    b"# South West combo-offer indexing policy\n"
+    + COMBO_CONDITION.replace(b"(/|$)", b"(/|[?]|$)")
+    + b"\n\n" + HEADER_MODULE + COMBO_HEADERS + b"</IfModule>"
+)
+GUEST_RULE = b"    RewriteRule ^guest-orders/[1-9][0-9]{0,19}/?$ app-shell.html [END]"
+CHECKOUT_RULE = b"    RewriteRule ^checkout(/address)?(/[^/]+)?$ app-shell.html [END]"
+SHELL_GUARD = br"    RewriteRule ^app-shell\.html$ - [R=404,END]"
+LIVE_ROUTE_GROUP = (
+    SHELL_GUARD + b"\n\n"
+    + b"    RewriteRule ^payment-result/?$ app-shell.html [END]\n"
+    + b"    RewriteRule ^combo-offers/?$ app-shell.html [END]\n"
+    + b"    RewriteRule ^combo-offers/[^/]+/?$ app-shell.html [END]\n"
+    + GUEST_RULE + b"\n\n"
+)
+LIVE_UTILITY_RULES = PAYMENT_SEPARATE.split(b"\n", 1)[1] + b"\n" + CHECKOUT_RULE + b"\n"
+PORTABLE_UTILITY_RULES = b"\n".join((PAYMENT_BASE, COMBO_BASE, CHECKOUT_RULE, GUEST_RULE, b""))
+
+
+def literal_lines(block):
+    return rb"\r?\n".join(re.escape(line) for line in block.split(b"\n"))
+
+
+HOST_TAIL = re.compile(
+    rb"(?:\r?\n){2}(?P<error>" + literal_lines(ERROR_DOCUMENT)
+    + rb")(?P<gap>" + HOST_SEPARATOR + rb")(?P<combo>"
+    + literal_lines(LIVE_COMBO_POLICY) + HOST_SEPARATOR + rb")?\Z"
+)
+
+
+def split_host_tail(prefix):
+    match = HOST_TAIL.search(prefix)
+    if not match:
+        return prefix, b"", False
+    return prefix[:match.start()], match["error"] + match["gap"], match["combo"] is not None
+
+
+def restore_portable_combo_policy(prefix):
+    # Recreate the exact portable location only for recognition. The output
+    # uses the candidate's own pinned policy regardless of live placement.
+    return prefix.replace(
+        MEASUREMENT_BLOCK,
+        COMBO_CONDITION + b"\n\n" + HEADER_MODULE + COMBO_HEADERS + b'    <Files "meta-measurement.html">\n',
+        1,
+    )
+
+
+def reviewed_live_routes(prefix, relocated_combo=False):
     # Exact, line-bounded replacements. No generic normalization of server
     # directives is allowed, including rules adjacent to these hotfixes.
     normalized = b"\n" + prefix + b"\n"
+    if relocated_combo and normalized.count(LIVE_ROUTE_GROUP) == normalized.count(LIVE_UTILITY_RULES) == 1:
+        normalized = normalized.replace(LIVE_ROUTE_GROUP, SHELL_GUARD + b"\n\n", 1)
+        normalized = normalized.replace(LIVE_UTILITY_RULES, PORTABLE_UTILITY_RULES, 1)
     routes = (
         (COMBO_LIVE, COMBO_BASE),
         (COMBO_LIVE.replace(b"(?:/", b"(/"), COMBO_BASE),
@@ -108,33 +171,21 @@ def merge_hosting_config(live, candidate):
     prefix = live[:start]
     suffix = live[end:]
 
-    raw_prefix = prefix.rstrip(b" \t\r\n")
-    reviewed_prefix = raw_prefix.replace(b"\r\n", b"\n")
-
-    # Preserve the exact reviewed cPanel error document block.
-    error_document_block = (
-        b"<Files 403.shtml>\n"
-        b"order allow,deny\n"
-        b"allow from all\n"
-        b"</Files>"
-    )
-
-    preserved_error_document = b""
-
-    if reviewed_prefix.endswith(b"\n\n" + error_document_block):
-        reviewed_prefix = reviewed_prefix[
-            :-len(error_document_block)
-        ].rstrip(b" \t\r\n")
-
-        error_start = raw_prefix.rfind(b"<Files 403.shtml>")
-        preserved_error_document = prefix[error_start:]
-
+    raw_application, preserved_error_document, relocated_combo = split_host_tail(prefix)
+    reviewed_prefix = raw_application.rstrip(b" \t\r\n").replace(b"\r\n", b"\n")
+    normalized = restore_portable_combo_policy(reviewed_prefix) if relocated_combo else reviewed_prefix
+    normalized_sha = hashlib.sha256(normalized + b"\n").hexdigest()
+    reviewed_hashes = {
+        REVIEWED_COMBINED_STOREFRONT_SHA256,
+    } if relocated_combo else {
+        REVIEWED_PHASE_3A_SHA256, REVIEWED_INITIAL_3B_SHA256, REVIEWED_PHASE_3B_SHA256,
+        REVIEWED_PHASE_3C_SHA256, REVIEWED_PHASE_4A_SHA256, REVIEWED_VARIANT_ROUTES_SHA256,
+        REVIEWED_API_ORIGIN_SHA256, REVIEWED_COMBINED_STOREFRONT_SHA256, REVIEWED_CANDIDATE_SHA256,
+    }
     require(
-        reviewed_prefix == REVIEWED_LEGACY.rstrip(b" \t\r\n")
-        or hashlib.sha256(
-            reviewed_prefix + b"\n"
-        ).hexdigest() in {REVIEWED_PHASE_3A_SHA256, REVIEWED_INITIAL_3B_SHA256, REVIEWED_PHASE_3B_SHA256, REVIEWED_PHASE_3C_SHA256, REVIEWED_PHASE_4A_SHA256, REVIEWED_VARIANT_ROUTES_SHA256, REVIEWED_API_ORIGIN_SHA256, REVIEWED_COMBINED_STOREFRONT_SHA256, REVIEWED_CANDIDATE_SHA256}
-        or reviewed_live_routes(reviewed_prefix),
+        normalized_sha in reviewed_hashes
+        or (not relocated_combo and reviewed_prefix == REVIEWED_LEGACY.rstrip(b" \t\r\n"))
+        or reviewed_live_routes(normalized, relocated_combo),
         "Unexpected hosting directives; operator review required (application SHA-256: "
         + hashlib.sha256(reviewed_prefix + b"\n").hexdigest() + ")",
     )

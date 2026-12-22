@@ -32,7 +32,7 @@
     {
       "path": "Frontend/Customer/public/.htaccess",
       "baseline_git_sha256": "5f46031a90997e88358603e6e07ee705e55f1a2493ae7e7a5b4db14e2f90de7b",
-      "production_sha256": null,
+      "production_sha256": "d35464edd11185505faa0e0ae403e4defe318648f0020e7b7ba1673d0cd4728d",
       "candidate_sha256": "6cca4cc476482e7be833a35e6d9040e82f6b0caaa30733203503c18bbc83ae1c",
       "bytes": 7208,
       "generated": false,
@@ -40,7 +40,8 @@
       "owner": "account-owned, confirm current production owner",
       "mode": "0644, confirm approved live mode",
       "installation_order": 40,
-      "rollback_source": "verified exact live before-image in private transaction"
+      "rollback_source": "verified exact live before-image in private transaction",
+      "expected_merged_sha256": "fa354122c7a44420a4a1eaf2788171b25400169ce72a38f7957a132b83cebdcf"
     },
     {
       "path": "Frontend/Customer/public/landing-route.php",
@@ -267,8 +268,8 @@
       "path": "Frontend/Customer/tools/hosting_config.py",
       "baseline_git_sha256": "485872055652c192e6d00153f3b10b5d459fadb094a407caeebb5fcc25fc1f31",
       "production_sha256": null,
-      "candidate_sha256": "da42991ee0c68cbc8e0fefdc8929b1a75bc91e2a3e237fba2300704c179c6784",
-      "bytes": 7607,
+      "candidate_sha256": "488771b94f0758fb909bd0cdf3a95e1a4c7ebbd9d8d271fc5b6869182cfe5150",
+      "bytes": 10126,
       "generated": false,
       "source_controlled": true,
       "owner": "private build account",

@@ -23,3 +23,9 @@ MySQL suites used freshly initialized socket-only databases. Customer skips are 
 - Scheduled-publication and recovery regression: 9 passed, zero failed or skipped.
 - Production-catalogue artifact after strict homepage finalization: 306 product pages and 123 immutable bundles passed the full selective build inventory.
 - Prepared, sealed, activated and rolled back that artifact on a disposable document root through both publication locks. Restored the routing bytes and source pointer and preserved reused assets and protected feeds. This validates filesystem transactions with synthetic cPanel directives, not live LiteSpeed behavior.
+
+## Exact cPanel merger correction
+
+- 49 Python hosting, deployment inventory, activation and rollback tests passed. The fixture matches the supplied live SHA-256 and reproduces the previous rejection.
+- 9 scheduled publication and recovery regression tests passed.
+- Local Apache/PHP checks against the exact merged rules passed for both payment paths, the raw encoded www redirect, valid/missing/invalid combo paths with a single indexing header, internal inventory denial and the separate media host. LiteSpeed execution remains part of approved controlled live verification.
