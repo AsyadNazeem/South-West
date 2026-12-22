@@ -195,6 +195,48 @@ async function updateMediaPolicy(config, filename, expectedSha) {
     }
 }
 
+function catalogueImageIdentity(value) {
+    if (typeof value !== 'string') return value;
+
+    const local = value.match(
+        /^https:\/\/api\.southwest\.lk\/uploads\/(meta-catalog\/images\/[a-f0-9]{64}\.jpg)$/
+    );
+
+    if (local) return local[1];
+
+    const {
+        isManagedCatalogueImageUrl,
+        getManagedR2Key
+    } = require('../utils/managedR2Image');
+
+    if (isManagedCatalogueImageUrl(value)) {
+        return getManagedR2Key(value);
+    }
+
+    return value;
+}
+
+function comparableCatalogueMapping(mapping) {
+    return {
+        image_link: catalogueImageIdentity(
+            mapping.image_link
+        ),
+        additional_image_link: (
+            mapping.additional_image_link || ''
+        )
+            .split(',')
+            .map(value => catalogueImageIdentity(value.trim()))
+            .join(',')
+    };
+}
+
+function sameCatalogueImageMapping(left, right) {
+    return sameMapping(
+        comparableCatalogueMapping(left),
+        comparableCatalogueMapping(right)
+    );
+}
+
 async function generateCandidate(rows, policy, resolveImage) {
     validateMetaCatalog(rows);
     const products = rows.filter(row => row.product).map(row => row.product);
@@ -205,7 +247,7 @@ async function generateCandidate(rows, policy, resolveImage) {
         const override = policy.overrides[product.id];
         if (!override) continue;
         const source = imageMapping(product);
-        if (!sameMapping(source, override.source)) staleOverrides.push({ id: product.id, source });
+        if (!sameCatalogueImageMapping(source, override.source)) staleOverrides.push({ id: product.id, source });
         Object.assign(product, imageMapping(override.desired));
     }
     mapped.sort((a, b) => a.id.localeCompare(b.id, 'en'));

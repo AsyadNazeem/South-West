@@ -1,13 +1,17 @@
 'use strict';
 
 const {
-    resolvePreparedMetaCatalogImage
-} = require('./metaCatalogImages');
+    resolveCatalogueImage
+} = require('./catalogueImageResolver');
+
+const {
+    isManagedCatalogueImageUrl
+} = require('../utils/managedR2Image');
 
 async function mapMetaCatalogImages(
     products,
     {
-        resolveImage = resolvePreparedMetaCatalogImage
+        resolveImage = resolveCatalogueImage
     } = {}
 ) {
     if (!Array.isArray(products)) {
@@ -33,8 +37,11 @@ async function mapMetaCatalogImages(
 
             if (
                 typeof result?.url !== 'string' ||
-                !/^https:\/\/api\.southwest\.lk\/uploads\/meta-catalog\/images\/[a-f0-9]{64}\.jpg$/
-                    .test(result.url)
+                (
+                    !/^https:\/\/api\.southwest\.lk\/uploads\/meta-catalog\/images\/[a-f0-9]{64}\.jpg$/
+                        .test(result.url) &&
+                    !isManagedCatalogueImageUrl(result.url)
+                )
             ) {
                 throw new Error(
                     'Invalid prepared Meta image URL'

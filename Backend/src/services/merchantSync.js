@@ -2,13 +2,19 @@
 const {QueryTypes}=require('sequelize');
 const {client,configuration}=require('./merchantApi');
 const {merchantCatalog,summarize}=require('./merchantCatalog');
+const {
+    mapMerchantCatalogueImages
+}=require('./merchantCatalogueImages');
 const {sequelize}=require('../models');
 const {reconciliationReport}=require('./merchantContent');
 
 async function synchronize({apply=false,config=configuration(),api=client({config}),catalog=merchantCatalog}={}) {
     if (apply && (!config.enabled || config.dryRun)) return {outcome:'skipped',reason:'WRITES_DISABLED'};
     if (!apply) {
-        const rows=await catalog();
+        const rows=await mapMerchantCatalogueImages(
+            await catalog(),
+            {apply:false}
+        );
         const previous=await sequelize.query(
             'SELECT offer_id,result,submitted_at FROM merchant_offer_sync',
             {type:QueryTypes.SELECT}
@@ -30,8 +36,19 @@ async function synchronize({apply=false,config=configuration(),api=client({confi
         await sql.query("UPDATE merchant_sync_runs SET outcome='interrupted',finished_at=UTC_TIMESTAMP() WHERE outcome='running'");
         const [result]=await sql.query("INSERT INTO merchant_sync_runs(started_at,outcome) VALUES(UTC_TIMESTAMP(),'running')");
         run=result.insertId;
+        const deadline=Date.now()+180000;
+
         await api.check();
-        const rows=await catalog(), summary={...summarize(rows),submitted:0,failed:0,issues:0,deferred:0};
+        const rows=await mapMerchantCatalogueImages(
+            await catalog(),
+            {
+                apply:true,
+                deadline:Math.min(
+                    deadline,
+                    Date.now()+60000
+                )
+            }
+        ), summary={...summarize(rows),submitted:0,failed:0,issues:0,deferred:0};
         const [previous]=await sql.query('SELECT *, submitted_at > UTC_TIMESTAMP()-INTERVAL 25 DAY fresh FROM merchant_offer_sync');
         const state=new Map(previous.map(r=>[r.offer_id,r]));
         const pending=rows.filter(r=>{
@@ -43,7 +60,6 @@ async function synchronize({apply=false,config=configuration(),api=client({confi
         });
         // Retry older failures after new work so one bad record cannot starve a catalog.
         pending.sort((a,b)=>Number(state.get(a.offerId)?.result==='failed')-Number(state.get(b.offerId)?.result==='failed'));
-        const deadline=Date.now()+180000;
         for(const row of pending) {
             if (summary.submitted+summary.failed>=100 || Date.now()>deadline) {summary.deferred++;continue;}
             try {

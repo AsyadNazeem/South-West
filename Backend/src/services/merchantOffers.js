@@ -3,6 +3,9 @@
 const {createHash}=require('node:crypto');
 const {catalogId}=require('../utils/catalogId');
 const {merchantText}=require('./merchantContent');
+const {
+    isManagedCatalogueImageUrl
+}=require('../utils/managedR2Image');
 
 function validGtin(value) {
     if (typeof value !== 'string' || !/^(?:\d{8}|\d{12}|\d{13}|\d{14})$/.test(value) || /^0+$/.test(value)) return false;
@@ -31,6 +34,8 @@ function validPayload(payload) {
     const link = /^https:\/\/southwest\.lk\/product\/[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\?variant=([1-9]\d*)$/i.exec(a.link);
     const media = [a.imageLink, ...(Array.isArray(a.additionalImageLinks) ? a.additionalImageLinks : [])];
     return link?.[1] === sku[1] && media.length <= 11 && media.every(value => {
+        if (isManagedCatalogueImageUrl(value)) return true;
+
         try {
             const url = new URL(value);
             return url.origin === 'https://api.southwest.lk' && !url.username && !url.password &&

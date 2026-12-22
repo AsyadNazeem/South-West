@@ -1,4 +1,5 @@
 import argparse
+import os
 import csv
 import json
 import io
@@ -56,7 +57,39 @@ def parse_price(value):
     return amount if amount > 0 else None
 
 
+def valid_catalogue_cdn_url(value):
+    base = os.environ.get("R2_PUBLIC_BASE_URL", "").strip().rstrip("/")
+
+    if not base or not isinstance(value, str):
+        return False
+
+    try:
+        parsed = urlsplit(base)
+
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+        ):
+            return False
+
+        return bool(re.fullmatch(
+            re.escape(base)
+            + r"/meta-catalog/images/[a-f0-9]{64}\.jpg",
+            value
+        ))
+    except ValueError:
+        return False
+
+
 def valid_meta_image_url(value):
+    if valid_catalogue_cdn_url(value):
+        return True
+
     if options.media_feed:
         # Static media may use the media host, main host or existing API images.
         # Exclude credentials, redirects encoded in query strings and dot segments.

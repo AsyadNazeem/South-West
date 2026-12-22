@@ -156,8 +156,12 @@ async function main(args = process.argv.slice(2)) {
     );
 
     const {
-        prepareMetaCatalogImage
-    } = require('../src/services/metaCatalogImages');
+        createCatalogueImagePreparer
+    } = require('../src/services/catalogueImagePreparation');
+
+    const {
+        resolveCatalogueImage
+    } = require('../src/services/catalogueImageResolver');
 
     const {
         publishMetaCatalogFeed
@@ -176,11 +180,12 @@ async function main(args = process.argv.slice(2)) {
 
         const rows = await metaCatalog();
         const { mediaFeedConfig, publishMediaFeed } = require('../src/services/metaCatalogMediaFeed');
-        const { resolvePreparedMetaCatalogImage } = require('../src/services/metaCatalogImages');
         const mediaConfig = mediaFeedConfig();
         const publishMedia = () => publishMediaFeed(mediaConfig, {
             rows, dryRun, writeReview,
-            resolveImage: url => resolvePreparedMetaCatalogImage(url, { uploadRoot: actualUploadRoot })
+            resolveImage: url => resolveCatalogueImage(url, {
+                uploadRoot: actualUploadRoot
+            })
         });
 
         if (dryRun) {
@@ -191,10 +196,9 @@ async function main(args = process.argv.slice(2)) {
         const result = await prepareMetaCatalogImages(
             rows,
             {
-                prepareImage: url =>
-                    prepareMetaCatalogImage(url, {
-                        uploadRoot: actualUploadRoot
-                    })
+                prepareImage: createCatalogueImagePreparer({
+                    uploadRoot: actualUploadRoot
+                })
             }
         );
 
