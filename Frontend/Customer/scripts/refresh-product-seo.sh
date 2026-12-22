@@ -21,7 +21,7 @@ esac
 REVIEWED_ARGS=()
 if (( $# )); then shift; fi
 while (( $# )); do
-    if [[ $# -lt 2 || ! ( $1 == --reviewed-catalog || $1 == --reviewed-landings || $1 == --reviewed-variants ) || $2 != /* || ! -f $2 || $MODE == --recover-only ]]; then
+    if [[ $# -lt 2 || ! ( $1 == --reviewed-catalog || $1 == --reviewed-landings || $1 == --reviewed-variants || $1 == --reviewed-variant-migrations ) || $2 != /* || ! -f $2 || $MODE == --recover-only ]]; then
         echo "Expected a reviewed inventory option and absolute file path"
         exit 1
     fi

@@ -13,7 +13,7 @@ import subprocess
 import fcntl
 import hashlib
 import sys
-from variant_inventory import scan_variants, validate_variant_inventory, active_variants, variant_id
+from variant_inventory import review_variant_migrations, scan_variants, validate_variant_inventory, active_variants, variant_id
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
@@ -39,6 +39,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--reviewed-landings", type=Path)
 parser.add_argument("--reviewed-catalog", type=Path)
 parser.add_argument("--reviewed-variants", type=Path)
+parser.add_argument("--reviewed-variant-migrations", type=Path)
 parser.add_argument("--variant-snapshots", action="store_true")
 parser.add_argument("--stage", type=Path)
 parser.add_argument("--live", required=True, type=Path)
@@ -1025,8 +1026,12 @@ if args.variant_snapshots:
     obsolete = previous_variants - proposed_variants
     print("Proposed variant inventory:", json.dumps(sorted(proposed_variants)))
     print("Variant snapshots to retire:", len(obsolete))
-    if obsolete or args.reviewed_variants:
-        require(args.reviewed_variants is not None, "Variant removal requires --reviewed-variants")
+    migrations = review_variant_migrations(
+        live, stage, previous_variants, proposed_variants, args.reviewed_variant_migrations,
+        args.reviewed_catalog, expected,
+    )
+    print("Reviewed variant migrations:", json.dumps(migrations))
+    if args.reviewed_variants:
         approved = json.loads(args.reviewed_variants.read_text())
         require(isinstance(approved, list) and all(isinstance(name, str) for name in approved)
                 and len(approved) == len(proposed_variants) and set(approved) == proposed_variants,
@@ -1062,7 +1067,7 @@ if args.variant_snapshots:
         validate_product_content(old, meta, url, target.stem)
         retired.append((target, b""))
     print("Validated variant snapshots:", len(proposed_variants))
-elif args.reviewed_variants:
+elif args.reviewed_variants or args.reviewed_variant_migrations:
     raise RuntimeError("Reviewed variant inventory requires --variant-snapshots")
 
 validate_catalog_offers(offer_records)

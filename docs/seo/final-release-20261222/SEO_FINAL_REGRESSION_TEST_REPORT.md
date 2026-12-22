@@ -29,3 +29,10 @@ MySQL suites used freshly initialized socket-only databases. Customer skips are 
 - 49 Python hosting, deployment inventory, activation and rollback tests passed. The fixture matches the supplied live SHA-256 and reproduces the previous rejection.
 - 9 scheduled publication and recovery regression tests passed.
 - Local Apache/PHP checks against the exact merged rules passed for both payment paths, the raw encoded www redirect, valid/missing/invalid combo paths with a single indexing header, internal inventory denial and the separate media host. LiteSpeed execution remains part of approved controlled live verification.
+
+## Variant slug migration correction
+
+- Customer full suite with local PHP CGI: 246 passed, zero failed, 19 opt-in cases skipped.
+- Hosting, migration and deployment transaction: 58 passed, zero failed or skipped.
+- Scheduled publication and recovery: nine passed, zero failed or skipped.
+- Disposable publish/rollback used the reported slug pair with a previously captured catalogue reshaped locally to represent the move. The corrected tools rejected missing approval, recorded and retired the old path, restored its bytes and mode, and published it through the independent scheduled transaction.

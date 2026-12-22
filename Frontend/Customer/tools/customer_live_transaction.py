@@ -83,7 +83,16 @@ class Release:
         self.after[".htaccess"] = hosting["merged"]
         inventory = json.loads((job / "inventory.json").read_text())
         retired = set(inventory["retire_with_previous_tree"]) | set(inventory["obsolete_listing_files"])
-        require(self.before.keys() - self.after.keys() <= retired, "Unapproved retirements in backup")
+        variant_retired = set(inventory.get("retire_variant_snapshots", []))
+        moves = inventory.get("variant_migrations", [])
+        require({move["from"] for move in moves} == variant_retired
+                and len(moves) == len(variant_retired)
+                and all(move["to"] in self.after and self.before.get(move["from"]) == move["before_sha256"]
+                        and move["from"] not in self.after
+                        and all(move[key].startswith("product-variants/") for key in ("from", "to"))
+                        for move in moves), "Invalid sealed variant retirements")
+        self.variant_retired = variant_retired
+        require(self.before.keys() - self.after.keys() <= retired | variant_retired, "Unapproved retirements in backup")
         require(inventory["live_config_sha256"] == hosting["live"] and
                 inventory["merged_config_sha256"] == hosting["merged"], "Hosting manifest mismatch")
         self.names = self.before.keys() | self.after.keys()
@@ -108,7 +117,7 @@ class Release:
             require(current in acceptable, f"Unknown current bytes: {name}")
 
     def change(self, forward):
-        order = lambda name: (3 if name == ".htaccess" else 0 if name.startswith("assets/") else
+        order = lambda name: (4 if name == ".htaccess" else 3 if name in self.variant_retired else 0 if name.startswith("assets/") else
                               1 if name in GATEWAYS else 2, name)
         target, other = (self.after, self.before) if forward else (self.before, self.after)
         paths = sorted(self.names, key=order, reverse=not forward)

@@ -23,7 +23,7 @@ from landing_inventory import MARKER, validate_landings, check_replacement
 from catalog_completeness import check_catalog_replacement
 from shop_crawl import audit, valid
 from home_catalogue import replace_catalogue
-from variant_inventory import scan_variants, validate_variant_inventory
+from variant_inventory import review_variant_migrations, scan_variants, validate_variant_inventory
 
 ORIGIN = "https://southwest.lk"
 LANDINGS = "shop offers categories brands contact faq shipping returns about privacy-policy terms".split()
@@ -215,7 +215,7 @@ def copy_files(source, target, names):
         require(digest(output) == digest(source / name), f"Copy verification failed: {name}")
 
 
-def inspect(dist, root, reviewed_catalog=None, reviewed_landings=None):
+def inspect(dist, root, reviewed_catalog=None, reviewed_landings=None, reviewed_variant_migrations=None):
     bundles, products, public = build_inventory(dist)
     pages = PAGES | listing_pages(dist,len(products))
     if "shop-filtered.html" in pages:
@@ -249,7 +249,10 @@ def inspect(dist, root, reviewed_catalog=None, reviewed_landings=None):
     variants = scan_variants(dist)
     previous_variants = scan_variants(root, public=True)
     require(not previous_variants or (dist / "product-variants").is_dir(), "Variant-enabled live site requires variant candidate inventory")
-    require(not (previous_variants - variants), "Variant removal requires reviewed publication support")
+    variant_migrations = review_variant_migrations(
+        root, dist, previous_variants, variants, reviewed_variant_migrations, reviewed_catalog,
+        {"/" + name[:-5] for name in products},
+    )
     if lifecycle:
         require((dist/"product-route.php").read_bytes() == (CUSTOMER/"public/product-route.php").read_bytes(),
                 "Unreviewed product gateway")
@@ -299,6 +302,8 @@ def inspect(dist, root, reviewed_catalog=None, reviewed_landings=None):
         "new_snapshots": sorted(products),
         "previous_variant_snapshots": sorted(previous_variants),
         "new_variant_snapshots": sorted(variants),
+        "variant_migrations": variant_migrations,
+        "retire_variant_snapshots": sorted(previous_variants - variants),
         "retire_with_previous_tree": sorted(previous - products),
         "retain_existing_assets": sorted(old_assets - bundles),
         "root_symlinks_outside_payload": sorted(p.name for p in root.iterdir() if p.is_symlink()),
@@ -444,6 +449,7 @@ def main():
         cmd = sub.add_parser(action)
         cmd.add_argument("--reviewed-landings", type=Path)
         cmd.add_argument("--reviewed-catalog", type=Path)
+        cmd.add_argument("--reviewed-variant-migrations", type=Path)
         cmd.add_argument("dist", type=Path)
         cmd.add_argument("live", type=Path)
         if action == "prepare":
@@ -460,7 +466,7 @@ def main():
     with_dir = os.open(live, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(with_dir, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        inventory, payload, backup = inspect(dist, live, args.reviewed_catalog,args.reviewed_landings)
+        inventory, payload, backup = inspect(dist, live, args.reviewed_catalog, args.reviewed_landings, args.reviewed_variant_migrations)
 
         live_config = (live / ".htaccess").read_bytes()
         candidate_config = (dist / ".htaccess").read_bytes()
@@ -495,6 +501,9 @@ def main():
         backup = {name for name in backup if (live / name).exists()}
         copy_files(dist, out / "payload", payload)
         copy_files(live, out / "backup", backup)
+        for move in inventory["variant_migrations"]:
+            require(digest(out / "backup" / move["from"]) == move["before_sha256"],
+                    "Migration source changed after review: " + move["from"])
         for file, value in [
             ("inventory.json", inventory),
             ("backup-sha256.json", {f: digest(out / "backup" / f) for f in sorted(backup)}),

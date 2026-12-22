@@ -55,14 +55,20 @@ php -l dist/product-route.php
 php -l dist/landing-route.php
 php -l dist/storefront-seo-route.php
 python3 scripts/shop_crawl.py dist
-python3 tools/customer_release.py inventory dist "$LIVE" > "$JOB/production-inventory.json"
-python3 tools/customer_release.py prepare dist "$LIVE" "$JOB/transaction"
+# Set these to absolute private paths after independently reviewing all three inventories.
+: "${REVIEWED_CATALOG:?Set the independently reviewed canonical product path list}"
+: "${REVIEWED_LANDINGS:?Set the independently reviewed entities and memberships}"
+: "${REVIEWED_VARIANT_MIGRATIONS:?Set the exact independently reviewed variant moves}"
+DIST=${DIST:-"$SOURCE/dist"}
+set -- --reviewed-catalog "$REVIEWED_CATALOG" --reviewed-landings "$REVIEWED_LANDINGS" --reviewed-variant-migrations "$REVIEWED_VARIANT_MIGRATIONS"
+python3 tools/customer_release.py inventory "$DIST" "$LIVE" "$@" > "$JOB/production-inventory.json"
+python3 tools/customer_release.py prepare "$DIST" "$LIVE" "$JOB/transaction" "$@"
 python3 tools/customer_release.py restore-preview "$JOB/transaction" "$JOB/restore-preview"
 python3 tools/customer_live_transaction.py seal "$JOB/transaction" | tee "$JOB/customer-seal"
 sha256sum "$LIVE/.htaccess" "$JOB/transaction/merged.htaccess"
 ~~~
 
-If prompted, pass independently reviewed --reviewed-catalog and --reviewed-landings consistently to inventory and prepare. Review every planned retirement and inspect the private payload, merged directives, backup hashes and actual live modes. Recheck price, availability, variants, highlights and featured combos against the current public catalogue; recapture if it changes materially. Keep build-only metadata private. Any unrecognized .htaccess directives require the [read-only follow-up](SEO_FINAL_HOSTING_COMPATIBILITY.md). Do not override the merger. Keep the approved release directory available to the scheduled SEO source pointer.
+This release requires the three independently reviewed files. See the [exact migration format and artifact reuse rules](SEO_FINAL_VARIANT_SLUG_MIGRATION.md). For releases with no variant relocations, omit the variant migration option entirely. Review every planned retirement and inspect the private payload, merged directives, backup hashes and actual live modes. Recheck price, availability, variants, highlights and featured combos against the current public catalogue; recapture if it changes materially. Keep build-only metadata private. Any unrecognized .htaccess directives require the [read-only follow-up](SEO_FINAL_HOSTING_COMPATIBILITY.md). Do not override the merger. Keep the approved release directory available to the scheduled SEO source pointer.
 
 ## 3. Selective activation after explicit approval
 

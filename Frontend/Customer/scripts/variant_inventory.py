@@ -1,4 +1,5 @@
 """Reconcile internal variant snapshots against the staged parent catalog."""
+from hashlib import sha256
 import json
 import re
 import stat
@@ -124,3 +125,75 @@ def validate_variant_inventory(root, products):
         schema = embedded.read('southwest-jsonld-product', required=False)
         records.append(dict(product=payload['product'], variants=payload['variants'], url=url, schema=schema, selectedVariant=variant, explicitVariantId=key))
     return names, records
+
+
+def variant_paths_by_identity(names):
+    """Index scanned paths by stable parent UUID and variant ID."""
+    result = {}
+    parents = {}
+    for name in sorted(names):
+        path = Path(name)
+        identity = (path.parent.name[-36:].lower(), path.stem)
+        require(parents.setdefault(identity[0], path.parent.name) == path.parent.name,
+                "Ambiguous stable product identity: " + name)
+        require(identity not in result, "Ambiguous stable variant identity: " + name)
+        result[identity] = name
+    return result
+
+
+def embedded_migration_identity(root, name, identity):
+    """Check the old or new snapshot actually represents its named variant."""
+    path = Path(name)
+    data = (root / path).read_bytes()
+    html = data.decode("utf-8")
+    embedded = EmbeddedData(html)
+    payload = embedded.read('southwest-product-data')
+    product = payload['product']
+    uuid, key = identity
+    parent = path.parent.name
+    product_id = variant_id(product.get('id'))
+    require(isinstance(product.get('public_id'), str) and product['public_id'].lower() == uuid
+            and product.get('slug') == parent[:-37] and product.get('path') == '/product/' + parent,
+            "Migration snapshot parent identity mismatch: " + name)
+    require(key in active_variants(payload['variants']), "Migration snapshot missing active variant: " + name)
+    url = ORIGIN + product['path']
+    links = Links(html)
+    offer = embedded.read('southwest-jsonld-product').get('offers')
+    require(links.canonicals == [url] and links.robots == ['noindex, nofollow']
+            and isinstance(offer, dict) and offer.get('url') == url + '?variant=' + key,
+            "Migration snapshot selected variant mismatch: " + name)
+    return product_id, sha256(data).hexdigest()
+
+
+def review_variant_migrations(live, stage, previous, proposed, approval, reviewed_catalog, catalog):
+    """Authorize exact path moves only, after both inventories were safely scanned."""
+    previous_by_id = variant_paths_by_identity(previous)
+    proposed_by_id = variant_paths_by_identity(proposed)
+    retired = previous - proposed
+    if not retired and approval is None:
+        return []
+    require(retired and approval is not None, "Variant removal requires a current --reviewed-variant-migrations file")
+    require(reviewed_catalog is not None, "Variant migration requires --reviewed-catalog")
+    approved_catalog = json.loads(reviewed_catalog.read_text())
+    require(isinstance(approved_catalog, list) and all(isinstance(path, str) for path in approved_catalog)
+            and len(approved_catalog) == len(catalog) and set(approved_catalog) == catalog,
+            "Independently reviewed catalog differs from proposed catalog")
+    moves = []
+    old_hashes = {}
+    for identity, old in previous_by_id.items():
+        if old not in retired:
+            continue
+        new = proposed_by_id.get(identity)
+        require(new is not None, "Stable variant removed or replacement missing: " + old)
+        old_id, old_hashes[old] = embedded_migration_identity(live, old, identity)
+        require(embedded_migration_identity(stage, new, identity)[0] == old_id,
+                "Cross-product variant migration: " + old)
+        require('/product/' + Path(new).parent.name in catalog, "Replacement parent absent from reviewed catalog")
+        moves.append({"from": old, "to": new, "product_uuid": identity[0], "variant_id": identity[1]})
+    document = json.loads(approval.read_text())
+    require(isinstance(document, dict) and set(document) == {"version", "migrations"}
+            and type(document["version"]) is int and document["version"] == 1
+            and isinstance(document["migrations"], list) and len(document["migrations"]) == len(moves)
+            and all(move in document["migrations"] for move in moves),
+            "Reviewed variant migration inventory differs from exact current moves")
+    return [dict(move, before_sha256=old_hashes[move["from"]]) for move in moves]
