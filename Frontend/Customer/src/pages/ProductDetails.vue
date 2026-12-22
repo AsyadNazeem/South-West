@@ -1142,6 +1142,8 @@ function markProductUnavailable() {
 async function loadProduct() {
   const requestId = ++latestProductLoadId
   let allowSnapshot = true
+  let loadingVariants = false
+  let verifiedParent = null
   const productSlug = String(route.params.productSlug || '')
   const publicId = productPublicId(productSlug)
 
@@ -1204,6 +1206,8 @@ const found = publicId
     }
 
     // Load variants. Their colour is already included in this response.
+    verifiedParent = found
+    loadingVariants = true
     const variantsResponse = await api.get(
       `/store/products/${found.id}/variants`
     )
@@ -1216,6 +1220,7 @@ const found = publicId
       throw new Error('Unexpected response when loading product variants.')
     }
 
+    loadingVariants = false
     // IMPORTANT:
     // Do not request the colour endpoint again here.
     // Doing so can overwrite a valid colour with null.
@@ -1270,10 +1275,12 @@ await Promise.all([
     // A 404 is authoritative absence. Network errors, timeouts, rate limits,
     // forbidden responses and server failures are transient and must not turn
     // an otherwise valid, statically generated product page into noindex.
-    if (isDefinitiveProductAbsence({ responseStatus: err.response?.status })) {
+    if (!loadingVariants && isDefinitiveProductAbsence({ responseStatus: err.response?.status })) {
       markProductUnavailable()
     } else {
-      const staticProduct = allowSnapshot && readStaticProductData(publicId)
+      const saved = allowSnapshot && readStaticProductData(publicId)
+      const staticProduct = (saved && productPathFor(saved) === route.path && saved) ||
+        (loadingVariants && { ...verifiedParent, variants: [] })
 
       if (staticProduct) {
         // Static fallback data cannot guarantee a current NEW label status.
@@ -1813,7 +1820,7 @@ onMounted(() => { if (!comboMode.value) loadProduct() })
 </p>
 
 <slot v-if="comboMode" name="combo-price" />
-<div v-else class="payment-prices">
+<div v-else-if="!usingStaticProductData" class="payment-prices">
     <p v-if="!selectedOffer">Pricing unavailable for this option.</p>
   <div class="payment-grid">
     <div v-if="selectedVariant && price > 0 && !paymentPrices.some(option => option.id === 'cash' && option.price === price)" class="payment-card">
@@ -1877,7 +1884,7 @@ onMounted(() => { if (!comboMode.value) loadProduct() })
   </div>
 </div>
 
-          <p class="tax-note">
+          <p v-if="!usingStaticProductData" class="tax-note">
             Price shown in Sri Lankan Rupees (LKR).
           </p>
 

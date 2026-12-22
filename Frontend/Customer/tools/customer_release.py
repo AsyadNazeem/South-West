@@ -229,7 +229,9 @@ def inspect(dist, root, reviewed_catalog=None, reviewed_landings=None, reviewed_
         gateway_target = root / seo_gateway
         require((dist / seo_gateway).read_bytes() == (CUSTOMER / "public" / seo_gateway).read_bytes()
                 and not gateway_target.is_symlink()
-                and (not gateway_target.exists() or digest(gateway_target) == digest(dist / seo_gateway)),
+                and (not gateway_target.exists() or digest(gateway_target) == digest(dist / seo_gateway)
+                     or (digest(gateway_target) == "088a99caafab6491422484f8411651d7d55fbe649a55bf598ddccd7be67fba33"
+                         and digest(dist / seo_gateway) == "1a0299bed761949e8ba11367e1deb1a519981dfcc370799cc2b10445fedefb74")),
                 "Unrecognized storefront SEO gateway")
         lifecycle_files.add(seo_gateway)
         lifecycle_files.add("utility-shell.html")
@@ -243,7 +245,9 @@ def inspect(dist, root, reviewed_catalog=None, reviewed_landings=None, reviewed_
         require((dist/"landing-route.php").read_bytes() == (CUSTOMER/"public/landing-route.php").read_bytes()
                 and not gateway.is_symlink() and (not gateway.exists() or digest(gateway)==digest(dist/"landing-route.php") or
                      (digest(gateway) == "fc6b94e33fab7a3e67e874b90faa7bcaa417ba7a446e9103eef7077226467019" and
-                      digest(dist/"landing-route.php") == "8bd4ec5984445b7fdbfd1e383af7de9d582d7058109cb885f1755be2dfe837bc")),
+                      digest(dist/"landing-route.php") == "8bd4ec5984445b7fdbfd1e383af7de9d582d7058109cb885f1755be2dfe837bc") or
+                     (digest(gateway) == "8bd4ec5984445b7fdbfd1e383af7de9d582d7058109cb885f1755be2dfe837bc" and
+                      digest(dist/"landing-route.php") == "b2239ea3b382893496a7db1f81b8b22e0ac464a62c583a940ac0e4b03d868357")),
                 "Unrecognized landing gateway")
     previous, legacy = live_products(root)
     variants = scan_variants(dist)

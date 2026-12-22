@@ -9,7 +9,8 @@
     "build": "vite build --ssrManifest && vite build --ssr scripts/render-information.mjs --outDir node_modules/.cache/southwest-information && node node_modules/.cache/southwest-information/render-information.mjs && node scripts/generate-sitemap.mjs && node scripts/homepageStructuredData.mjs",
     "preview": "vite preview",
     "sitemap:generate": "node scripts/generate-sitemap.mjs",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:seo-release": "SEO_RESILIENCE_REQUIRED=1 node --test tests/seo-resilience-browser.test.mjs"
   },
   "dependencies": {
     "axios": "^1.20.0",

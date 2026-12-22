@@ -48,7 +48,7 @@ test('Shop discovery and navigation before and after JavaScript on desktop and m
       const n = Number(url.searchParams.get('catalogPage'))
       if (listing) params.push(url.searchParams)
       return route.fulfill({headers:{'access-control-allow-origin':'*'},json:listing
-        ? {success:true,data:catalog.get(n) || records,pagination:{totalPages:count,hasMore:n ? n < count : !url.searchParams.has('cursor'),seed:'abcd',nextCursor:'next'}}
+        ? {success:true,data:catalog.get(n) || records,pagination:{totalPages:count,hasMore:n ? n < count : !url.searchParams.has('cursor'),seed:'abcd',nextCursor:n || url.searchParams.has('cursor') ? null : 'next'}}
         : {success:true,data:[]}})
     })
     if (!enabled) {

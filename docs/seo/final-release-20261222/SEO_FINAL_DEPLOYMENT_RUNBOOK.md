@@ -37,6 +37,8 @@ df -i "$JOB" "$LIVE"
 
 ## 2. Build and validate
 
+For the discovery resilience correction, the [required offline browser gate](SEO_FINAL_DISCOVERY_RESILIENCE.md) must pass before staging a production candidate. Build a fresh Customer payload and seal the two exact PHP gateway transitions together with the static HTML and bundles.
+
 Before preparing a payload, run the [exact read-only hosting merge check](SEO_FINAL_HOSTING_COMPATIBILITY.md#exact-production-compatibility-correction). Use a new private job pinned to the corrected release. Keep the earlier diagnostic job as evidence.
 
 Use the approved existing **public** Customer build settings, including the actual API, media, consent, Pixel, CAPI browser matching, GTM and authentication settings. Preserve the Backend environment. No synthetic credentials or staging flags belong in the candidate. The variant mode below is for the existing variant-enabled live storefront. Capture public pre-activation smoke evidence using the [live checklist](SEO_FINAL_LIVE_VERIFICATION.md).

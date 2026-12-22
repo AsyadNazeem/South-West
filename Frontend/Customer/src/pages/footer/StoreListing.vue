@@ -1,7 +1,9 @@
 <script setup>
+import DiscoveryFallback from '@/components/products/DiscoveryFallback.vue'
+import { discoveryFor, discardDiscovery, confirmedCollectionAbsence, rememberDiscovery } from '@/utils/discoverySnapshot'
 import { productPathFor } from '@/utils/productSeo.js'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { parseShopPage, SHOP_PAGE_SIZE, shopPath, numberedShopPages, hasShopFilters } from '@/utils/shopPagination.js'
+import { parseShopPage, SHOP_PAGE_SIZE, shopPath, numberedShopPages, hasShopFilters, campaignKeys } from '@/utils/shopPagination.js'
 import { setPageMeta } from '@/composables/usePageMeta'
 import { useRouter, useRoute } from 'vue-router'
 import { listingContent } from '@/router/listingContent.js'
@@ -15,6 +17,7 @@ const route = useRoute()
 const router = useRouter()
 const page = computed(() => parseShopPage(route.params.page || 1))
 const numbered = computed(() => !isOffers.value && !hasShopFilters(route.query))
+const snapshot = ref(discoveryFor(route))
 const products = ref([])
 const categories = ref([])
 const loading = ref(true)
@@ -96,19 +99,33 @@ function updateItemListSchema() {
       path,
     }]
   })
-  setStructuredData('item-list', itemListSchema(entries))
+  const schema = itemListSchema(entries)
+  setStructuredData('item-list', schema)
+  return schema
+}
+
+function listingRequestKey() {
+  const query = Object.keys(route.query)
+    .filter(key => !campaignKeys.includes(key))
+    .sort()
+    .map(key => [key, route.query[key]])
+
+  return JSON.stringify([route.path, query])
 }
 
 async function loadProducts(reset = true) {
   const requestId = reset ? ++latestLoadId : latestLoadId
+  const requestKey = listingRequestKey()
   if (reset) {
+    snapshot.value = discoveryFor(route)
     products.value = []
     nextCursor.value = null
     shuffleSeed.value = null
     hasMore.value = false
     loading.value = true
+    loadingMore.value = false
     error.value = ''
-    setStructuredData('item-list', null)
+    setStructuredData('item-list', snapshot.value?.schema)
   } else {
     if (loading.value || loadingMore.value || !hasMore.value) return
     loadingMore.value = true
@@ -146,12 +163,39 @@ async function loadProducts(reset = true) {
     if (isOffers.value) params.offers = 1
 
     const response = await api.get('/store/products', { params })
-    if (requestId !== latestLoadId) return
+    if (requestId !== latestLoadId || requestKey !== listingRequestKey()) return
     const payload = response.data
     const list = Array.isArray(payload?.data) ? payload.data : null
 
-    if (!list || !payload?.pagination) {
+    if (payload?.success !== true || !list || typeof payload?.pagination?.hasMore !== 'boolean' ||
+        list.some(row => !productPathFor(row))) {
       throw new Error('Unexpected paginated product API response.')
+    }
+
+    if (numbered.value) {
+      const pagination = payload.pagination
+      const current = page.value
+      const count = parseShopPage(pagination.totalPages)
+
+      const confirmedOutOfRange =
+        current > 1 &&
+        list.length === 0 &&
+        !Object.prototype.hasOwnProperty.call(pagination, 'totalPages') &&
+        pagination.hasMore === false &&
+        pagination.nextCursor === null
+
+      const validNumberedPage =
+        count !== null &&
+        current <= count &&
+        pagination.nextCursor === null &&
+        pagination.hasMore === (current < count) &&
+        list.length <= SHOP_PAGE_SIZE &&
+        (current < count ? list.length === SHOP_PAGE_SIZE : true) &&
+        (list.length > 0 || (current === 1 && count === 1))
+
+      if (!confirmedOutOfRange && !validNumberedPage) {
+        throw new Error('Inconsistent numbered Shop pagination response.')
+      }
     }
 
     const mappedProducts = list.map(product => {
@@ -174,10 +218,13 @@ async function loadProducts(reset = true) {
     })
 
     if (numbered.value && page.value > 1 && !list.length) {
+      discardDiscovery(route.path)
+      snapshot.value = null
       setPageMeta({ title:'Page not found | South West', path:route.path, canonicalPath:null, index:false })
       throw new Error('This Shop page is no longer available.')
     }
     if (reset) {
+      snapshot.value = null
       products.value = mappedProducts
       trackEvent('view_item_list', {
         item_list_name: isOffers.value ? 'Special Offers' : 'All Products',
@@ -196,20 +243,39 @@ async function loadProducts(reset = true) {
       }))
     }
 
-    updateItemListSchema()
+    const schema = updateItemListSchema()
+    if (reset && !hasShopFilters(route.query)) {
+      const links = mappedProducts.map(row => ({href:productPathFor(row), label:row.item_name || row.name, group:'Products'}))
+      if (numbered.value) {
+        const current = page.value
+        if (current > 1) links.push({href:shopPath(current - 1), label:'Previous page', group:'Shop pagination', rel:'prev'})
+        for (const n of numberedShopPages(current, payload.pagination.totalPages ?? current)) {
+          links.push({href:shopPath(n), label:String(n), group:'Shop pagination', current:n === current ? 'page' : undefined})
+        }
+        if (payload.pagination.hasMore && parseShopPage(current + 1)) {
+          links.push({href:shopPath(current + 1), label:'Next page', group:'Shop pagination', rel:'next'})
+        }
+      }
+      rememberDiscovery(route, page.value > 1 ? title.value + ' – Page ' + page.value : title.value, links, schema)
+    }
 
     shuffleSeed.value = payload.pagination.seed
     nextCursor.value = payload.pagination.nextCursor
     totalPages.value = payload.pagination.totalPages ?? page.value
     hasMore.value = Boolean(payload.pagination.hasMore)
   } catch (err) {
-    if (requestId === latestLoadId) {
+    if (requestId === latestLoadId && requestKey === listingRequestKey()) {
+      if (numbered.value && page.value > 1 && confirmedCollectionAbsence(err)) {
+        discardDiscovery(route.path)
+        snapshot.value = null
+        setPageMeta({ title:'Page not found | South West', canonicalPath:null, index:false })
+      }
       error.value = err.response?.data?.message ||
         err.message ||
         'Please try again later.'
     }
   } finally {
-    if (requestId === latestLoadId) {
+    if (requestId === latestLoadId && requestKey === listingRequestKey()) {
       loading.value = false
       loadingMore.value = false
     }
@@ -229,13 +295,7 @@ async function loadCategories() {
 }
 
 watch(
-  [
-    () => route.path,
-    () => route.query.category,
-    () => route.query.brand,
-    numbered,
-    sortBy,
-  ],
+  listingRequestKey,
   () => {
     if (route.params.page && !numbered.value) { router.replace({path:'/shop', query:route.query}); return }
     loadProducts(true)
@@ -248,7 +308,10 @@ onMounted(async () => {
   if (initial === latestLoadId) await loadProducts(true)
 })
 
-onBeforeUnmount(() => setStructuredData('item-list', null))
+onBeforeUnmount(() => {
+  latestLoadId++
+  setStructuredData('item-list', null)
+})
 </script>
 
 <template>
@@ -263,8 +326,8 @@ onBeforeUnmount(() => setStructuredData('item-list', null))
       <header class="store-heading">
         <div>
           <p class="store-eyebrow">{{ content.eyebrow }}</p>
-          <h1>{{ title }}</h1>
-          <p>{{ description }}</p>
+          <h1>{{ snapshot?.heading || title }}</h1>
+          <p>{{ snapshot?.description || description }}</p>
         </div>
         <RouterLink v-if="isOffers" to="/shop" class="store-text-link">
           View all products
@@ -276,7 +339,8 @@ onBeforeUnmount(() => setStructuredData('item-list', null))
         <ProductSort v-model:sort-by="sortBy" />
       </div>
 
-      <ProductGrid
+      <DiscoveryFallback v-if="snapshot" :snapshot="snapshot" :retry="Boolean(error)" @retry="loadProducts(true)" />
+      <ProductGrid v-else
         :products="visibleProducts"
         :loading="loading"
         :error="error"
@@ -304,7 +368,7 @@ onBeforeUnmount(() => setStructuredData('item-list', null))
       </div>
 
       <button
-        v-if="error"
+        v-if="error && !snapshot"
         class="retry-button"
         type="button"
         @click="loadProducts(products.length === 0)"

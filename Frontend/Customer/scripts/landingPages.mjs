@@ -1,3 +1,4 @@
+import { snapshotAttributes } from '../src/utils/discoverySnapshot.js'
 import {writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {listingCards, catalogPages} from './shopPages.mjs'
@@ -20,8 +21,8 @@ function documentFor(shell,meta,body,schema) {
   if (!html.includes('<div id="app"></div>')) throw new Error('Missing landing mount point')
   const directory = meta.path === '/categories' || meta.path === '/brands'
   const content = directory
-    ? '<main><div class="directory-container">'+body+'</div></main>'
-    : '<main style="max-width:76rem;margin:auto;padding:1rem">'+body+'</main>'
+    ? '<main '+snapshotAttributes(meta.path)+'><div class="directory-container">'+body+'</div></main>'
+    : '<main '+snapshotAttributes(meta.path)+' style="max-width:76rem;margin:auto;padding:1rem">'+body+'</main>'
   return html.replace('<div id="app"></div>',()=>'<div id="app">'+content+'</div>')
 }
 

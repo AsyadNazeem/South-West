@@ -86,7 +86,7 @@ foreach (array_slice($response['data'], 0, 20) as $product) {
         seoEscape($name) . '</a><p>LKR ' . number_format((float)$price, 2) . $stock . '</p></li>';
 }
 if ($cards === '' && $response['data'] !== []) seoShell('offers.html');
-$initial = '<main class="storefront-container" data-static-listing-preview><nav aria-label="Breadcrumb"><a href="/">Home</a> / Offers</nav>' .
+$initial = '<main class="storefront-container" data-static-listing-preview data-discovery-version="1" data-discovery-path="/offers"><nav aria-label="Breadcrumb"><a href="/">Home</a> / Offers</nav>' .
     '<h1>Special Offers</h1><p>Explore products with active discounts and special prices.</p>' .
     ($cards === '' ? '<p>No current product offers are available.</p>' : '<ul class="seo-preview-grid">' . $cards . '</ul>') .
     '<p><a href="/categories">Browse categories</a> · <a href="/shop">Shop all products</a></p></main>';

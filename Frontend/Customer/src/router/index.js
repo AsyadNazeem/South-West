@@ -1,3 +1,4 @@
+import { discoveryFor } from '@/utils/discoverySnapshot'
 import { listingMeta } from './listingMeta.js'
 
 import { createRouter, createWebHistory } from 'vue-router'
@@ -276,7 +277,7 @@ router.afterEach((to, from, failure) => {
         if (robots && document.head.querySelector('link[rel="canonical"]')) {
             robots.content = index && import.meta.env?.MODE !== 'staging' ? 'index, follow' : 'noindex, nofollow'
         }
-    } else if (!preserveStaticProductMeta && !preserveLandingHead) {
+    } else if (!preserveStaticProductMeta && !preserveLandingHead && (from.matched.length || !discoveryFor(to))) {
         setPageMeta({
             title: to.params.page ? 'Shop – Page ' + to.params.page + ' | South West Sri Lanka' : to.meta.title || 'South West | Online Store',
             description: to.meta.description,

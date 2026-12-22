@@ -1,4 +1,7 @@
 <script setup>
+import DiscoveryFallback from '@/components/products/DiscoveryFallback.vue'
+import { discoveryFor, rememberDiscovery } from '@/utils/discoverySnapshot'
+import { useRoute } from 'vue-router'
 import { directoryTarget } from '@/utils/landingPage'
 import { onMounted, ref } from 'vue'
 import api from '@/services/api'
@@ -8,6 +11,8 @@ import {
   getResponsiveImageUrl,
 } from '@/utils/mediaUrl'
 
+const route = useRoute()
+const snapshot = ref(discoveryFor(route))
 const content = listingContent['/brands']
 const brands = ref([])
 const loading = ref(true)
@@ -20,8 +25,13 @@ async function loadBrands() {
   try {
     const response = await api.get('/store/brands', {params:{allActive:'1'}})
     const payload = response.data
-    brands.value = Array.isArray(payload?.data) ? payload.data
-      : Array.isArray(payload) ? payload : []
+    const rows = Array.isArray(payload?.data) ? payload.data : payload
+    if (!Array.isArray(rows) || rows.some(row => !row || !row.id || typeof row.name !== 'string' || !row.name.trim() ||
+      (row.slug && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(row.slug)))) throw new Error('Invalid directory response')
+    brands.value = rows
+    if (route.path === '/brands') rememberDiscovery(route, content.heading,
+      rows.filter(row => row.slug).map(row => ({href:directoryTarget('brand', row), label:row.name, group:'Explore'})))
+    snapshot.value = null
   } catch (err) {
     error.value = err.response?.data?.message ||
       'We could not load brands. Please try again.'
@@ -53,7 +63,8 @@ onMounted(loadBrands)
         <p>{{ content.description }}</p>
       </header>
 
-      <div v-if="loading" class="directory-state">Loading brands...</div>
+      <DiscoveryFallback v-if="snapshot" :snapshot="snapshot" :retry="Boolean(error)" @retry="loadBrands" />
+      <div v-else-if="loading" class="directory-state">Loading brands...</div>
       <div v-else-if="error" class="directory-state error">{{ error }}</div>
       <div v-else-if="!brands.length" class="directory-state">
         No brands are available at the moment.

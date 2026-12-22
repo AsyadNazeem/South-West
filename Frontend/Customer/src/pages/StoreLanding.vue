@@ -1,4 +1,6 @@
 <script setup>
+import DiscoveryFallback from '@/components/products/DiscoveryFallback.vue'
+import { discoveryFor, discardDiscovery, validateLandingResponse, confirmedCollectionAbsence, rememberLanding } from '@/utils/discoverySnapshot'
 import {
   ref,
   computed,
@@ -119,6 +121,7 @@ function changeSort(value) {
 function landingApiParams() {
   return Object.fromEntries(Object.entries(route.query).filter(([key])=>apiFilterKeys.includes(key)))
 }
+const snapshot = ref(null)
 const listing = ref(null)
 const view = ref(null)
 const error = ref('')
@@ -166,12 +169,22 @@ onMounted(async () => {
 })
 
 let request = 0
-watch(() => route.fullPath, async () => {
+async function loadCollection() {
   const seq = ++request
   if (!route.meta.landing) return
+  const path = route.path
+  const fullPath = route.fullPath
+  snapshot.value = discoveryFor(route)
   view.value = null
   listing.value = null
   error.value = ''
+  if (snapshot.value) {
+    const { title, description, image, robots, schema } = snapshot.value
+    setPageMeta({ title, description, image, path, index: robots === 'index, follow' })
+    setStructuredData('landing', schema)
+  } else if (hasShopFilters(route.query)) {
+    setStructuredData('landing', null)
+  }
   if (document.querySelector('link[rel="canonical"]')?.getAttribute('href') !== 'https://southwest.lk'+route.path)
     setStructuredData('landing',null)
   const {kind,slug,landingPage} = route.params
@@ -179,19 +192,28 @@ watch(() => route.fullPath, async () => {
   try {
     if (!page) throw new RangeError('Page not found')
     const {data} = await api.get('/store/landings/'+kind+'/'+encodeURIComponent(slug)+'/'+page, {params:landingApiParams()})
-    if (seq !== request) return
+    if (seq !== request || route.fullPath !== fullPath) return
+    validateLandingResponse(data, kind, slug, page)
     const current = landingView(data.entity,page,data.pagination.totalProducts,data.data,import.meta.env.VITE_MEDIA_URL?.trim() || import.meta.env.VITE_API_URL)
+    if (!hasShopFilters(route.query)) rememberLanding(current, data, page)
     setPageMeta({...current.meta,index:current.meta.index && !hasShopFilters(route.query)})
     setStructuredData('landing',hasShopFilters(route.query) ? null : current.schema)
     view.value = current
     listing.value = {...data,page}
+    snapshot.value = null
   } catch (e) {
-    if (seq !== request) return
-    error.value = e instanceof RangeError || e.response?.status === 404 ? 'Page not found' : 'This collection is temporarily unavailable.'
-    setStructuredData('landing',null)
-    setPageMeta({title:error.value+' | South West',canonicalPath:null,index:false})
+    if (seq !== request || route.fullPath !== fullPath) return
+    const missing = !page || confirmedCollectionAbsence(e)
+    error.value = missing ? 'Page not found' : 'This collection is temporarily unavailable.'
+    if (missing) {
+      if (!hasShopFilters(route.query)) discardDiscovery(path)
+      snapshot.value = null
+      setStructuredData('landing',null)
+      setPageMeta({title:error.value+' | South West',canonicalPath:null,index:false})
+    }
   }
-},{immediate:true})
+}
+watch(() => route.fullPath, loadCollection, {immediate:true})
 onBeforeUnmount(() => {
   categoryRequest.abort()
   filterSequence++
@@ -390,6 +412,7 @@ onBeforeUnmount(() => {
 
       </template>
 
+      <DiscoveryFallback v-else-if="snapshot" :snapshot="snapshot" :retry="Boolean(error)" show-heading @retry="loadCollection" />
       <div v-else class="landing-state">
         <p role="status">{{ error || 'Loading products…' }}</p>
       </div>

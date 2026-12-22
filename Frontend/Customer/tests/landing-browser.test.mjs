@@ -19,7 +19,7 @@ test('landing hydration, numbered navigation, history, filtering and temporary f
     const html=await readFile(file('landing-'+entity.kind+'-'+entity.slug+'--'+n+'.html'),'utf8')
     const [,total,paths]=JSON.parse(html.match(/id="southwest-landing-state" type="application\/json">(.*?)<\/script>/s)[1])
     const products=await Promise.all(paths.map(async p=>JSON.parse((await readFile(file(p.slice(1)+'.html'),'utf8')).match(/id="southwest-product-data" type="application\/json">(.*?)<\/script>/s)[1]).product))
-    pages.push({html,response:{entity,related:[],data:products,pagination:{totalProducts:total,totalPages:Math.ceil(total/20)}}})
+    pages.push({html,response:{success:true,entity,related:[],data:products,pagination:{totalProducts:total,totalPages:Math.ceil(total/20)}}})
   }
   for(const width of [375,1280,1600]) {
     const page=await browser.newPage({viewport:{width,height:820}})
@@ -29,7 +29,7 @@ test('landing hydration, numbered navigation, history, filtering and temporary f
       if(url.pathname.startsWith('/assets/')) return route.fulfill({path:file(url.pathname.slice(1)).pathname})
       if(url.pathname.endsWith('/filters') && url.pathname.includes('/store/landings/')) return route.fulfill({json:{success:true,data:{totalProducts:pages[0].response.pagination.totalProducts,minPrice:100,maxPrice:2500,brands:[],categories:[],warranties:[],colors:[]}},headers:{'Access-Control-Allow-Origin':'*'}})
       if(url.pathname.includes('/store/landings/')) return route.fulfill({status:outage?503:200,json:pages[url.pathname.endsWith('/2')?1:0].response,headers:{'Access-Control-Allow-Origin':'*'}})
-      if(route.request().resourceType()==='document') return route.fulfill({contentType:'text/html',body:pages[0].html})
+      if(route.request().resourceType()==='document') return route.fulfill({contentType:'text/html',body:pages[url.pathname.endsWith('/page/2')?1:0].html})
       return route.fulfill({json:{data:[]},headers:{'Access-Control-Allow-Origin':'*'}})
     })
     await page.goto('https://store.test'+path+'?gclid=click')
@@ -48,9 +48,10 @@ test('landing hydration, numbered navigation, history, filtering and temporary f
     await page.goBack()
     await page.waitForFunction(title=>document.title===title,before)
     outage=true
-    await page.goForward()
-    await page.getByText('This collection is temporarily unavailable.',{exact:true}).waitFor()
-    assert.equal(await page.locator('meta[name=robots]').getAttribute('content'),'noindex, nofollow')
+    await page.goto('https://store.test'+path+'/page/2?gclid=click')
+    await page.getByRole('button',{name:'Retry',exact:true}).waitFor()
+    assert.equal(await page.locator('meta[name=robots]').getAttribute('content'),'index, follow')
+    assert.equal(await page.locator('link[rel=canonical]').getAttribute('href'),'https://southwest.lk'+path+'/page/2')
     outage=false
     await page.goto('https://store.test'+path+'?gclid=click')
     await page.locator('main.landing .landing-toolbar').waitFor()

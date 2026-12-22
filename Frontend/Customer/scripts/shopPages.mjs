@@ -1,3 +1,4 @@
+import { snapshotAttributes } from '../src/utils/discoverySnapshot.js'
 import { writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { listingMeta } from '../src/router/listingMeta.js'
@@ -46,7 +47,7 @@ export function renderShop(template, products, page, count, offers = new Map()) 
     nav.push('<a aria-label="Page '+number+'"'+(number === page ? ' aria-current="page"' : '')+' href="'+shopPath(number)+'">'+number+'</a>')
   }
   if (page < count) nav.push('<a rel="next" href="'+shopPath(page+1)+'">Next page</a>')
-  const preview = '<main data-static-listing-preview style="max-width:70rem;margin:2rem auto;padding:1rem;overflow-wrap:anywhere"><nav aria-label="Breadcrumb"><a href="/">Home</a> / Shop</nav><h1>All Products'+(page===1?'':' – Page '+page)+'</h1><ul style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:1rem;list-style:none;padding:0">'+cards+'</ul><nav aria-label="Shop pagination" style="display:flex;flex-wrap:wrap;gap:.75rem">'+nav.join(' ')+'</nav></main>'
+  const preview = '<main '+snapshotAttributes(shopPath(page))+' data-static-listing-preview style="max-width:70rem;margin:2rem auto;padding:1rem;overflow-wrap:anywhere"><nav aria-label="Breadcrumb"><a href="/">Home</a> / Shop</nav><h1>All Products'+(page===1?'':' – Page '+page)+'</h1><ul style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:1rem;list-style:none;padding:0">'+cards+'</ul><nav aria-label="Shop pagination" style="display:flex;flex-wrap:wrap;gap:.75rem">'+nav.join(' ')+'</nav></main>'
   let html = updateCanonical(template,url).replace(/<title>.*?<\/title>/s,()=>'<title>'+escapeHtml(title)+'</title>')
   for (const [attr,key,value] of [['property','og:url',url],['property','og:title',title],['name','twitter:title',title],['name','description',meta.description],['property','og:description',meta.description],['name','twitter:description',meta.description],['name','robots','index, follow']]) html=updateMeta(html,attr,key,value)
   const marker='<div id="app"></div>'

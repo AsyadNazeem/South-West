@@ -4,6 +4,7 @@ import './style.css'
 import './assets/styles/Variable.css'
 import App from './App.vue'
 import router from './router'
+import { captureDiscoverySnapshot } from './utils/discoverySnapshot.js'
 import { captureHomeCatalogueLinks } from './utils/homeIntroduction.js'
 import { nextTick } from 'vue'
 import { useWebsiteTheme } from './composables/useWebsiteTheme'
@@ -20,6 +21,7 @@ if (isPrivateAnalyticsDocument) {
     document.head.appendChild(referrerPolicy)
 }
 
+captureDiscoverySnapshot()
 captureHomeCatalogueLinks()
 const app = createApp(App).use(router)
 const { loadActiveTheme } = useWebsiteTheme()

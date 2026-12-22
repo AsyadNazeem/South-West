@@ -134,9 +134,9 @@ foreach ($data['related'] ?? [] as $row) {
     if (($row['kind'] ?? '') === 'category' && preg_match('~^[a-z0-9]+(?:-[a-z0-9]+)*$~D',$row['slug'] ?? ''))
         $related .= '<a href="/category/'.esc($row['slug']).'">'.esc($row['name']).'</a> ';
 }
-$preview = '<main><nav>'.$nav.'</nav><h1>'.esc($label.$suffix).'</h1>'.($image ? '<img width="96" alt="" src="'.esc($image).'">' : '').
-    '<p>'.esc($description).'</p><p>'.$total.' products</p><nav>'.$related.'</nav>'.
-    ($total ? '<ul>'.$list.'</ul>' : '<p>No products are available in this collection.</p>').'<nav>'.$pages.'</nav></main>';
+$preview = '<main data-discovery-version="1" data-discovery-path="'.esc($path).'"><nav aria-label="Breadcrumb">'.$nav.'</nav><h1>'.esc($label.$suffix).'</h1>'.($image ? '<img width="96" alt="" src="'.esc($image).'">' : '').
+    '<p>'.esc($description).'</p><p>'.$total.' products</p><nav aria-label="Related categories">'.$related.'</nav>'.
+    ($total ? '<ul>'.$list.'</ul>' : '<p>No products are available in this collection.</p>').'<nav aria-label="Pagination">'.$pages.'</nav></main>';
 $shell = preg_replace('~<title>.*?</title>|<link\s+rel="canonical"[^>]*>|<meta\s+(?:name="(?:description|robots|twitter:(?:title|description|image))"|property="og:(?:title|description|url|image)")[^>]*>~s','',$shell);
 $head = '<title>'.esc($title).'</title><link rel="canonical" href="'.esc($url).'">';
 foreach ([['name','description',$description],['name','robots',$total && $trackingOnly?'index, follow':'noindex, nofollow'],['property','og:url',$url],['property','og:image',$image ?: 'https://southwest.lk/SWShareImage.png'],['name','twitter:image',$image ?: 'https://southwest.lk/SWShareImage.png'],['property','og:title',$title],['property','og:description',$description],['name','twitter:title',$title],['name','twitter:description',$description]] as [$attr,$key,$value]) $head .= '<meta '.$attr.'="'.$key.'" content="'.esc($value).'">';
