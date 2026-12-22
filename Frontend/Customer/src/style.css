@@ -328,18 +328,101 @@ body::-webkit-scrollbar {
   overflow-wrap: anywhere;
 }
 
-.landing-container .home-introduction {
-  width: 100%;
+.home-introduction {
+  --home-directory-columns: minmax(0, 1fr);
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: var(--home-directory-columns);
+  gap: clamp(1.25rem, 3vw, 3rem);
+  margin-block: clamp(1.5rem, 4vw, 4rem) 0;
+  padding: clamp(1rem, 3vw, 2.5rem);
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-xl, 1rem);
+  background: var(--color-surface);
+  color: var(--color-text);
 }
 
-.home-introduction {
-  padding-block: 1rem;
+#app > .home-introduction {
+  margin-block-end: clamp(1.5rem, 4vw, 4rem);
+}
+
+.landing-container > .home-introduction {
+  width: 100%;
+  /* Follow all commercially ordered homepage sections. */
+  order: 2147483647;
+}
+
+.home-introduction-overview:only-child {
+  grid-column: 1 / -1;
+}
+
+.home-introduction h1,
+.home-introduction h2 {
+  margin: 0 0 .75rem;
+  color: var(--color-text);
+  line-height: 1.2;
+}
+
+.home-introduction h1 {
+  max-width: 22ch;
+  font-size: clamp(1.4rem, 2.5vw, 2rem);
+}
+
+.home-introduction h2 {
+  font-size: clamp(1.125rem, 1.65vw, 1.375rem);
+}
+
+.home-introduction p {
+  max-width: 52ch;
+  margin: 0 0 1.25rem;
+  color: var(--color-text-muted);
+  line-height: 1.6;
 }
 
 .home-introduction nav {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: .5rem;
+}
+
+.home-introduction a {
   display: flex;
-  flex-wrap: wrap;
-  gap: .5rem 1rem;
+  align-items: center;
+  min-height: 44px;
+  padding: .5rem .75rem;
+  border-radius: var(--radius-md, .5rem);
+  background: var(--color-surface-muted);
+  color: var(--color-primary);
+  font-weight: 600;
+  line-height: 1.35;
+  text-decoration: none;
+}
+
+.home-introduction a:hover {
+  text-decoration: underline;
+}
+
+.home-introduction a:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.home-introduction [data-home-catalogue] {
+  padding-block-start: 1.25rem;
+  border-block-start: 1px solid var(--color-border-soft);
+}
+
+@media (min-width: 48rem) {
+  .home-introduction {
+    --home-directory-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+
+  .home-introduction [data-home-catalogue] {
+    padding-block-start: 0;
+    padding-inline-start: clamp(1.25rem, 3vw, 3rem);
+    border-block-start: 0;
+    border-inline-start: 1px solid var(--color-border-soft);
+  }
 }
 
 .seo-preview-grid {

@@ -15,7 +15,7 @@ const id = '6494822f-0ea2-477d-881c-d88d86a6c48c'
 
 test('homepage initial content has a single heading and escaped public navigation', () => {
   const html = renderHomeIntroduction([['/category/memory', 'Memory & Storage'], ['/product/item-' + id, '<Memory>']])
-  assert.equal([...html.matchAll(/<h1>/g)].length, 1)
+  assert.equal([...html.matchAll(/<h1(?:\s[^>]*)?>/g)].length, 1)
   assert.match(html, /data-home-catalogue/)
   assert.match(html, /Memory &amp; Storage/)
   assert.match(html, /&lt;Memory&gt;/)
@@ -127,7 +127,7 @@ test('homepage content and public navigation survive Vue mount at six viewport w
   const site = 'https://southwest.lk'
   const dist = process.env.SEO_TEST_CUSTOMER_DIST
   try {
-    for (const width of [320, 360, 390, 768, 1024, 1440]) {
+    for (const [width, seasonal] of [[320, true], [360, false], [390, true], [768, false], [1024, true], [1440, false]]) {
       const viewport = {width, height:844}
       const staticPage = await browser.newPage({viewport, javaScriptEnabled:false})
       const livePage = await browser.newPage({viewport})
@@ -138,8 +138,21 @@ test('homepage content and public navigation survive Vue mount at six viewport w
           const url = new URL(route.request().url())
           if (route.request().method() !== 'GET') return route.abort()
           if (url.origin === 'https://fixture.invalid') {
-            const data = url.pathname.includes('/website-theme/') || url.pathname.includes('campaign') ? null : []
-            return route.fulfill({json:{success:true,data,pagination:{hasMore:false}}, headers:{'access-control-allow-origin':'*'}})
+            const now = Date.now()
+            let data = []
+            if (url.pathname.endsWith('/website-theme/active')) {
+              data = seasonal ? {slug:'christmas', config:{}} : null
+            } else if (url.pathname.endsWith('/campaign-countdown')) {
+              data = {campaign_name:'Fixture promotion', start_date:new Date(now - 60000).toISOString(),
+                end_date:new Date(now + 3600000).toISOString()}
+            } else if (url.pathname.endsWith('/homepage-sections')) {
+              data = ['hero_banner', 'shopping_benefits', 'just_for_you'].map((section_key, sort_order) =>
+                ({section_key, sort_order, is_active:true}))
+            } else if (url.pathname.endsWith('/homepage-banners')) {
+              data = [{id:1, title:'Fixture promotion', image_url:site + '/SWLogo.webp'}]
+            }
+            return route.fulfill({json:{success:true,data,server_time:new Date(now).toISOString(),
+              pagination:{hasMore:false}}, headers:{'access-control-allow-origin':'*'}})
           }
           if (url.origin !== site || url.pathname.includes('/meta-measurement')) return route.abort()
           const path = url.pathname === '/' ? 'index.html' : url.pathname.slice(1)
@@ -152,16 +165,31 @@ test('homepage content and public navigation survive Vue mount at six viewport w
         await page.goto(site, {waitUntil:'domcontentloaded'})
       }
       await livePage.locator('footer').waitFor()
+      await livePage.locator('.homepage-banner').waitFor()
+      await livePage.locator('.countdown-inline').waitFor()
+      assert.equal(await livePage.locator('html').getAttribute('data-website-theme'), seasonal ? 'christmas' : null)
+      const [countdown, banner, directory] = await Promise.all(
+        ['.countdown-inline', '.homepage-banner', '.home-introduction'].map(selector => livePage.locator(selector).boundingBox())
+      )
+      assert.ok(countdown.y < banner.y && banner.y + banner.height <= directory.y, width + 'px section order')
+      const firstLink = livePage.locator('.home-introduction a').first()
+      await firstLink.focus()
+      assert.equal(await firstLink.evaluate(element => element.matches(':focus-visible')), true)
+
       const snapshot = page => page.evaluate(() => ({
         text: document.querySelector('.home-introduction h1')?.textContent.trim(),
         links: [...document.querySelectorAll('.home-introduction a')].map(link => [link.getAttribute('href'), link.textContent.trim()]),
         overflow: document.documentElement.scrollWidth - innerWidth,
         headingCount: document.querySelectorAll('h1').length,
+        directoryCount: document.querySelectorAll('.home-introduction').length,
+        layout: getComputedStyle(document.querySelector('.home-introduction')).display,
       }))
       const initial = await snapshot(staticPage)
       const hydrated = await snapshot(livePage)
       assert.deepEqual(hydrated, initial, width + 'px')
       assert.equal(hydrated.headingCount, 1)
+      assert.equal(hydrated.directoryCount, 1)
+      assert.equal(hydrated.layout, "grid")
       assert.equal(hydrated.overflow, 0)
       assert.ok(hydrated.links.some(([path]) => path.startsWith('/product/')), 'Fixture must include an in-stock product')
       assert.deepEqual(errors, [])

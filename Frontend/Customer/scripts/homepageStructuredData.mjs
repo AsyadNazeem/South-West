@@ -9,8 +9,8 @@ import { escapeHtml } from './htmlMeta.mjs'
 export function renderHomeIntroduction(catalogue = []) {
   const anchors = links => links.map(([path, name]) =>
     '<a href="' + escapeHtml(path) + '">' + escapeHtml(name) + '</a>').join(' ')
-  return '<main class="home-introduction" data-static-home-intro><h1>' + escapeHtml(homeTitle) + '</h1><p>' +
-    escapeHtml(homeDescription) + '</p><nav aria-label="Store navigation">' + anchors(homeLinks) + '</nav>' +
+  return '<main class="home-introduction" data-static-home-intro><div class="home-introduction-overview"><h1 id="home-store-title">' + escapeHtml(homeTitle) + '</h1><p>' +
+    escapeHtml(homeDescription) + '</p><nav aria-label="Store navigation">' + anchors(homeLinks) + '</nav></div>' +
     '<!-- southwest-home-catalogue:start -->' + (catalogue.length ? '<section data-home-catalogue><h2>Explore the catalogue</h2><nav aria-label="Catalogue highlights">' +
       anchors(catalogue) + '</nav></section>' : '') + '<!-- southwest-home-catalogue:end --></main>'
 }

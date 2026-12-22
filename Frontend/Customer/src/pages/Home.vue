@@ -886,20 +886,6 @@ onBeforeUnmount(() => {
     >
       <!-- Homepage: banner, benefits and featured product rails -->
       <template v-if="!isProductListing">
-        <section class="home-introduction">
-          <h1>{{ homeTitle }}</h1>
-          <p>{{ homeDescription }}</p>
-          <nav aria-label="Store navigation">
-            <RouterLink v-for="[path, label] in homeLinks" :key="path" :to="path">{{ label }}</RouterLink>
-          </nav>
-          <section v-if="homeCatalogueLinks.length" data-home-catalogue>
-            <h2>Explore the catalogue</h2>
-            <nav aria-label="Catalogue highlights">
-              <RouterLink v-for="[path, label] in homeCatalogueLinks" :key="path" :to="path">{{ label }}</RouterLink>
-            </nav>
-          </section>
-        </section>
-
         <Teleport
           :to="insertionTarget('hero_banner') || 'body'"
           :disabled="!isInsertedHomepageSection('hero_banner') || !insertionTarget('hero_banner')"
@@ -1472,6 +1458,21 @@ onBeforeUnmount(() => {
           <p>Wishing you and your loved ones a joyful and blessed Eid.</p>
         </div>
       </aside>
+      <section v-if="!isProductListing" class="home-introduction" aria-labelledby="home-store-title">
+        <div class="home-introduction-overview">
+          <h1 id="home-store-title">{{ homeTitle }}</h1>
+          <p>{{ homeDescription }}</p>
+          <nav aria-label="Store navigation">
+            <RouterLink v-for="[path, label] in homeLinks" :key="path" :to="path">{{ label }}</RouterLink>
+          </nav>
+        </div>
+        <section v-if="homeCatalogueLinks.length" data-home-catalogue>
+          <h2>Explore the catalogue</h2>
+          <nav aria-label="Catalogue highlights">
+            <RouterLink v-for="[path, label] in homeCatalogueLinks" :key="path" :to="path">{{ label }}</RouterLink>
+          </nav>
+        </section>
+      </section>
     </main>
   </div>
 </template>
