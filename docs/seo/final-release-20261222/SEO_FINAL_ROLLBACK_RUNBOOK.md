@@ -1,3 +1,25 @@
-# Selective rollback
+# Immediate selective rollback
 
-Before activation, generate and review the private restore preview. Verify the original Backend combo hash and file mode, original Customer source pointer, gateway/config backups and exactly which Customer files are newly introduced. Retain prior hashed assets. Under approved rollback, stop publication through existing coordination and keep both publication locks held for the guarded rollback. Match installed candidate checksums before replacing or removing paths. Restore only reviewed before-images and the recorded prior source pointer in the guarded process. Restore the Backend combo file separately if installed and reload only the approved Backend process if required. Keep protected media/feeds, catalogue worker/crons, credentials and rollback evidence intact. Run the live smoke matrix on the restored release.
+Keep this shell and the verified job available during the activation window. Use the exact variables/functions from the [deployment runbook](SEO_FINAL_DEPLOYMENT_RUNBOOK.md). If using a new shell, source no unknown code; reconstruct those values from the pinned private job and confirm the existing lock paths. Keep controlled smoke testing stopped during rollback.
+
+~~~sh
+SEAL=$(cat "$JOB/customer-seal")
+PREVIOUS=$(cat "$JOB/previous-source")
+python3 "$SOURCE/tools/customer_live_transaction.py" rollback "$JOB/transaction" \
+  --live "$LIVE" --seal "$SEAL" --pointer "$POINTER" --previous "$PREVIOUS" --candidate "$SOURCE"
+test "$(readlink "$POINTER")" = "$PREVIOUS"
+cmp "$LIVE/.htaccess" "$JOB/transaction/backup/.htaccess"
+~~~
+
+The helper recovers an interrupted mixture only when every path is the exact before- or after-image. It restores routing first, restores the prior SEO source pointer, and removes newly introduced files only if their verified candidate bytes are still present. If any file differs, the helper stops before mutation. Do not force it. Resolve unknown bytes or lock ownership with the operator, using the fresh backups and approved recovery procedure.
+
+If the release replaced the Backend combo service, roll that back separately after Customer routing, including after a failed Backend-only activation. Stop on unknown bytes.
+
+~~~sh
+check_sha "$BEFORE_COMBO" "$JOB/comboOfferCatalogue.before.js"
+replace_combo "$JOB/comboOfferCatalogue.before.js" "$AFTER_COMBO" "$LIVE_COMBO" "$BEFORE_COMBO"
+"$BACKEND_RELOAD"
+check_sha "$BEFORE_COMBO" "$LIVE_COMBO"
+~~~
+
+Check prior HTTPS and www behaviour, the original Shop and product, missing product status, utility and encoded payment routes, API, catalogue health and the next scheduled SEO refresh. Preserve all backups and evidence. Do not restore the entire web root or database for this source-only release.

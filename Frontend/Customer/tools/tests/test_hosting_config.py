@@ -1,11 +1,15 @@
 """Automated tests for strict hosting configuration merging."""
 
+import hashlib
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
+
+import hosting_config
 
 from hosting_config import (
     merge_hosting_config,
@@ -119,6 +123,27 @@ class HostingConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             merge_hosting_config(live, CANDIDATE)
 
+
+    def test_documented_hotfixes_preserve_approved_host_tail(self):
+        baseline = b"\n".join([
+            b"Options -MultiViews",
+            hosting_config.OPAQUE_ROUTE_START + b"register)/+$ https://southwest.lk%1 [R=301,END,NE]",
+            hosting_config.PAYMENT_BASE,
+            hosting_config.COMBO_BASE,
+            b"",
+        ])
+        hotfix = baseline.replace(hosting_config.OPAQUE_ROUTE_START, hosting_config.OPAQUE_ROUTE_LIVE)
+        hotfix = hotfix.replace(hosting_config.PAYMENT_BASE, hosting_config.PAYMENT_SEPARATE)
+        hotfix = hotfix.replace(hosting_config.COMBO_BASE, hosting_config.COMBO_LIVE)
+        error = b"<Files 403.shtml>\r\norder allow,deny\r\nallow from all\r\n</Files>\r\n\r\n"
+        tail = error + HANDLER.replace(b"\n", b"\r\n")
+        live = hotfix.replace(b"\n", b"\r\n") + b"\r\n" + tail
+        with patch.object(hosting_config, "REVIEWED_COMBINED_STOREFRONT_SHA256", hashlib.sha256(baseline).hexdigest()):
+            self.assertEqual(merge_hosting_config(live, CANDIDATE), CANDIDATE + b"\n" + tail)
+            for drift in (live.replace(b"[END]", b"[L]", 1), b"Options +Indexes\n" + live,
+                          live.replace(b"allow from all", b"deny from all")):
+                with self.assertRaisesRegex(ValueError, "operator review"):
+                    merge_hosting_config(drift, CANDIDATE)
 
     def test_valid_merge(self):
         self.assertEqual(

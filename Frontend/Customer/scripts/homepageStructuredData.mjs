@@ -66,6 +66,9 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
-  await writeHomepageOrganizationSchema()
+  const highlights = process.env.SW_SEO_STRICT_REFRESH === '1'
+    ? JSON.parse(await readFile(resolve('dist/home-catalogue.json'), 'utf8'))
+    : undefined
+  await writeHomepageOrganizationSchema(undefined, highlights)
   console.log('Generated static homepage Organization schema.')
 }

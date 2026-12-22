@@ -22,6 +22,7 @@ sys.path.insert(0, str(CUSTOMER / "scripts"))
 from landing_inventory import MARKER, validate_landings, check_replacement
 from catalog_completeness import check_catalog_replacement
 from shop_crawl import audit, valid
+from home_catalogue import replace_catalogue
 from variant_inventory import scan_variants, validate_variant_inventory
 
 ORIGIN = "https://southwest.lk"
@@ -124,7 +125,7 @@ def build_inventory(dist):
     require(len(set(locations)) == len(locations), "Duplicate sitemap location")
     static = {ORIGIN + "/", *(ORIGIN + "/" + name for name in LANDINGS)}
     require(static <= set(locations), "Missing static sitemap location")
-    taxonomy = set()
+    taxonomy, landing_urls = set(), set()
     if MARKER in (dist/"app-shell.html").read_bytes():
         taxonomy, landing_urls = validate_landings(dist)
         require(landing_urls <= set(locations), "Missing landing sitemap URLs")
@@ -149,6 +150,14 @@ def build_inventory(dist):
     if b"utility-shell.html [END]" in config:
         public.update({"utility-shell.html", "storefront-seo-route.php"})
     expected = taxonomy | listing | PAGES | products | variants | public | bundles | {".vite/manifest.json", ".vite/ssr-manifest.json"}
+    if "home-catalogue.json" in files:
+        highlights = json.loads((dist / "home-catalogue.json").read_bytes())
+        homepage = (dist / "index.html").read_bytes()
+        validated = replace_catalogue(homepage, highlights, {"/" + f[:-5] for f in products},
+                                      {url.removeprefix(ORIGIN) for url in landing_urls})
+        require(validated.replace(b"&#x27;", b"&#39;") == homepage.replace(b"&#x27;", b"&#39;"),
+                "Homepage HTML does not match the generated highlight inventory")
+        expected.add("home-catalogue.json")
     require(files == expected, f"Unexpected or missing build files: {sorted(files ^ expected)}")
     require(all((dist / f).stat().st_size for f in expected), "Empty build file")
     require(config == (CUSTOMER / "public/.htaccess").read_bytes(),
@@ -302,7 +311,9 @@ def inspect(dist, root, reviewed_catalog=None, reviewed_landings=None):
         "live_config_sha256": digest(root / ".htaccess"),
         "candidate_config_sha256": digest(dist / ".htaccess"),
     }
-    return inventory, bundles | products | variants | pages | lifecycle_files, previous | previous_variants | old_listings | pages | lifecycle_files | {".htaccess"}
+    payload = bundles | products | variants | pages | lifecycle_files
+    backup = previous | previous_variants | old_listings | pages | lifecycle_files | (bundles & old_assets) | {".htaccess"}
+    return inventory, payload, backup
 
 
 def validate_private_location(out, system, home, temp_root):

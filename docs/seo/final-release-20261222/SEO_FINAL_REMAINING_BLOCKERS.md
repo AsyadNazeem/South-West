@@ -1,8 +1,7 @@
 # Remaining gates
 
-- **PENDING** Rebuild with the approved production frontend settings and recheck catalogue freshness, independent per-variant values and featured combo membership. The private public-catalogue validation build passed with advertising disabled.
-- **BLOCKED** Fresh live gateway checksums and hosting configuration merge. Authorized read-only cPanel access or operator execution is needed.
-- **BLOCKED** Matching private LiteSpeed rehearsal. Obtain hosting assistance and signoff.
-- **PENDING** Explicit activation approval, selective publication and post-deploy verifications after the gates above.
-- **NOT VERIFIED** Search Console. Follow the operator checklist with authenticated access.
-- **EXCLUDED** Merchant Center, crawler image/security issue, external Meta ingestion and image work, and CDN.
+- **PENDING** Operator storage audit, cleanup of independently confirmed redundancies, and verified full backup and rollback readiness.
+- **PENDING** Exact current production .htaccess merge and other fresh live before-images. Local recognition was tested against the documented routes and cPanel controls. Exact live bytes remain unverified and unknown directives still stop activation.
+- **PENDING** Fresh build and independent catalogue comparison with the approved Customer settings, explicit activation approval, and controlled live validation.
+- **NOT VERIFIED** Search Console and production performance. Follow the existing checklists once appropriate.
+- **EXCLUDED** Merchant Center, external Meta ingestion and catalogue images, crawler security and CDN.

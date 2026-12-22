@@ -31,6 +31,37 @@ REVIEWED_PRODUCT_GATEWAY_SHA256 = "60d3e6ab0d9d7600ef7348c272f3d0c7b1ff2cd4e0976
 REVIEWED_PHASE_3C_SHA256 = "292461c3d82898b548a22edd76df7e7fa61c0ba6e421847778cb6b3e06fa2863"
 
 
+# Only these reviewed live route literal variants may be reduced to the
+# combined-storefront baseline. The whole result must still match its pin.
+COMBO_LIVE = br"    RewriteRule ^combo-offers(?:/[^/]+)?/?$ app-shell.html [END]"
+COMBO_BASE = br"    RewriteRule ^combo-offers(?:/[a-z0-9]+(?:-[a-z0-9]+)*)?/?$ app-shell.html [END]"
+PAYMENT_BASE = b"    RewriteRule ^(payment-result|cart|login|register|set-password|verify-email|forgot-password|reset-password|auth/google/callback)$ app-shell.html [END]"
+PAYMENT_SEPARATE = (
+    b"    RewriteRule ^payment-result/?$ app-shell.html [END]\n"
+    + PAYMENT_BASE.replace(b"(payment-result|cart", b"(cart")
+)
+OPAQUE_ROUTE_START = b"    RewriteRule ^(?:payment-result|cart|login|register|"
+OPAQUE_ROUTE_LIVE = OPAQUE_ROUTE_START.replace(b"payment-result|", b"")
+
+
+def reviewed_live_routes(prefix):
+    # Exact, line-bounded replacements. No generic normalization of server
+    # directives is allowed, including rules adjacent to these hotfixes.
+    normalized = b"\n" + prefix + b"\n"
+    routes = (
+        (COMBO_LIVE, COMBO_BASE),
+        (COMBO_LIVE.replace(b"(?:/", b"(/"), COMBO_BASE),
+        (PAYMENT_SEPARATE, PAYMENT_BASE),
+        (PAYMENT_SEPARATE.replace(b"^payment-result/", b"^(payment-result)/"), PAYMENT_BASE),
+        (PAYMENT_BASE.replace(b"^(payment-result|", b"^(payment-result/?|"), PAYMENT_BASE),
+    )
+    for live, baseline in routes:
+        normalized = normalized.replace(b"\n" + live + b"\n", b"\n" + baseline + b"\n")
+    if b"\n" + PAYMENT_BASE + b"\n" in normalized:
+        normalized = normalized.replace(b"\n" + OPAQUE_ROUTE_LIVE, b"\n" + OPAQUE_ROUTE_START)
+    return hashlib.sha256(normalized[1:]).hexdigest() == REVIEWED_COMBINED_STOREFRONT_SHA256
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -71,12 +102,14 @@ def merge_hosting_config(live, candidate):
     start = live.index(PHP_BEGIN)
     end = live.index(PHP_END) + len(PHP_END)
 
-    require(start < end, "Invalid PHP handler ordering")
+    require(start < end - len(PHP_END) and (start == 0 or live[start - 1:start] == b"\n"),
+            "Invalid PHP handler ordering or placement")
 
     prefix = live[:start]
     suffix = live[end:]
 
-    reviewed_prefix = prefix.rstrip(b" \t\r\n")
+    raw_prefix = prefix.rstrip(b" \t\r\n")
+    reviewed_prefix = raw_prefix.replace(b"\r\n", b"\n")
 
     # Preserve the exact reviewed cPanel error document block.
     error_document_block = (
@@ -93,16 +126,17 @@ def merge_hosting_config(live, candidate):
             :-len(error_document_block)
         ].rstrip(b" \t\r\n")
 
-        preserved_error_document = (
-            error_document_block + b"\n\n"
-        )
+        error_start = raw_prefix.rfind(b"<Files 403.shtml>")
+        preserved_error_document = prefix[error_start:]
 
     require(
         reviewed_prefix == REVIEWED_LEGACY.rstrip(b" \t\r\n")
         or hashlib.sha256(
             reviewed_prefix + b"\n"
-        ).hexdigest() in {REVIEWED_PHASE_3A_SHA256, REVIEWED_INITIAL_3B_SHA256, REVIEWED_PHASE_3B_SHA256, REVIEWED_PHASE_3C_SHA256, REVIEWED_PHASE_4A_SHA256, REVIEWED_VARIANT_ROUTES_SHA256, REVIEWED_API_ORIGIN_SHA256, REVIEWED_COMBINED_STOREFRONT_SHA256, REVIEWED_CANDIDATE_SHA256},
-        "Unexpected hosting directives; operator review required",
+        ).hexdigest() in {REVIEWED_PHASE_3A_SHA256, REVIEWED_INITIAL_3B_SHA256, REVIEWED_PHASE_3B_SHA256, REVIEWED_PHASE_3C_SHA256, REVIEWED_PHASE_4A_SHA256, REVIEWED_VARIANT_ROUTES_SHA256, REVIEWED_API_ORIGIN_SHA256, REVIEWED_COMBINED_STOREFRONT_SHA256, REVIEWED_CANDIDATE_SHA256}
+        or reviewed_live_routes(reviewed_prefix),
+        "Unexpected hosting directives; operator review required (application SHA-256: "
+        + hashlib.sha256(reviewed_prefix + b"\n").hexdigest() + ")",
     )
 
     require(

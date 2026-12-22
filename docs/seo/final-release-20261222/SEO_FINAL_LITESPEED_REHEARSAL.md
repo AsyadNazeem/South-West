@@ -1,7 +1,5 @@
-# Private LiteSpeed rehearsal
+# Controlled live hosting decision
 
-**BLOCKED.** No authorized matching private LiteSpeed vhost was identified. Local PHP CGI and hosting merger tests cannot establish cPanel rewrite ordering or header behaviour.
+The operator opted for controlled live production validation instead of a separate private LiteSpeed rehearsal. The private rehearsal is optional and its absence does not block release preparation. It was not performed.
 
-Hosting request: provide a network-restricted disposable LiteSpeed vhost with the same cPanel PHP handler, rewrite features, TLS/proxy settings, host guards and ErrorDocument behaviour, and a private operator-only endpoint. Block access to production database, tracking, payments and notification services. Permit the isolated catalogue fixture and identical publication/rollback tools. Do not serve fixtures through the production media host.
-
-Use the [full isolated route and rollback matrix](../SEO_LITESPEED_REHEARSAL.md). Capture routing/status, robots headers plus HTML directives, canonical and raw encoded Location, both schemes/hosts, private inventory denial, scheduled publication and recovery. Compare merged hashes and the rollback inventory. Get matching LiteSpeed acceptance before activation.
+Residual risks include LiteSpeed rewrite termination, cPanel PHP handler behaviour, HTTPS/proxy propagation, cache and headers, and ErrorDocument routing. Local fixture results do not settle those cases. Require a fresh live checksum merge, verified backups and rollback, explicit approval, and a staffed activation window. Use the [controlled live matrix](SEO_FINAL_LIVE_VERIFICATION.md) and [immediate rollback procedures](SEO_FINAL_ROLLBACK_RUNBOOK.md).

@@ -15,3 +15,11 @@ The reported successful runs used local Node 22.21.1, Python 3.12.3 and PHP CGI/
 | SEO browser and PHP subset | With CHROME_BIN, SEO_TEST_CUSTOMER_DIST and SEO_TEST_PHP_CGI set, node --test tests/storefrontSeoCompletion.test.mjs | 4 | 0 | 0 |
 
 MySQL suites used freshly initialized socket-only databases. Customer skips are opt-in serving, browser and built-app cases. The targeted SEO browser rerun exercised all six viewport widths. The first combo browser attempt used a fixture-invalid API origin and failed; the fresh loopback API build passed all 12 tests. Admin rerun is outside the changed scope. An initial Backend attempt with an incomplete native module installation failed to load sharp in seven test files. The isolated source rerun with working installed dependencies passed. No genuine payments, mail, or analytics events were initiated.
+
+## Controlled-live preparation update
+
+- Latest Customer rerun after the strict homepage regression: 246 passed, zero failed and 19 opt-in cases skipped.
+- Latest Python hosting, inventory and transaction rerun: 47 passed, zero failed or skipped.
+- Scheduled-publication and recovery regression: 9 passed, zero failed or skipped.
+- Production-catalogue artifact after strict homepage finalization: 306 product pages and 123 immutable bundles passed the full selective build inventory.
+- Prepared, sealed, activated and rolled back that artifact on a disposable document root through both publication locks. Restored the routing bytes and source pointer and preserved reused assets and protected feeds. This validates filesystem transactions with synthetic cPanel directives, not live LiteSpeed behavior.

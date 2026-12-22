@@ -1,3 +1,5 @@
-# SEO release acceptance
+# Controlled live SEO acceptance
 
-Local implementation and available regression checks are recorded in this directory. The Candidate Git release is separate from production approval. Production hosting compatibility, fresh live catalogue outputs, a matching private LiteSpeed rehearsal and explicit activation approval remain requirements. No production writes, CAPI/Pixel changes, payment actions, cron changes or provider-side operations were authorized through this checkpoint. Read the remaining gates before considering production activation.
+Release preparation may proceed without a separate private LiteSpeed rehearsal. Production activation remains pending operator approval. The reviewed merger keeps byte-exact cPanel handler and 403 directives and accepts the documented storefront route hotfixes only when the remaining routes match the pinned baseline. Current cPanel bytes still require a fresh read-only merge.
+
+Production acceptance requires verified Customer, Admin, Backend, database and uploads backups, successful production build and selective checks, approved controlled activation, passing initial smoke checks and observation of the scheduled SEO publisher. Local tests did not activate production, alter cron, or touch the catalogue worker, payments or analytics. Hosting differences and rollback triggers are recorded in the live checklist.

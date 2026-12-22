@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,6 +21,24 @@ test('homepage initial content has a single heading and escaped public navigatio
   assert.match(html, /&lt;Memory&gt;/)
   for (const route of ['shop', 'offers', 'categories', 'brands', 'shipping', 'returns']) {
     assert.ok(html.includes('href="/' + route + '"'), route)
+  }
+})
+
+test('strict build writes its reviewed catalogue highlights into initial homepage HTML', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'sw-home-highlight-'))
+  try {
+    const dist = join(workspace, 'dist')
+    await mkdir(dist)
+    await writeFile(join(dist, 'index.html'), '<html><head></head><body><div id="app"></div></body></html>')
+    await writeFile(join(dist, 'home-catalogue.json'), JSON.stringify([['/category/memory', 'Memory & Storage']]))
+    await exec(process.execPath, [new URL('../scripts/homepageStructuredData.mjs', import.meta.url).pathname], {
+      cwd: workspace, env: {...process.env, SW_SEO_STRICT_REFRESH: '1'}
+    })
+    const html = await readFile(join(dist, 'index.html'), 'utf8')
+    assert.match(html, /data-home-catalogue/)
+    assert.match(html, /<a href="\/category\/memory">Memory &amp; Storage<\/a>/)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
   }
 })
 
