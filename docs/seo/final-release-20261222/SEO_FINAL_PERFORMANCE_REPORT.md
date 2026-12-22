@@ -1,0 +1,3 @@
+# Performance acceptance
+
+The production-mode fixture build succeeded. Browser layout regression is separate from performance benchmarking. Report local performance runs here only when repeatability and input data are documented. Production Lighthouse and field Core Web Vitals are not verified. Compare equivalent mobile route cohorts before and after authorization using identical catalogue/theme and instrumentation, three cold runs per route and median LCP/CLS/lab blocking time. Review INP only from supported event timing or field evidence. Keep the cookie interface, campaign and checkout behaviour in those comparisons.

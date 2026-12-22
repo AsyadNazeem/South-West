@@ -144,7 +144,7 @@ def publication_target(live, name):
             require(not directory.exists() or stat.S_IMODE(directory.stat().st_mode) == 0o755,
                     f"Unsafe variant directory permissions: {directory}")
         return target
-    if isinstance(name, str) and (listing_file(name) or LANDING_FILE.fullmatch(name) or name in DIRECTORIES | {INVENTORY,"sitemap.xml"}):
+    if isinstance(name, str) and (listing_file(name) or LANDING_FILE.fullmatch(name) or name in DIRECTORIES | {INVENTORY,"sitemap.xml","index.html"}):
         return live / name
     validate_filename(name)
     return live / "product" / name
@@ -309,6 +309,7 @@ class PublicationTransaction:
                 name = publication_name(live, target)
                 approved = publication_target(live, name)
                 require(operation != "retired" or can_retire(name), "Invalid retirement")
+                require(name != "index.html" or operation == "changed", "Only an existing homepage can be updated")
 
                 require(
                     target == approved,
@@ -619,6 +620,7 @@ class PublicationTransaction:
 
             publication_target(self.live, name)
             require(entry["operation"] != "retired" or can_retire(name), "Invalid retirement")
+            require(name != "index.html" or entry["operation"] == "changed", "Only an existing homepage can be recovered")
 
             require(
                 name not in seen,

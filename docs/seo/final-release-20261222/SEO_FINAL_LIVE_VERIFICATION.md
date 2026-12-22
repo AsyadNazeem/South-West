@@ -1,0 +1,3 @@
+# Live validation
+
+**PENDING** approved release activation. Compare apex and www HTTPS, one meaningful H1 and visible internal links, canonical/sitemap membership, generated metadata, Offers bare and filtered, product and variant, category and brand, valid/missing combo and missing product, utility and encoded payment return, and protection of internal inventory. Compare prices and availability with the current public API. Check mobile footer, cookie settings, privacy, cart and Backend/Admin/media endpoint health without committing an order. Review the prior-versus-current source pointer and observe at least two existing scheduled SEO cycles where available. Use only GETs and private fixtures for sensitive inputs.

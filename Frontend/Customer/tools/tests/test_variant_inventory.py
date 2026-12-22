@@ -151,7 +151,11 @@ console.log(JSON.stringify(productSchema(product,product.path,product.image,vari
         self.write(bundle,'fixture')
         self.write('.vite/manifest.json',json.dumps({'index.html':{'file':bundle}}))
         self.write('.vite/ssr-manifest.json','{}')
-        self.write('.htaccess',(RELEASE_CUSTOMER/'public/.htaccess').read_text())
+        config = (RELEASE_CUSTOMER/'public/.htaccess').read_text()
+        self.write('.htaccess', config)
+        if 'utility-shell.html [END]' in config:
+            self.write('utility-shell.html', '<meta name="robots" content="noindex, nofollow">' + module)
+            self.write('storefront-seo-route.php', (RELEASE_CUSTOMER/'public/storefront-seo-route.php').read_text())
         self.write('product-route.php',(RELEASE_CUSTOMER/'public/product-route.php').read_text())
         urls = ['https://southwest.lk/'] + ['https://southwest.lk/'+name for name in LANDINGS] + [URL]
         self.write('sitemap.xml','<urlset>'+''.join(f'<url><loc>{url}</loc></url>' for url in urls)+'</urlset>')
@@ -161,6 +165,16 @@ console.log(JSON.stringify(productSchema(product,product.path,product.image,vari
             self.assertEqual(bundles,{bundle})
             self.assertEqual(products,{PRODUCT})
             self.assertIn('product-route.php',public)
+            if 'utility-shell.html [END]' in config:
+                utility = self.root / 'utility-shell.html'
+                approved = utility.read_text()
+                utility.unlink()
+                with self.assertRaisesRegex(ValueError, 'utility-shell'):
+                    build_inventory(self.root)
+                self.write('utility-shell.html', approved.replace('noindex, nofollow', 'index, follow'))
+                with self.assertRaisesRegex(ValueError, 'Unsafe utility shell metadata'):
+                    build_inventory(self.root)
+                self.write('utility-shell.html', approved)
             self.write(self.second,bad_variant)
             with self.assertRaises(ValueError): build_inventory(self.root)
 

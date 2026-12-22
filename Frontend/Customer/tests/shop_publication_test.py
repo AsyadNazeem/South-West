@@ -87,3 +87,65 @@ class LifecycleRecovery(unittest.TestCase):
                 self.assertEqual(shop.read_bytes(),b"old shop")
                 self.assertEqual(sitemap.read_bytes(),b"old sitemap")
                 self.assertFalse(new.exists())
+
+
+class HomepageDiscovery(unittest.TestCase):
+    def test_optional_home_links_validate_without_hiding_duplicate_shop_products(self):
+        from shop_crawl import audit, valid
+        product = "/product/fixture-6494822f-0ea2-477d-881c-d88d86a6c48c"
+
+        def page(path, body=""):
+            return (f'<link rel="canonical" href="https://southwest.lk{path}">'
+                    '<meta name="robots" content="index, follow"><h1>Fixture</h1>' + body)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "product").mkdir()
+            (root / (product[1:] + ".html")).write_text(page(product))
+            (root / "landing-category-memory--1.html").write_text(page("/category/memory"))
+            (root / "offers.html").write_text(page("/offers"))
+            (root / "index.html").write_text(page("/", f'<a href="{product}">Item</a>'
+                '<a href="/shop">Shop</a><a href="/category/memory">Memory</a><a href="/offers">Offers</a>'))
+            shop = root / "shop.html"
+            item = f'<a href="{product}">Item</a>'
+            pagination = '<a href="/shop" aria-label="Page 1" aria-current="page">1</a>'
+            shop.write_text(page("/shop", item + pagination))
+            self.assertTrue(valid(audit(root, {product})))
+            shop.write_text(page("/shop", item + item + pagination))
+            self.assertEqual(audit(root, {product})["duplicates"], [product])
+            shop.write_text(page("/shop", pagination))
+            self.assertEqual(audit(root, {product})["missing"], [product])
+            (root / "offers.html").unlink()
+            self.assertIn("/offers", audit(root, {product})["broken"])
+
+
+class HomepageRefresh(unittest.TestCase):
+    def test_replaces_retired_and_renamed_links_and_can_publish_empty_highlights(self):
+        from home_catalogue import START, END, replace_catalogue
+        page = b'prefix' + START + b'<a href="/product/retired">Retired</a>' + END + b'suffix'
+        updated = replace_catalogue(page, [['/product/renamed', '<New>'], ['/brand/current', 'Current']],
+                                    {'/product/renamed'}, {'/brand/current'})
+        self.assertIn(b'&lt;New&gt;', updated)
+        self.assertNotIn(b'retired', updated)
+        self.assertEqual(replace_catalogue(updated, [], {'/product/renamed'}, set()), b'prefix' + START + END + b'suffix')
+        for links in ([[ '/product/retired', 'Old']], [['/brand/missing', 'Missing']], [['/product/renamed']]):
+            with self.assertRaises(ValueError):
+                replace_catalogue(page, links, {'/product/renamed'}, set())
+
+    def test_recovery_restores_previous_homepage(self):
+        from home_catalogue import START, END
+        with tempfile.TemporaryDirectory() as directory:
+            live = Path(directory).resolve() / 'live'
+            (live / 'product').mkdir(parents=True)
+            (live / 'app-shell.html').write_bytes(b'shell')
+            home = live / 'index.html'
+            previous = START + b'old' + END
+            candidate = START + END
+            home.write_bytes(previous)
+            recovery = live.parent / 'recovery'
+            tx = PublicationTransaction.prepare(live, recovery, [], [(home, candidate)], [])
+            tx.bind_frontend_identity()
+            tx.begin()
+            home.write_bytes(candidate)
+            self.assertEqual(recover_pending(live, recovery), 1)
+            self.assertEqual(home.read_bytes(), previous)

@@ -72,7 +72,18 @@ $name = $entity['name'];
 $label = $name.($kind === 'brand' ? ' Products' : '');
 $suffix = $page > 1 ? ' – Page '.$page : '';
 $title = $label.' in Sri Lanka'.$suffix.' | South West';
-$description = trim(preg_replace('/\s+/u',' ',$entity['description'] ?? '')) ?: "Browse $name products at South West in Sri Lanka.";
+$introduction = "Browse $label at South West in Sri Lanka.";
+$examples = [];
+foreach ($data['data'] as $product) {
+    $example = trim($product['item_name']);
+    if ($example !== '' && preg_match('/^.{1,70}$/usD', $example) && !in_array($example, $examples, true)) {
+        $examples[] = $example;
+        if (count($examples) === 2) break;
+    }
+}
+$description = $examples
+    ? $introduction . ' Compare ' . implode(' and ', $examples) . '.'
+    : (trim(preg_replace('/\s+/u',' ',$entity['description'] ?? '')) ?: $introduction);
 $url = 'https://southwest.lk'.$path;
 $dir = $kind === 'brand' ? 'Brands' : 'Categories';
 $collection = ['@context'=>'https://schema.org','@type'=>'CollectionPage','name'=>$label.$suffix,'url'=>$url];

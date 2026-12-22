@@ -56,36 +56,13 @@ export async function verifyComboCart({ preview, normal, ordinary, reprice, stoc
           await add.scrollIntoViewIfNeeded()
           await shot('add-from-review')
         }
-        await add.waitFor({ state: 'visible' })
-        await add.scrollIntoViewIfNeeded()
-        await add.click({ trial: true })
-        console.log('Mixed cart attempt:', JSON.stringify({
-          width,
-          option,
-          disabled: await add.isDisabled()
-        }))
-
-        const pendingAdd = page.waitForResponse(response =>
-          response.request().method() === 'POST' &&
-          response.url().endsWith('/combo-offers/cart/guest')
-        )
+        // Wait for the authoritative configuration preview before exercising duplicate activation.
+        await page.waitForFunction(button => !button.disabled, await add.elementHandle())
+        const response = page.waitForResponse(result =>
+          result.request().method() === 'POST' && result.url().endsWith('/combo-offers/cart/guest'))
         await add.evaluate(button => { button.click(); button.click() })
-        const addResponse = await pendingAdd
-        const responseBody = await addResponse.text()
-        console.log('Mixed cart add:', JSON.stringify({
-          width,
-          option,
-          status: addResponse.status(),
-          body: responseBody
-        }))
-        assert.ok(addResponse.ok(), responseBody)
-        try {
-          await wizard.getByText('Combo added to your cart.', { exact: false }).waitFor()
-        } catch (error) {
-          console.log('Wizard state:', await wizard.innerText())
-          await shot('mixed-cart-failure-' + width)
-          throw error
-        }
+        assert.ok((await response).ok(), 'The isolated add endpoint must accept the configuration')
+        await wizard.getByText('Combo added to your cart.', { exact: false }).waitFor()
         await wizard.getByRole('link', { name: 'View cart' }).click()
         await page.waitForURL(url => url.pathname === cartPath)
       }

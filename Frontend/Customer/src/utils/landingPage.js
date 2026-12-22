@@ -17,7 +17,13 @@ export function landingView(entity, page, total, products, mediaOrigin) {
   const dir = brand ? '/brands' : '/categories'
   const heading = entity.name + (brand ? ' Products' : '') + (page > 1 ? ' – Page ' + page : '')
   const title = entity.name + (brand ? ' Products' : '') + ' in Sri Lanka' + (page > 1 ? ' – Page ' + page : '') + ' | South West'
-  const description = (entity.description || '').trim().replace(/\s+/g, ' ') || 'Browse ' + entity.name + ' products at South West in Sri Lanka.'
+  const editorial = (entity.description || '').trim().replace(/\s+/g, ' ')
+  const examples = [...new Set(products.map(product => product.item_name?.trim())
+    .filter(name => name && name.length <= 70))].slice(0, 2)
+  const introduction = 'Browse ' + entity.name + (brand ? ' products' : '') + ' at South West in Sri Lanka.'
+  const description = examples.length
+    ? introduction + ' Compare ' + examples.join(' and ') + '.'
+    : editorial || introduction
   let image = ''
   if (entity.image_url && mediaOrigin) {
     try {

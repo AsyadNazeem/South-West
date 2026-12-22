@@ -65,5 +65,13 @@ console.log(`Generated ${informationRoutes.length} static information pages.`)
 const shell = removeCanonical(template)
   .replace(/<meta\s+[^>]*\bproperty\s*=\s*["']og:url["'][^>]*>/gi, '')
 await writeFile('dist/app-shell.html', shell)
+let utility = shell.replace(/<title>.*?<\/title>/s, '<title>Customer services | South West</title>')
+  .replace(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi, '')
+for (const [attribute, name, value] of [
+  ['name', 'robots', 'noindex, nofollow'], ['name', 'description', 'South West customer services.'],
+  ['property', 'og:title', 'Customer services | South West'], ['property', 'og:description', 'South West customer services.'],
+  ['name', 'twitter:title', 'Customer services | South West'], ['name', 'twitter:description', 'South West customer services.'],
+]) utility = updateMeta(utility, attribute, name, value)
+await writeFile('dist/utility-shell.html', utility)
 await writeFile('dist/browse-filtered.html', updateMeta(shell, 'name', 'robots', 'noindex, nofollow')
   .replace('<div id="app"></div>', '<div id="app"><nav aria-label="Store navigation"><a href="/shop">Shop all products</a></nav></div>'))

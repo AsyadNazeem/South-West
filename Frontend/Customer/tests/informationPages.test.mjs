@@ -65,7 +65,8 @@ test('information pages work before JavaScript, on refresh and through footer na
     t.after(() => server.close())
     return new URL(server.resolvedUrls.local[0]).origin
   }
-  const origin = await serve('dist')
+  const candidate = process.env.SEO_TEST_CUSTOMER_DIST || 'dist'
+  const origin = await serve(candidate)
   const previous = process.env.INFORMATION_BASELINE_DIST
   const baseline = previous && await serve(previous)
   const staticPage = await browser.newPage({ javaScriptEnabled: false })
@@ -89,13 +90,13 @@ test('information pages work before JavaScript, on refresh and through footer na
         headers: { 'access-control-allow-origin': '*' },
         json: { data: [{ question: 'Fixture question?', answer: 'Fixture answer.' }] },
       })
-      if (url.hostname.startsWith('api.')) return route.fulfill({
+      if (url.hostname.startsWith('api.') || url.hostname === 'fixture.invalid') return route.fulfill({
         headers: { 'access-control-allow-origin': '*' }, json: { data: [] },
       })
       return route.fulfill({ status: 200, body: '', contentType: url.pathname.includes('css') ? 'text/css' : 'text/plain' })
     })
   }
-  const sitemap = await readFile(path.join(root, 'dist/sitemap.xml'), 'utf8')
+  const sitemap = await readFile(path.resolve(root, candidate, 'sitemap.xml'), 'utf8')
   for (const route of informationRoutes) {
     const contact = route.path === '/contact'
     const main = contact ? '.contact-page' : '.information-page'
@@ -116,7 +117,10 @@ test('information pages work before JavaScript, on refresh and through footer na
     assert.equal(meta['og:url'], site + route.path)
     assert.equal(meta['og:title'], route.meta.title)
     assert.equal(meta['og:description'], route.meta.description)
-    assert.equal(await staticPage.locator(container).evaluate(el => getComputedStyle(el).maxWidth === '1040px' || el.clientWidth <= 1040), true)
+    assert.ok(await staticPage.locator(container).evaluate(el => {
+      const cap = Number.parseFloat(getComputedStyle(el).getPropertyValue('--container-store')) || 1440
+      return Math.abs(el.getBoundingClientRect().width - Math.min(innerWidth * 0.94, cap)) <= 1
+    }))
     for (const [, href] of expected.links) {
       assert.ok([...Object.keys(headings), '/', '/shop', '/account/orders', '/account/warranty-claims/new'].includes(href), href)
     }
@@ -126,7 +130,7 @@ test('information pages work before JavaScript, on refresh and through footer na
       await page.locator(main).waitFor()
       assert.deepEqual(await snapshot(page), expected, 'Previous rendered page differs at ' + route.path)
     }
-    for (const width of [375, 1440]) {
+    for (const width of [320, 360, 390, 768, 1024, 1440]) {
       await page.setViewportSize({ width, height: 900 })
       await page.goto(url)
       await page.reload()

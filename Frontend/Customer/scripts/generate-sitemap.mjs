@@ -3,7 +3,7 @@ import {landingPath} from '../src/utils/landingPage.js'
 import {landingMarker, writeLandings, groupLandings} from './landingPages.mjs'
 import { writeShopPages } from './shopPages.mjs'
 import { escapeHtml, updateMeta, updateCanonical } from './htmlMeta.mjs'
-import { removeHomepageOrganizationSchema } from './homepageStructuredData.mjs'
+import { removeHomeIntroduction, removeHomepageOrganizationSchema, writeHomepageOrganizationSchema } from './homepageStructuredData.mjs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { resolve, dirname } from 'node:path'
 import { variantSnapshotEntries } from './variantSnapshots.mjs'
@@ -702,7 +702,7 @@ let template = null
 
 try {
   template = removeHomepageOrganizationSchema(
-    await readFile(distIndex, 'utf8')
+    removeHomeIntroduction(await readFile(distIndex, 'utf8'))
   )
 } catch (error) {
   if (error.code !== 'ENOENT') throw error
@@ -728,6 +728,22 @@ if (template) {
   await writeShopPages(template, products, resolve('dist'), listingOffers)
   if (template.includes(landingMarker)) {
     for (const path of await writeLandings(template,entities,products,listingOffers,resolve('dist'),process.env.VITE_MEDIA_URL || env.VITE_MEDIA_URL || 'https://api.southwest.lk')) urls.add(path)
+  }
+  {
+    const links = new Map()
+    for (const product of products) {
+      if (listingOffers.get(product.path)?.offers?.availability !== 'https://schema.org/InStock') continue
+      if (product.category_path && urls.has(product.category_path) && product.category) links.set(product.category_path, product.category)
+      if (product.brand_path && urls.has(product.brand_path) && product.brand) links.set(product.brand_path, product.brand)
+      if (links.size < 12 && product.item_name) links.set(product.path, product.item_name)
+      if (links.size >= 12) break
+    }
+    const highlights = [...links].slice(0, 12)
+    if (strictRefresh) {
+      await writeFile(resolve('dist/home-catalogue.json'), JSON.stringify(highlights), 'utf8')
+    } else {
+      await writeHomepageOrganizationSchema(resolve('dist/index.html'), highlights)
+    }
   }
 }
 

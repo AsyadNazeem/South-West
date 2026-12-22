@@ -118,6 +118,11 @@ function update({ search: term = query.value.search, sort = query.value.sort, pa
   padding: 28px 0 64px;
   background: var(--color-background, #f8f9fb);
 }
+@media (max-width: 640px) {
+  .store-page {
+    min-height: calc(100svh - 6rem);
+  }
+}
 .store-container {
   width: min(100% - 40px, 1440px);
   margin: 0 auto;

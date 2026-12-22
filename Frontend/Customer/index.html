@@ -54,6 +54,14 @@
                         throw new Error('Invalid theme configuration')
                     }
 
+                    if (theme?.slug === 'christmas') {
+                        const background = document.createElement('link')
+                        background.rel = 'preload'
+                        background.as = 'image'
+                        background.href = '/themes/christmas/decorations/christmas-background.webp'
+                        document.head.appendChild(background)
+                    }
+
                     return { ok: true, theme }
                 })
                 .catch(() => ({ ok: false, theme: null }))

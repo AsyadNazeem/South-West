@@ -319,3 +319,38 @@ body::-webkit-scrollbar {
   width: min(var(--container-store, 1440px), 94%);
   margin-inline: auto;
 }
+
+.home-introduction,
+#app > [data-static-listing-preview].storefront-container {
+  width: 94%;
+  max-width: var(--container-store, 1440px);
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+
+.landing-container .home-introduction {
+  width: 100%;
+}
+
+.home-introduction {
+  padding-block: 1rem;
+}
+
+.home-introduction nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+}
+
+.seo-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.seo-preview-grid img {
+  display: block;
+  object-fit: contain;
+}

@@ -6,7 +6,7 @@ const { configuration, purchasePayload, clientAddress, grantExpiry, enqueuePurch
 
 const env = { NODE_ENV: 'production', APP_ENV: 'production', META_CAPI_ENABLED: 'true',
     META_CAPI_MATCHING_POLICY: 'ip_ua', META_CAPI_TRUSTED_PROXY_IP: '127.0.0.1', META_PIXEL_ID: '12345678', META_CAPI_ACCESS_TOKEN: 'mock-token-only-for-tests',
-    META_GRAPH_API_VERSION: 'v26.0', META_CAPI_TEST_EVENT_CODE: 'TEST123' };
+    META_GRAPH_API_VERSION: 'v26.0', META_CAPI_EVENT_ID_SECRET: 'ab'.repeat(32), META_CAPI_TEST_EVENT_CODE: 'TEST123' };
 
 test('CAPI configuration fails closed for missing credentials, approval or production context', () => {
     assert.ok(configuration(env));

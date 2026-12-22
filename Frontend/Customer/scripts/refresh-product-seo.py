@@ -17,11 +17,12 @@ from variant_inventory import scan_variants, validate_variant_inventory, active_
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
-from hosting_config import merge_hosting_config
+from hosting_config import merge_hosting_config, REVIEWED_PRODUCT_GATEWAY_SHA256
 
 from landing_inventory import MARKER, validate_landings, check_replacement
 from catalog_completeness import check_catalog_replacement
 from shop_crawl import audit, valid, listing_file
+from home_catalogue import replace_catalogue
 from product_seo_recovery import (
     PublicationTransaction,
     atomic_write,
@@ -1013,7 +1014,7 @@ if args.variant_snapshots:
     # Never expose snapshots until the reviewed gateway and direct-path denial are live.
     gateway = live / "product-route.php"
     require(gateway.is_file() and not gateway.is_symlink() and
-            hashlib.sha256(gateway.read_bytes()).hexdigest() == "62b6bd8edeed26c9b6ded799d51b90b21e8ec1214f01287a0eea91cf4b91fe38",
+            hashlib.sha256(gateway.read_bytes()).hexdigest() == REVIEWED_PRODUCT_GATEWAY_SHA256,
             "Variant refresh requires reviewed live gateway")
     config = live / ".htaccess"
     require(config.is_file() and not config.is_symlink(), "Missing or unsafe live rewrite configuration")
@@ -1115,6 +1116,22 @@ if MARKER in shell:
         elif target.read_bytes() != content:
             changed.append((target,content))
     retired.extend((live/name,b"") for name in sorted(obsolete))
+
+home = live / "index.html"
+require(home.is_file() and not home.is_symlink(), "Missing or unsafe live homepage")
+old_home = home.read_bytes()
+if b"<!-- southwest-home-catalogue:start -->" in old_home:
+    home_meta = Metadata()
+    home_meta.feed(old_home.decode("utf-8"))
+    shell_meta = Metadata()
+    shell_meta.feed(shell.decode("utf-8"))
+    require(home_meta.assets == shell_meta.assets and home_meta.canonical == [SITE + "/"],
+            "Homepage does not match the active frontend")
+    highlights = json.loads((stage / "home-catalogue.json").read_text())
+    new_home = replace_catalogue(old_home, highlights, expected, {url.removeprefix(SITE) for url in landing_urls})
+    if new_home != old_home:
+        changed.append((home, new_home))
+
 
 if b'<meta name="southwest-product-lifecycle" content="1">' in shell:
     # The live gateway checks authoritative state before serving any snapshot.

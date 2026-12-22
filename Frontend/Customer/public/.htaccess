@@ -49,7 +49,7 @@ ErrorDocument 404 /404.html
 
     # Preserve original escaping in opaque checkout and claim tokens.
     RewriteCond %{REQUEST_URI} ^(/.+?)/+$
-    RewriteRule ^(?:payment-result|cart|login|register|set-password|verify-email|forgot-password|reset-password|auth/google/callback|checkout(?:/address)?(?:/[^/]+)?|account(?:/(?:personal-information|addresses|change-password|notifications|orders|wishlist|reviews|returns|warranty-claims(?:/[^/]+)?))?)/+$ https://southwest.lk%1 [R=301,END,NE]
+    RewriteRule ^(?:cart|login|register|set-password|verify-email|forgot-password|reset-password|auth/google/callback|checkout(?:/address)?(?:/[^/]+)?|account(?:/(?:personal-information|addresses|change-password|notifications|orders|wishlist|reviews|returns|warranty-claims(?:/[^/]+)?))?)/+$ https://southwest.lk%1 [R=301,END,NE]
 
     RewriteCond %{HTTP_HOST} ^(www\.)?southwest\.lk(:[0-9]+)?$ [NC]
     RewriteCond %{HTTP_HOST} ^www\. [NC]
@@ -73,7 +73,7 @@ ErrorDocument 404 /404.html
     RewriteCond %{QUERY_STRING} (^|&)page(=|&|$) [NC]
     RewriteRule ^shop(?:/page/[^/]+)?$ - [R=404,END]
     RewriteCond %{QUERY_STRING} !^$
-    RewriteRule ^(?:|offers|brands|categories)$ browse-filtered.html [END]
+    RewriteRule ^(?:|brands|categories)$ browse-filtered.html [END]
     RewriteRule ^browse-filtered\.html$ - [R=404,END]
     RewriteCond %{QUERY_STRING} !^$
     RewriteCond %{QUERY_STRING} !^(?:utm_source|utm_medium|utm_campaign|utm_term|utm_content|gclid|fbclid)(?:=[^&]*)?(?:&(?:utm_source|utm_medium|utm_campaign|utm_term|utm_content|gclid|fbclid)(?:=[^&]*)?)*$
@@ -86,26 +86,30 @@ ErrorDocument 404 /404.html
     RewriteRule ^shop/page(?:/|$) - [R=404,END]
     RewriteRule ^shop-filtered\.html$ - [R=404,END]
 
-    RewriteRule ^app-shell\.html$ - [R=404,END]
+    RewriteRule ^(?:(?:app-shell|utility-shell)\.html|storefront-seo-route\.php)$ - [R=404,END]
 
-    RewriteRule ^(contact|faq|shipping|returns|about|privacy-policy|terms|shop|categories|brands|offers)$ $1.html [END]
+    RewriteRule ^(contact|faq|shipping|returns|about|privacy-policy|terms|shop|categories|brands)$ $1.html [END]
+    RewriteRule ^offers$ storefront-seo-route.php [END]
     RewriteRule ^$ index.html [END]
 
-    RewriteRule ^(payment-result|cart|login|register|set-password|verify-email|forgot-password|reset-password|auth/google/callback)$ app-shell.html [END]
-    RewriteRule ^combo-offers(?:/[a-z0-9]+(?:-[a-z0-9]+)*)?/?$ app-shell.html [END]
-    RewriteRule ^checkout(/address)?(/[^/]+)?$ app-shell.html [END]
-    RewriteRule ^guest-orders/[1-9][0-9]{0,19}/?$ app-shell.html [END]
-    RewriteRule ^account(/(personal-information|addresses|change-password|notifications|orders|wishlist|reviews|returns|warranty-claims(/[^/]+)?))?$ app-shell.html [END]
+    RewriteRule ^payment-result/?$ utility-shell.html [END]
+    RewriteRule ^(cart|login|register|set-password|verify-email|forgot-password|reset-password|auth/google/callback)$ utility-shell.html [END]
+    RewriteRule ^combo-offers(?:/.*)?$ storefront-seo-route.php [END]
+    RewriteRule ^checkout(/address)?(/[^/]+)?$ utility-shell.html [END]
+    RewriteRule ^guest-orders/[1-9][0-9]{0,19}/?$ utility-shell.html [END]
+    RewriteRule ^account(/(personal-information|addresses|change-password|notifications|orders|wishlist|reviews|returns|warranty-claims(/[^/]+)?))?$ utility-shell.html [END]
     # Other paths use the server's normal static-file or 404 response.
 </IfModule>
 
 <IfModule mod_setenvif.c>
     SetEnvIf Request_URI "^/combo-offers(/|$)" SW_COMBO_NOINDEX=1
 </IfModule>
-
 <IfModule mod_headers.c>
     Header always set X-Robots-Tag "noindex, follow" env=SW_COMBO_NOINDEX
     Header always set X-Robots-Tag "noindex, follow" env=REDIRECT_SW_COMBO_NOINDEX
+    <Files "utility-shell.html">
+        Header always set X-Robots-Tag "noindex, nofollow"
+    </Files>
     <Files "meta-measurement.html">
         Header always set Content-Security-Policy "sandbox allow-scripts; frame-ancestors 'self'; default-src 'none'; script-src https://southwest.lk/meta-measurement.js https://connect.facebook.net; connect-src https://www.facebook.com https://connect.facebook.net; img-src https://www.facebook.com https://connect.facebook.net; base-uri 'none'; form-action 'none'"
         Header always set Referrer-Policy "no-referrer"

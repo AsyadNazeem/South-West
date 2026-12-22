@@ -15,7 +15,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
-from hosting_config import merge_hosting_config
+from hosting_config import merge_hosting_config, REVIEWED_PRODUCT_GATEWAY_SHA256
 
 CUSTOMER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CUSTOMER / "scripts"))
@@ -63,6 +63,8 @@ class Head(HTMLParser):
         self.resources = set()
         self.entries = set()
         self.og_urls = []
+        self.robots = []
+        self.jsonld = 0
         self.snapshot = None
         self.in_snapshot = False
 
@@ -70,7 +72,10 @@ class Head(HTMLParser):
         a = dict(attrs)
         if tag == "meta" and a.get("property") == "og:url":
             self.og_urls.append(a.get("content"))
+        if tag == "meta" and a.get("name", "").lower() == "robots":
+            self.robots.append(a.get("content"))
         if tag == "script":
+            self.jsonld += a.get("type") == "application/ld+json"
             self.in_snapshot = a.get("id") == "southwest-product-data"
         if tag == "link" and "canonical" in a.get("rel", "").lower().split():
             self.canonicals.append(a.get("href"))
@@ -138,14 +143,17 @@ def build_inventory(dist):
                        input=json.dumps(records), text=True, capture_output=True, check=True, timeout=120)
     require(not variants or b'name="southwest-product-lifecycle" content="1"' in (dist / "app-shell.html").read_bytes(),
             "Variant snapshots require lifecycle gateway")
-    require(not variants or digest(dist / "product-route.php") == "62b6bd8edeed26c9b6ded799d51b90b21e8ec1214f01287a0eea91cf4b91fe38",
+    require(not variants or digest(dist / "product-route.php") == REVIEWED_PRODUCT_GATEWAY_SHA256,
             "Variant snapshots require reviewed variant gateway")
+    config = (dist / ".htaccess").read_bytes()
+    if b"utility-shell.html [END]" in config:
+        public.update({"utility-shell.html", "storefront-seo-route.php"})
     expected = taxonomy | listing | PAGES | products | variants | public | bundles | {".vite/manifest.json", ".vite/ssr-manifest.json"}
     require(files == expected, f"Unexpected or missing build files: {sorted(files ^ expected)}")
     require(all((dist / f).stat().st_size for f in expected), "Empty build file")
-    require((dist / ".htaccess").read_bytes() == (CUSTOMER / "public/.htaccess").read_bytes(),
+    require(config == (CUSTOMER / "public/.htaccess").read_bytes(),
             "Stale candidate rewrite configuration")
-    for name in PAGES | products | listing:
+    for name in PAGES | products | listing | ({"utility-shell.html"} & files):
         head = Head()
         head.feed((dist / name).read_text())
         url = ORIGIN + "/" + ("" if name == "index.html" else name[:-5])
@@ -153,13 +161,15 @@ def build_inventory(dist):
             url = ORIGIN + "/shop/page/" + name[len("shop-page-"):-5]
         elif name == "shop-filtered.html":
             url = ORIGIN + "/shop"
-        canonical = [] if name in {"app-shell.html", "404.html", "browse-filtered.html"} else [url]
+        canonical = [] if name in {"app-shell.html", "utility-shell.html", "404.html", "browse-filtered.html"} else [url]
         require(head.og_urls == canonical, f"Incorrect OG URL: {name}")
         if name in products:
             item = head.snapshot or {}
             require(name == f"product/{item.get('slug', '').strip()}-{item.get('public_id', '').strip()}.html",
                     f"Product snapshot identity mismatch: {name}")
         require(head.canonicals == canonical, f"Incorrect canonical: {name}")
+        if name == "utility-shell.html":
+            require(head.robots == ["noindex, nofollow"] and not head.jsonld, "Unsafe utility shell metadata")
         require(head.resources <= files, f"Missing HTML resource: {name}")
         if name != "404.html":
             require(head.entries == {"/" + entry}, f"Wrong module entry: {name}")
@@ -205,6 +215,15 @@ def inspect(dist, root, reviewed_catalog=None, reviewed_landings=None):
         check_catalog_replacement(root, paths, reviewed_catalog)
     lifecycle = b'name="southwest-product-lifecycle" content="1"' in (dist/"app-shell.html").read_bytes()
     lifecycle_files = {"product-route.php", "sitemap.xml"} if lifecycle else set()
+    if (dist / "utility-shell.html").is_file():
+        seo_gateway = "storefront-seo-route.php"
+        gateway_target = root / seo_gateway
+        require((dist / seo_gateway).read_bytes() == (CUSTOMER / "public" / seo_gateway).read_bytes()
+                and not gateway_target.is_symlink()
+                and (not gateway_target.exists() or digest(gateway_target) == digest(dist / seo_gateway)),
+                "Unrecognized storefront SEO gateway")
+        lifecycle_files.add(seo_gateway)
+        lifecycle_files.add("utility-shell.html")
     obsolete_landings = set()
     if MARKER in (dist/"app-shell.html").read_bytes():
         taxonomy, _ = validate_landings(dist)
@@ -213,7 +232,9 @@ def inspect(dist, root, reviewed_catalog=None, reviewed_landings=None):
         lifecycle_files.add("landing-route.php")
         gateway = root/"landing-route.php"
         require((dist/"landing-route.php").read_bytes() == (CUSTOMER/"public/landing-route.php").read_bytes()
-                and not gateway.is_symlink() and (not gateway.exists() or digest(gateway)==digest(dist/"landing-route.php")),
+                and not gateway.is_symlink() and (not gateway.exists() or digest(gateway)==digest(dist/"landing-route.php") or
+                     (digest(gateway) == "fc6b94e33fab7a3e67e874b90faa7bcaa417ba7a446e9103eef7077226467019" and
+                      digest(dist/"landing-route.php") == "8bd4ec5984445b7fdbfd1e383af7de9d582d7058109cb885f1755be2dfe837bc")),
                 "Unrecognized landing gateway")
     previous, legacy = live_products(root)
     variants = scan_variants(dist)
@@ -227,7 +248,7 @@ def inspect(dist, root, reviewed_catalog=None, reviewed_landings=None):
         require(not gateway.is_symlink() and (not gateway.exists() or
                 (gateway.is_file() and (digest(gateway) == digest(dist/"product-route.php") or
                  (digest(gateway) == "f28ca7befa753d6d678e83281f39a837ed6818d643817a7f121815a2cbff3486" and
-                  digest(dist/"product-route.php") == "62b6bd8edeed26c9b6ded799d51b90b21e8ec1214f01287a0eea91cf4b91fe38")))),
+                  digest(dist/"product-route.php") == REVIEWED_PRODUCT_GATEWAY_SHA256)))),
                 "Unrecognized live product gateway requires ownership review")
         if any(name.removesuffix("/index.html").removesuffix(".html") + ".html" not in products for name in previous):
             require(reviewed_catalog is not None, "Obsolete snapshots require independently reviewed catalog")

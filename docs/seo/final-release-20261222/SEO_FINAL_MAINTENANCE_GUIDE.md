@@ -1,0 +1,3 @@
+# SEO maintenance
+
+Review the existing scheduled publisher output, source pointer and lock ownership. Keep recovery and protection checks active. Compare product, variant, landing and Shop counts against the authoritative catalogue on material changes, and investigate unexpectedly shrinking inventories before any publication. Keep combo noindex and utility policies consistent across server response and initial HTML. Test raw payment return query handling on hosting changes. Use current release metadata and public catalogue data each time. Keep generated snapshots and release backups in approved private locations.

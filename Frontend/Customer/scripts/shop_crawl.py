@@ -8,6 +8,8 @@ import re
 
 ORIGIN = "https://southwest.lk"
 PAGE = re.compile(r"/shop/page/([1-9][0-9]{0,3})")
+HOME_COLLECTION = re.compile(r"/(category|brand)/([a-z0-9]+(?:-[a-z0-9]+)*)")
+HOME_PAGES = {"/categories", "/brands", "/offers", "/shipping", "/returns"}
 LISTING_FILE = re.compile(r"shop-page-([1-9][0-9]{0,3})\.html")
 
 
@@ -65,7 +67,8 @@ def audit(root, expected, start="/"):
             pages[path] = [href for href in links.hrefs if href.startswith("/product/")]
         for href in links.hrefs:
             if href.startswith("/product/"):
-                counts[href] += 1
+                if path != "/":
+                    counts[href] += 1
                 max_depth = max(max_depth, depth + 1)
                 if href not in expected:
                     broken.add(href)
@@ -75,9 +78,15 @@ def audit(root, expected, start="/"):
                     metadata.add(href)
             elif href == "/shop" or PAGE.fullmatch(href):
                 queue.append((href, depth + 1))
-            elif href in ("/categories","/brands") and path == "/":
-                if not (root / (href[1:]+".html")).is_file():
+            elif path == "/" and (href in HOME_PAGES or HOME_COLLECTION.fullmatch(href)):
+                collection = HOME_COLLECTION.fullmatch(href)
+                target = root / (f"landing-{collection[1]}-{collection[2]}--1.html" if collection else href[1:] + ".html")
+                if not target.is_file() or target.is_symlink():
                     broken.add(href)
+                else:
+                    landing = Links(target.read_text())
+                    if landing.canonicals != [ORIGIN + href] or landing.robots != ["index, follow"]:
+                        metadata.add(href)
             elif href != "/":
                 broken.add(href)
     ordered = sorted(expected, key=lambda p: p[-36:].lower())

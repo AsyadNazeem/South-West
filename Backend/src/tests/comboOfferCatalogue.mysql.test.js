@@ -206,6 +206,7 @@ test('Public combo catalogue on disposable MySQL', { skip: !socket || !database 
     await models.HomepageSection.bulkCreate([
         { section_key: 'hero_banner', title: 'Hero', sort_order: 1 },
         { section_key: 'discount_products', title: 'Our Offers', sort_order: 3 },
+        { section_key: 'combo_offers', title: 'Combo Offers', sort_order: 4 },
         { section_key: 'just_for_you', title: 'Just for You', sort_order: 12 }
     ]);
     async function start(router, preview, checkout = false, card = false) {
@@ -257,6 +258,8 @@ test('Public combo catalogue on disposable MySQL', { skip: !socket || !database 
                 res.locals.comboOffersEnabled = preview;
                 next();
             }, require('../routes/publicHomepageSectionRoutes'));
+            app.get('/api/store/campaign-countdown', (_req, res) =>
+                res.json({ server_time: new Date().toISOString(), data: null }));
             const store = {
                 'homepage-banners': 'publicHomepageBannerRoutes', 'categories': 'storeCategoryRoutes',
                 'products': 'storeProductRoutes', 'website-theme': 'websiteThemeRoutes',
@@ -301,14 +304,9 @@ test('Public combo catalogue on disposable MySQL', { skip: !socket || !database 
         }
     });
     await t.test('safe fields, publication eligibility and exact fulfillable prices', async () => {
-        const homepage = await json('?placement=homepage');
-        assert.equal(homepage.data.length, 12);
-        assert.equal(homepage.has_more, true);
-        assert.ok(homepage.data.some(
-            row => row.slug === mixed.offer.slug
-        ), 'Non-featured active offers must appear');
-
-        const { data } = homepage;
+        const { data } = await json('?placement=homepage');
+        assert.equal(data.length, 7);
+        assert.equal(data.some(row => row.slug.startsWith('range-') || row.slug === mixed.offer.slug), false);
         const fixedRow = data.find(row => row.slug === fixed.offer.slug);
         assert.equal(fixedRow.product_count, 2);
         assert.equal(fixedRow.available_from_price, '6000.00');
@@ -360,11 +358,9 @@ test('Public combo catalogue on disposable MySQL', { skip: !socket || !database 
         assert.equal(response.status, 200);
         assert.equal(response.headers.get('content-type'), 'image/webp');
         assert.equal(response.headers.get('cache-control'), 'no-store');
-        const dimensions = await sharp(
-            Buffer.from(await response.arrayBuffer())
-        ).metadata();
-        assert.equal(dimensions.width, 960);
-        assert.equal(dimensions.height, 480);
+        const { width, height } = await sharp(Buffer.from(await response.arrayBuffer())).metadata();
+        // The 2:1 production card fixture is scaled down without cropping.
+        assert.deepEqual({ width, height }, { width: 960, height: 480 });
         assert.equal((await fetch(url)).status, 200);
         for (const entry of [draft, inactive, archived, fallback]) {
             const suffix = '/' + entry.offer.slug + '/images/' + entry.image.id;

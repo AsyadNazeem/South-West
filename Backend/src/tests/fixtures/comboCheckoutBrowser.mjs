@@ -29,6 +29,8 @@ export async function verifyComboCheckout({ origin, createCart, address, reprice
       }, { origin, token, address })
       await page.goto(origin + '/cart')
       await page.locator('.combo-line').first().waitFor()
+      const rejectOptional = page.getByRole('button', { name: 'Reject optional', exact: true })
+      if (await rejectOptional.isVisible()) await rejectOptional.click()
       await page.getByRole('button', { name: width < 900 ? 'Checkout' : 'Proceed to checkout', exact: true }).click()
       // The cart opens the normal guest address route. A fixture address was
       // stored as if it had already been entered through that form.

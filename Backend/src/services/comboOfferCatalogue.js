@@ -150,7 +150,7 @@ function createComboOfferCatalogue(models) {
                     const prices = byPrice(priceUnits((a.available || a.configured).minimum), priceUnits((b.available || b.configured).minimum));
                     return sort === 'price-desc' ? -prices : prices;
                 };
-                const where = { ...visible };
+                const where = { ...visible, ...(featured ? { show_on_homepage: true } : {}) };
                 const searchTerm = search.trim().toLowerCase();
                 let before;
                 while (true) {

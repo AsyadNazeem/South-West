@@ -1,4 +1,5 @@
 <script setup>
+import { homeTitle, homeDescription, homeLinks, homeCatalogueLinks } from '../utils/homeIntroduction.js'
 import { trackSearch } from '@/services/analytics'
 import ComboSearchResults from '@/components/combo/ComboSearchResults.vue'
 
@@ -885,7 +886,19 @@ onBeforeUnmount(() => {
     >
       <!-- Homepage: banner, benefits and featured product rails -->
       <template v-if="!isProductListing">
-        <h1 class="sr-only">South West online store</h1>
+        <section class="home-introduction">
+          <h1>{{ homeTitle }}</h1>
+          <p>{{ homeDescription }}</p>
+          <nav aria-label="Store navigation">
+            <RouterLink v-for="[path, label] in homeLinks" :key="path" :to="path">{{ label }}</RouterLink>
+          </nav>
+          <section v-if="homeCatalogueLinks.length" data-home-catalogue>
+            <h2>Explore the catalogue</h2>
+            <nav aria-label="Catalogue highlights">
+              <RouterLink v-for="[path, label] in homeCatalogueLinks" :key="path" :to="path">{{ label }}</RouterLink>
+            </nav>
+          </section>
+        </section>
 
         <Teleport
           :to="insertionTarget('hero_banner') || 'body'"

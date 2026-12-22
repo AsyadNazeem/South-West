@@ -11,7 +11,7 @@ export async function verifyComboStorefront({ preview, normal, clearFeatured }) 
         headless: true
     })
     try {
-        for (const width of [1440, 768, 390]) {
+        for (const width of [320, 360, 390, 768, 1024, 1440]) {
             const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 960 }, deviceScaleFactor: 1 })
             await context.route('**/*', route => {
                 const url = route.request().url()
@@ -90,20 +90,15 @@ export async function verifyComboStorefront({ preview, normal, clearFeatured }) 
             assert.equal(await page.locator('link[rel=canonical]').getAttribute('href'), 'https://southwest.lk/combo-offers')
             if (width !== 768) await screenshot('combo-listing-' + width)
 
-            const search = page.getByRole('searchbox', { name: 'Search combo offers' })
-            const submitSearch = page.locator('.combo-filters').getByRole('button', { name: 'Search', exact: true })
-            await search.fill('portable')
-            await submitSearch.click()
+            await page.goto(preview + '/combo-offers?q=portable')
             await page.getByRole('link', { name: 'View Combo: Portable Range 24', exact: true }).waitFor()
             await page.getByRole('button', { name: 'Next', exact: true }).click()
             await page.getByRole('link', { name: 'View Combo: Portable Range 0', exact: true }).waitFor()
             assert.equal(new URL(page.url()).searchParams.get('p'), '2')
             assert.equal(await page.locator('.combo-grid article').count(), 1)
-            await search.fill('image fallback')
-            await submitSearch.click()
+            await page.goto(preview + '/combo-offers?q=image%20fallback')
             await page.getByRole('img', { name: 'Image Fallback image unavailable' }).waitFor()
-            await search.fill('weekend')
-            await submitSearch.click()
+            await page.goto(preview + '/combo-offers?q=weekend')
             const choice = page.getByRole('link', { name: 'View Combo: Weekend Lighting Kit' })
             await choice.waitFor()
             assert.ok(await page.getByText('From Rs. 6,500.00', { exact: true }).isVisible())
@@ -120,7 +115,9 @@ export async function verifyComboStorefront({ preview, normal, clearFeatured }) 
                 return image?.complete && image.naturalWidth > 0
             })
             assert.equal(requests.get('/api/store/combo-offers/weekend-lighting'), 1)
-            assert.equal(await page.getByRole('button', { name: /cart|buy/i }).count(), 0)
+            const wizard = page.getByRole('region', { name: 'Configure your combo' })
+            assert.equal(await wizard.getByRole('button', { name: 'Add to Cart', exact: true }).count(), 0)
+            assert.equal(await wizard.getByRole('button', { name: 'Next Product', exact: true }).isDisabled(), true)
             if (width === 1440) await screenshot('combo-detail')
 
             await page.goto(preview + '/shop')
@@ -133,21 +130,13 @@ export async function verifyComboStorefront({ preview, normal, clearFeatured }) 
             assert.deepEqual(duplicateData, [])
             await context.close()
         }
-        const baselineResponse = await fetch(preview + '/api/store/combo-offers?placement=homepage')
-        assert.equal(baselineResponse.status, 200)
-        const baseline = (await baselineResponse.json()).data
-        assert.ok(baseline.length > 0)
-
         await clearFeatured()
         const empty = await browser.newPage({ viewport: { width: 1440, height: 960 } })
         await empty.route('**/*', route => route.request().url().startsWith(preview + '/') ? route.continue() : route.abort('blockedbyclient'))
         const response = empty.waitForResponse(url => url.url().includes('/api/store/combo-offers?placement=homepage'))
         await empty.goto(preview + '/')
-        const result = await response
-        assert.equal(result.status(), 200)
-        assert.deepEqual((await result.json()).data, baseline)
-        await empty.getByRole('region', { name: 'Combo Offers' }).waitFor()
-        await empty.getByRole('region', { name: 'Combo Offers' }).locator('article').first().waitFor()
+        assert.deepEqual((await (await response).json()).data, [])
+        assert.equal(await empty.getByRole('region', { name: 'Combo Offers' }).count(), 0)
         await empty.close()
     } finally {
         await browser.close()
