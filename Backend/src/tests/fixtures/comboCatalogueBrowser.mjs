@@ -130,13 +130,21 @@ export async function verifyComboStorefront({ preview, normal, clearFeatured }) 
             assert.deepEqual(duplicateData, [])
             await context.close()
         }
+        const baselineResponse = await fetch(preview + '/api/store/combo-offers?placement=homepage')
+        assert.equal(baselineResponse.status, 200)
+        const baseline = (await baselineResponse.json()).data
+        assert.ok(baseline.length > 0)
+
         await clearFeatured()
         const empty = await browser.newPage({ viewport: { width: 1440, height: 960 } })
         await empty.route('**/*', route => route.request().url().startsWith(preview + '/') ? route.continue() : route.abort('blockedbyclient'))
         const response = empty.waitForResponse(url => url.url().includes('/api/store/combo-offers?placement=homepage'))
         await empty.goto(preview + '/')
-        assert.deepEqual((await (await response).json()).data, [])
-        assert.equal(await empty.getByRole('region', { name: 'Combo Offers' }).count(), 0)
+        const result = await response
+        assert.equal(result.status(), 200)
+        assert.deepEqual((await result.json()).data, baseline)
+        await empty.getByRole('region', { name: 'Combo Offers' }).waitFor()
+        await empty.getByRole('region', { name: 'Combo Offers' }).locator('article').first().waitFor()
         await empty.close()
     } finally {
         await browser.close()

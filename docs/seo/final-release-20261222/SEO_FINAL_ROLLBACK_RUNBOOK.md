@@ -13,14 +13,7 @@ cmp "$LIVE/.htaccess" "$JOB/transaction/backup/.htaccess"
 
 The helper recovers an interrupted mixture only when every path is the exact before- or after-image. It restores routing first, restores the prior SEO source pointer, and removes newly introduced files only if their verified candidate bytes are still present. If any file differs, the helper stops before mutation. Do not force it. Resolve unknown bytes or lock ownership with the operator, using the fresh backups and approved recovery procedure.
 
-If the release replaced the Backend combo service, roll that back separately after Customer routing, including after a failed Backend-only activation. Stop on unknown bytes.
-
-~~~sh
-check_sha "$BEFORE_COMBO" "$JOB/comboOfferCatalogue.before.js"
-replace_combo "$JOB/comboOfferCatalogue.before.js" "$AFTER_COMBO" "$LIVE_COMBO" "$BEFORE_COMBO"
-"$BACKEND_RELOAD"
-check_sha "$BEFORE_COMBO" "$LIVE_COMBO"
-~~~
+This Customer-only release leaves the restored Backend untouched during activation and rollback.
 
 Check prior HTTPS and www behaviour, the original Shop and product, missing product status, utility and encoded payment routes, API, catalogue health and the next scheduled SEO refresh. Preserve all backups and evidence. Do not restore the entire web root or database for this source-only release.
 

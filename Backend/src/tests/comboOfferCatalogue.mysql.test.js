@@ -304,9 +304,14 @@ test('Public combo catalogue on disposable MySQL', { skip: !socket || !database 
         }
     });
     await t.test('safe fields, publication eligibility and exact fulfillable prices', async () => {
-        const { data } = await json('?placement=homepage');
-        assert.equal(data.length, 7);
-        assert.equal(data.some(row => row.slug.startsWith('range-') || row.slug === mixed.offer.slug), false);
+        const homepage = await json('?placement=homepage');
+        assert.equal(homepage.data.length, 12);
+        assert.equal(homepage.has_more, true);
+        assert.ok(homepage.data.some(
+            row => row.slug === mixed.offer.slug
+        ), 'Non-featured active offers must appear');
+
+        const { data } = homepage;
         const fixedRow = data.find(row => row.slug === fixed.offer.slug);
         assert.equal(fixedRow.product_count, 2);
         assert.equal(fixedRow.available_from_price, '6000.00');
@@ -339,6 +344,23 @@ test('Public combo catalogue on disposable MySQL', { skip: !socket || !database 
         assert.deepEqual((await json('/camping-essentials')).data.components,
             [{ name: 'Fixture Product 0' }, { name: 'Fixture Product 1' }]);
         for (const slug of ['secret-draft', 'secret-archived', 'secret-inactive', 'invalid-components']) await json('/' + slug, 404);
+    });
+    await t.test('homepage keeps eligible offers when all homepage flags are unset', async () => {
+        const query = '?placement=homepage';
+        const before = await json(query);
+        assert.ok(before.data.some(row => row.slug === fixed.offer.slug));
+        const originallyFeatured = await models.ComboOffer.findAll({
+            attributes: ['id'], where: { show_on_homepage: true }
+        });
+        assert.ok(originallyFeatured.length > 0);
+        try {
+            await models.ComboOffer.update({ show_on_homepage: false }, { where: { show_on_homepage: true } });
+            assert.deepEqual(await json(query), before);
+        } finally {
+            await models.ComboOffer.update({ show_on_homepage: true }, {
+                where: { id: originallyFeatured.map(row => row.id) }
+            });
+        }
     });
     await t.test('name search, sorting and bounded pagination', async () => {
         const first = await json('?search=portable');

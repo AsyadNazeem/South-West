@@ -4,19 +4,6 @@
   "generated_manifest": "customer_release.py inventory dist LIVE on authorized fresh production build",
   "items": [
     {
-      "path": "Backend/src/services/comboOfferCatalogue.js",
-      "baseline_git_sha256": "9412e50a7ad98526f5a303715f1f9a9e73492d871aeeb9c2901f0f2ff4226346",
-      "production_sha256": null,
-      "candidate_sha256": "f873dbd6d52dba4eca71a4b8a6d7d571ad56c92c8789b8fc1bc1421df5e4093c",
-      "bytes": 11583,
-      "generated": false,
-      "source_controlled": true,
-      "owner": "account-owned, confirm current production owner",
-      "mode": "0644, confirm approved live mode",
-      "installation_order": 10,
-      "rollback_source": "verified exact live before-image in private transaction"
-    },
-    {
       "path": "Frontend/Customer/index.html",
       "baseline_git_sha256": "54c2cb8799ab94f78b6395d39e0b5aa7494c2c98eaab8da4bf0f3b6bbb8f6b7e",
       "production_sha256": null,
@@ -277,5 +264,9 @@
       "installation_order": null,
       "rollback_source": "approved previous private build source"
     }
-  ]
+  ],
+  "protected_backend": {
+    "path": "Backend/src/services/comboOfferCatalogue.js",
+    "preserve_sha256": "9412e50a7ad98526f5a303715f1f9a9e73492d871aeeb9c2901f0f2ff4226346"
+  }
 }

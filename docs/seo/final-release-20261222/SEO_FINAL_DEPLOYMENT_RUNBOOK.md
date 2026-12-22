@@ -72,44 +72,16 @@ This release requires the three independently reviewed files. See the [exact mig
 
 ## 3. Selective activation after explicit approval
 
-Use an operator-confirmed executable for the existing Backend reload and health procedure. It must reload only the production Backend, never the catalogue worker. Record the approval and verify that the restore procedure and both on-call owners are ready before entering this block. If a Backend update is already present, verify its approved checksum and stop to record its actual rollback ownership rather than running the following before-image operation.
+This is a **Customer-only** activation. Leave the restored production Backend service in place. The original combo endpoint contract is compatible with the Customer build. Do not install or reload Backend code for this release.
 
 ~~~sh
 : "${ACTIVATION_APPROVAL:?Record the explicit operator approval reference}"
-: "${BACKEND_RELOAD:?Set the absolute approved Backend-only reload executable}"
-test -x "$BACKEND_RELOAD"
-test "$BACKEND_RELOAD" = "$(realpath "$BACKEND_RELOAD")"
 LIVE_COMBO="$BACKEND/src/services/comboOfferCatalogue.js"
-NEXT_COMBO="$JOB/source/Backend/src/services/comboOfferCatalogue.js"
-BEFORE_COMBO=9412e50a7ad98526f5a303715f1f9a9e73492d871aeeb9c2901f0f2ff4226346
-AFTER_COMBO=f873dbd6d52dba4eca71a4b8a6d7d571ad56c92c8789b8fc1bc1421df5e4093c
-check_sha() { printf '%s  %s\n' "$1" "$2" | sha256sum -c -; }
 test ! -L "$LIVE_COMBO"
-test "$(stat -c %u "$LIVE_COMBO")" = "$(id -u)"
-test "$(realpath "$LIVE_COMBO")" = "$LIVE_COMBO"
-check_sha "$BEFORE_COMBO" "$LIVE_COMBO"
-check_sha "$AFTER_COMBO" "$NEXT_COMBO"
-"$NODE" --check "$NEXT_COMBO"
-cp -p "$LIVE_COMBO" "$JOB/comboOfferCatalogue.before.js"
-check_sha "$BEFORE_COMBO" "$JOB/comboOfferCatalogue.before.js"
-replace_combo() {
-  check_sha "$2" "$3" || return
-  check_sha "$4" "$1" || return
-  test ! -L "$3" || return
-  local_pending=$(mktemp "$(dirname "$3")/.seo-combo.XXXXXXXX") || return
-  if ! cp -p "$1" "$local_pending" || ! chmod --reference="$3" "$local_pending" || ! check_sha "$2" "$3" ||
-     ! check_sha "$4" "$local_pending" || ! mv -f "$local_pending" "$3"; then
-    return 1
-  fi
-  check_sha "$4" "$3"
-}
-replace_combo "$NEXT_COMBO" "$BEFORE_COMBO" "$LIVE_COMBO" "$AFTER_COMBO"
-test -f "$JOB/comboOfferCatalogue.before.js"
-"$BACKEND_RELOAD"
-# Compare public Backend and featured-combo health before continuing.
+printf '%s  %s\n' '9412e50a7ad98526f5a303715f1f9a9e73492d871aeeb9c2901f0f2ff4226346' "$LIVE_COMBO" | sha256sum -c -
 ~~~
 
-Set any failed Backend verification aside for the immediate Backend rollback in the rollback runbook. After Backend health is confirmed:
+Verify the production homepage endpoint still returns the expected eligible offers. For the already sealed c00adeb Customer job, follow the [read-only reuse checks](SEO_FINAL_COMBO_COMPATIBILITY.md) and keep its original job path, source pointer target, seal and before-images. After those checks and explicit approval:
 
 ~~~sh
 SEAL=$(cat "$JOB/customer-seal")
