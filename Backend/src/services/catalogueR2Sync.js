@@ -2,6 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { createHash, randomUUID } = require('node:crypto');
 
 const r2 = require('./r2StorageService');
 
@@ -23,6 +24,87 @@ const KEY_PATTERN =
 
 function isCatalogueR2Enabled() {
     return process.env.CATALOGUE_R2_ENABLED === 'true';
+}
+
+function isMetaCatalogueR2Enabled() {
+    return process.env.META_CATALOGUE_R2_ENABLED === undefined
+        ? isCatalogueR2Enabled()
+        : process.env.META_CATALOGUE_R2_ENABLED === 'true';
+}
+
+function isMerchantCatalogueR2Enabled() {
+    return process.env.MERCHANT_CATALOGUE_R2_ENABLED === undefined
+        ? isCatalogueR2Enabled()
+        : process.env.MERCHANT_CATALOGUE_R2_ENABLED === 'true';
+}
+
+const CACHE_TTL = 24 * 60 * 60 * 1000;
+
+async function verificationReceipt(url, bytes) {
+    const configured = process.env.CATALOGUE_R2_CACHE_DIR;
+    if (!configured) return null;
+
+    if (!path.isAbsolute(configured)) {
+        throw new Error('Catalogue cache must be absolute');
+    }
+
+    await fs.mkdir(configured, {
+        recursive: true,
+        mode: 0o700
+    });
+
+    const directory = await fs.realpath(configured);
+    const stat = await fs.lstat(configured);
+
+    if (
+        directory !== configured ||
+        !stat.isDirectory() ||
+        (stat.mode & 0o077) !== 0 ||
+        stat.uid !== process.getuid()
+    ) {
+        throw new Error('Unsafe catalogue verification cache');
+    }
+
+    const identity = createHash('sha256')
+        .update(url)
+        .update('\\0')
+        .update(bytes)
+        .digest('hex');
+
+    return path.join(directory, identity + '.json');
+}
+
+async function hasFreshReceipt(receipt) {
+    if (!receipt) return false;
+
+    try {
+        const stat = await fs.lstat(receipt);
+        const age = Date.now() - stat.mtimeMs;
+
+        return stat.isFile() &&
+            stat.uid === process.getuid() &&
+            (stat.mode & 0o077) === 0 &&
+            age >= 0 && age < CACHE_TTL;
+    } catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+    }
+}
+
+async function saveReceipt(receipt) {
+    if (!receipt) return;
+
+    const temporary = receipt + '.' + randomUUID();
+
+    try {
+        await fs.writeFile(temporary, '{}', {
+            flag: 'wx',
+            mode: 0o600
+        });
+        await fs.rename(temporary, receipt);
+    } finally {
+        await fs.rm(temporary, { force: true });
+    }
 }
 
 function validatePreparedResult(result) {
@@ -184,13 +266,19 @@ function createCatalogueSynchronizer({
                 throw new Error('Invalid catalogue CDN URL');
             }
 
-            const exists = await storage.objectExists(key);
+            const receipt = await verificationReceipt(url, bytes);
+            let exists = true;
 
-            if (!exists) {
-                await storage.uploadImage(key, absolute);
+            if (!await hasFreshReceipt(receipt)) {
+                exists = await storage.objectExists(key);
+
+                if (!exists) {
+                    await storage.uploadImage(key, absolute);
+                }
+
+                await verifyImage(url, bytes);
+                await saveReceipt(receipt);
             }
-
-            await verifyImage(url, bytes);
 
             const result = {
                 key,
@@ -303,10 +391,6 @@ async function resolveR2CatalogueImage(
         })
     );
 
-    if (!await storage.objectExists(prepared.relative)) {
-        throw new Error('Catalogue image not synchronized');
-    }
-
     const url = storage.buildPublicUrl(prepared.relative);
 
     if (!isManagedCatalogueImageUrl(url)) {
@@ -320,7 +404,16 @@ async function resolveR2CatalogueImage(
 
     const expectedBytes = await fs.readFile(absolute);
 
-    await verifyPublicImage(url, expectedBytes);
+    const receipt = await verificationReceipt(url, expectedBytes);
+
+    if (!await hasFreshReceipt(receipt)) {
+        if (!await storage.objectExists(prepared.relative)) {
+            throw new Error('Catalogue image not synchronized');
+        }
+
+        await verifyPublicImage(url, expectedBytes);
+        await saveReceipt(receipt);
+    }
 
     return {
         ...prepared,
@@ -330,6 +423,8 @@ async function resolveR2CatalogueImage(
 
 module.exports = {
     isCatalogueR2Enabled,
+    isMetaCatalogueR2Enabled,
+    isMerchantCatalogueR2Enabled,
     validatePreparedResult,
     resolvePreparedFile,
     verifyPublicImage,

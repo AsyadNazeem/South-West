@@ -5,12 +5,12 @@ const {
 } = require('./metaCatalogImages');
 
 const {
-    isCatalogueR2Enabled,
+    isMetaCatalogueR2Enabled,
     createCatalogueSynchronizer
 } = require('./catalogueR2Sync');
 
 function createCatalogueImagePreparer(options = {}) {
-    if (!isCatalogueR2Enabled()) {
+    if (!isMetaCatalogueR2Enabled()) {
         return source => prepareMetaCatalogImage(
             source,
             options

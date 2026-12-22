@@ -3,7 +3,7 @@
 const {createHash} = require('node:crypto');
 
 const {
-    isCatalogueR2Enabled,
+    isMerchantCatalogueR2Enabled,
     createCatalogueSynchronizer,
     resolveR2CatalogueImage
 } = require('./catalogueR2Sync');
@@ -16,7 +16,7 @@ async function mapMerchantCatalogueImages(
     rows,
     {
         apply = false,
-        enabled = isCatalogueR2Enabled(),
+        enabled = isMerchantCatalogueR2Enabled(),
         synchronizer,
         resolveImage = resolveR2CatalogueImage,
         deadline = Date.now() + 60000

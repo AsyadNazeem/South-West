@@ -5,12 +5,12 @@ const {
 } = require('./metaCatalogImages');
 
 const {
-    isCatalogueR2Enabled,
+    isMetaCatalogueR2Enabled,
     resolveR2CatalogueImage
 } = require('./catalogueR2Sync');
 
 async function resolveCatalogueImage(source, options = {}) {
-    if (isCatalogueR2Enabled()) {
+    if (isMetaCatalogueR2Enabled()) {
         return resolveR2CatalogueImage(source, options);
     }
 
