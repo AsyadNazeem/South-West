@@ -46,6 +46,13 @@ test('Merchant bulk approval HTTP and transaction integration', {
         dialectOptions: {socketPath}
     };
 
+    const storage = await fs.mkdtemp(
+        path.join(path.dirname(socketPath), 'uploads-')
+    );
+
+    process.env.UPLOAD_ROOT = storage;
+    process.env.FILE_BASE_URL = 'https://api.southwest.lk';
+
     const db = require('../src/models');
 
     const queueFile = path.join(
@@ -62,6 +69,7 @@ test('Merchant bulk approval HTTP and transaction integration', {
         }
 
         await fs.unlink(queueFile).catch(() => {});
+        await fs.rm(storage, {recursive:true, force:true});
         await db.sequelize.close();
         await admin.query('DROP DATABASE ' + name);
         await admin.end();
@@ -275,6 +283,24 @@ test('Merchant bulk approval HTTP and transaction integration', {
         assert.equal((await approve(0)).status, 401);
     });
 
+    const imageEndpoint =
+        '/api/merchant/variants/' + fixtures[0].variantId;
+
+    await t.test('variant image endpoints require authentication', async () => {
+        assert.equal(
+            (await request(imageEndpoint + '/images')).status,
+            401
+        );
+
+        assert.equal(
+            (await request(imageEndpoint + '/image', 'PUT', {
+                imageId: null,
+                confirmed: true
+            })).status,
+            401
+        );
+    });
+
     const login = await request('/api/auth/login', 'POST', {
         email: user.email,
         password
@@ -292,6 +318,377 @@ test('Merchant bulk approval HTTP and transaction integration', {
         assert.equal((await approve(0)).status, 403);
         assert.equal(await reviewCount(), 0);
     });
+
+    await require(
+        '../src/migrations/20261223170000-create-variant-image-assignments'
+    ).up(q);
+
+    const imageWrite = (imageId, confirmed = true) =>
+        request(imageEndpoint + '/image', 'PUT', {
+            imageId,
+            confirmed
+        });
+
+    const assignmentCount = () => db.sequelize.query(
+        'SELECT COUNT(*) AS total FROM item_variant_image_assignments'
+    ).then(([[row]]) => Number(row.total));
+
+    const imageAuditCount = () => db.AuditLog.count({
+        where: {action: 'VARIANT_IMAGE_ASSIGNMENT'}
+    });
+
+    await t.test('disabled image feature prevents access and writes', async () => {
+        process.env.MERCHANT_VARIANT_IMAGES_ENABLED = 'false';
+
+        assert.equal(
+            (await request(imageEndpoint + '/images')).status,
+            403
+        );
+
+        assert.equal((await imageWrite(null)).status, 403);
+        assert.equal(await assignmentCount(), 0);
+    });
+
+    process.env.MERCHANT_VARIANT_IMAGES_ENABLED = 'true';
+
+    await t.test('image assignments require product update permission', async () => {
+        await role.removePermission(permission);
+
+        try {
+            assert.equal(
+                (await request(imageEndpoint + '/images')).status,
+                403
+            );
+
+            assert.equal((await imageWrite(null)).status, 403);
+        } finally {
+            await role.addPermissions([permission]);
+        }
+    });
+
+    await t.test('empty image gallery returns no verified assignment', async () => {
+        const result = await request(imageEndpoint + '/images');
+
+        assert.equal(result.status, 200);
+        assert.equal(result.data.assignedImageId, null);
+        assert.equal(result.data.suggestedImageId, null);
+        assert.deepEqual(result.data.images, []);
+    });
+
+    await t.test('unconfirmed image changes rejected', async () => {
+        assert.equal((await imageWrite(null, false)).status, 400);
+        assert.equal(await assignmentCount(), 0);
+    });
+
+    await t.test('nonexistent image rejected', async () => {
+        assert.equal((await imageWrite('999999')).status, 409);
+        assert.equal(await assignmentCount(), 0);
+        assert.equal(await imageAuditCount(), 0);
+    });
+
+    const fixtureVariant = await db.ItemVariant.findByPk(
+        fixtures[0].variantId
+    );
+
+    const otherVariant = await db.ItemVariant.findByPk(
+        fixtures[1].variantId
+    );
+
+    const otherImage = await db.ItemImage.create({
+        item_id: otherVariant.item_id,
+        file_name: 'fixture.webp',
+        file_path: 'items/images/fixture.webp',
+        is_active: true
+    });
+
+    await t.test('cross-product image assignment rejected', async () => {
+        assert.equal(
+            (await imageWrite(String(otherImage.id))).status,
+            409
+        );
+
+        assert.equal(await assignmentCount(), 0);
+    });
+
+    const inactiveImage = await db.ItemImage.create({
+        item_id: fixtureVariant.item_id,
+        file_name: 'inactive.webp',
+        file_path: 'items/images/inactive.webp',
+        is_active: false
+    });
+
+    await t.test('inactive image assignment rejected', async () => {
+        assert.equal(
+            (await imageWrite(String(inactiveImage.id))).status,
+            409
+        );
+
+        assert.equal(await assignmentCount(), 0);
+    });
+
+    const missingImage = await db.ItemImage.create({
+        item_id: fixtureVariant.item_id,
+        file_name: randomUUID() + '.webp',
+        file_path: 'items/images/' + randomUUID() + '.webp',
+        is_active: true
+    });
+
+    await t.test('missing physical image rejected', async () => {
+        assert.equal(
+            (await imageWrite(String(missingImage.id))).status,
+            409
+        );
+
+        assert.equal(await assignmentCount(), 0);
+    });
+
+    await t.test('assignment removal and audit logging', async () => {
+        await db.sequelize.query(`
+            INSERT INTO item_variant_image_assignments
+                (variant_id,image_id,verified_by,verified_at)
+            VALUES (?,?,?,UTC_TIMESTAMP())
+        `, {
+            replacements: [
+                fixtureVariant.id,
+                missingImage.id,
+                user.id
+            ]
+        });
+
+        assert.equal(await assignmentCount(), 1);
+        assert.equal((await imageWrite(null)).status, 200);
+        assert.equal(await assignmentCount(), 0);
+        assert.equal(await imageAuditCount(), 1);
+    });
+
+    const imageDirectory = path.join(storage, 'items', 'images');
+
+    await fs.mkdir(imageDirectory, {recursive:true});
+
+    async function createPhysicalImage(color) {
+        const filename = randomUUID() + '.webp';
+
+        await require('sharp')({
+            create: {
+                width: 64,
+                height: 64,
+                channels: 3,
+                background: color
+            }
+        }).webp().toFile(path.join(imageDirectory, filename));
+
+        return db.ItemImage.create({
+            item_id: fixtureVariant.item_id,
+            file_name: filename,
+            file_path: 'items/images/' + filename,
+            is_active: true
+        });
+    }
+
+    const firstImage = await createPhysicalImage('#ff0000');
+    const secondImage = await createPhysicalImage('#0000ff');
+
+    await t.test('real WebP files appear in image gallery', async () => {
+        const result = await request(imageEndpoint + '/images');
+
+        assert.equal(result.status, 200);
+
+        const ids = result.data.images.map(image => String(image.id));
+
+        assert.ok(ids.includes(String(firstImage.id)));
+        assert.ok(ids.includes(String(secondImage.id)));
+        assert.ok(!ids.includes(String(missingImage.id)));
+        assert.ok(!ids.includes(String(inactiveImage.id)));
+    });
+
+    await t.test('successful physical image assignment', async () => {
+        const before = await imageAuditCount();
+
+        const result = await imageWrite(String(firstImage.id));
+
+        assert.equal(result.status, 200, JSON.stringify(result));
+        assert.equal(await assignmentCount(), 1);
+        assert.equal(await imageAuditCount(), before + 1);
+
+        const gallery = await request(imageEndpoint + '/images');
+
+        assert.equal(
+            String(gallery.data.assignedImageId),
+            String(firstImage.id)
+        );
+    });
+
+    await t.test('verified image can be replaced', async () => {
+        const before = await imageAuditCount();
+
+        const result = await imageWrite(String(secondImage.id));
+
+        assert.equal(result.status, 200);
+        assert.equal(await assignmentCount(), 1);
+        assert.equal(await imageAuditCount(), before + 1);
+
+        const gallery = await request(imageEndpoint + '/images');
+
+        assert.equal(
+            String(gallery.data.assignedImageId),
+            String(secondImage.id)
+        );
+    });
+
+    const publicItem = await db.Item.findByPk(fixtureVariant.item_id);
+
+    await db.ItemPrice.create({
+        item_id: fixtureVariant.item_id,
+        variant_id: fixtureVariant.id,
+        price_type: 'selling',
+        price: 1000
+    });
+
+    const publicApp = express();
+
+    publicApp.use(
+        '/api/store/products',
+        require('../src/routes/storeProductRoutes')
+    );
+
+    const publicServer = publicApp.listen(0, '127.0.0.1');
+
+    await new Promise(resolve =>
+        publicServer.once('listening', resolve)
+    );
+
+    t.after(async () => {
+        publicServer.closeAllConnections();
+        await new Promise(resolve => publicServer.close(resolve));
+    });
+
+    async function publicVariant() {
+        const response = await fetch(
+            'http://127.0.0.1:' +
+            publicServer.address().port +
+            '/api/store/products/' +
+            String(publicItem.id) +
+            '/variants'
+        );
+
+        const body = await response.json();
+
+        assert.equal(response.status, 200, JSON.stringify(body));
+
+        const variants = Array.isArray(body)
+            ? body
+            : body.data || body.variants;
+
+        assert.ok(Array.isArray(variants), JSON.stringify(body));
+
+        const variant = variants.find(row =>
+            String(row.id) === String(fixtureVariant.id)
+        );
+
+        assert.ok(variant);
+
+        return variant;
+    }
+
+    await t.test('public API exposes verified image ID only', async () => {
+        const variant = await publicVariant();
+
+        assert.equal(
+            String(variant.verified_image_id),
+            String(secondImage.id)
+        );
+
+        assert.equal(variant.verified_by, undefined);
+        assert.equal(variant.verified_at, undefined);
+    });
+
+    await t.test('disabled image feature hides public assignment', async () => {
+        process.env.MERCHANT_VARIANT_IMAGES_ENABLED = 'false';
+
+        try {
+            const variant = await publicVariant();
+            assert.equal(variant.verified_image_id, null);
+        } finally {
+            process.env.MERCHANT_VARIANT_IMAGES_ENABLED = 'true';
+        }
+    });
+
+    await t.test('inactive assigned image hidden from public API', async () => {
+        await secondImage.update({is_active:false});
+
+        try {
+            const variant = await publicVariant();
+            assert.equal(variant.verified_image_id, null);
+        } finally {
+            await secondImage.update({is_active:true});
+        }
+    });
+
+    await t.test('image assignment rolls back when audit insertion fails', async () => {
+        const before = await imageAuditCount();
+
+        const initial = await request(imageEndpoint + '/images');
+
+        assert.equal(initial.status, 200);
+        assert.equal(
+            String(initial.data.assignedImageId),
+            String(secondImage.id)
+        );
+
+        const table = db.sequelize
+            .getQueryInterface()
+            .queryGenerator
+            .quoteTable(db.AuditLog.getTableName());
+
+        await db.sequelize.query(`
+            CREATE TRIGGER fixture_image_audit_failure
+            BEFORE INSERT ON ${table}
+            FOR EACH ROW
+            SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Intentional test audit failure'
+        `);
+
+        try {
+            const result = await imageWrite(String(firstImage.id));
+
+            assert.ok(
+                result.status >= 500 && result.status < 600,
+                JSON.stringify(result)
+            );
+
+            assert.equal(await assignmentCount(), 1);
+            assert.equal(await imageAuditCount(), before);
+
+            const gallery = await request(imageEndpoint + '/images');
+
+            assert.equal(
+                String(gallery.data.assignedImageId),
+                String(secondImage.id)
+            );
+
+            const variant = await publicVariant();
+
+            assert.equal(
+                String(variant.verified_image_id),
+                String(secondImage.id)
+            );
+        } finally {
+            await db.sequelize.query(
+                'DROP TRIGGER IF EXISTS fixture_image_audit_failure'
+            );
+        }
+    });
+
+    await t.test('verified assignment removal updates public API', async () => {
+        assert.equal((await imageWrite(null)).status, 200);
+        assert.equal(await assignmentCount(), 0);
+
+        const variant = await publicVariant();
+
+        assert.equal(variant.verified_image_id, null);
+    });
+
+    process.env.MERCHANT_VARIANT_IMAGES_ENABLED = 'false';
 
     process.env.MERCHANT_IDENTIFIER_APPROVAL_ENABLED = 'true';
 

@@ -1101,6 +1101,35 @@ async function navigateToVariant(id) {
   }
 }
 
+const verifiedVariantImage = computed(() => {
+  if (comboMode.value || usingStaticProductData.value ||
+      invalidVariantRequest.value) return null
+
+  const imageId = selectedVariant.value?.verified_image_id
+
+  if (imageId == null) return null
+
+  return images.value.find(image =>
+    image.id != null &&
+    String(image.id) === String(imageId)
+  ) || null
+})
+
+function selectVerifiedVariantImage() {
+  if (comboMode.value) return
+
+  const verified = verifiedVariantImage.value
+
+  const index = verified
+    ? images.value.findIndex(image =>
+        image.resolvedUrl === verified.resolvedUrl
+      )
+    : 0
+
+  selectImage(Math.max(0, index))
+  resetImageZoom()
+}
+
 function refreshSelectedProductSchema() {
   if (!product.value || productPathFor(product.value) !== route.path) return
   if (invalidVariantRequest.value) {
@@ -1112,7 +1141,12 @@ function refreshSelectedProductSchema() {
     if (route.query.variant !== undefined) setStructuredData('product', null)
     return
   }
-  const image = getResponsiveImageUrl(product.value.image || product.value.image_url || product.value.images?.[0])
+  const image = verifiedVariantImage.value?.resolvedUrl ||
+    getResponsiveImageUrl(
+      product.value.image ||
+      product.value.image_url ||
+      product.value.images?.[0]
+    )
   setStructuredData('product', productSchema(product.value, route.path, image, selectedVariant.value))
 }
 
@@ -1540,6 +1574,15 @@ onUnmounted(unlockPageScroll)
 // --------------------------------------------------
 
 watch(selectedVariantId, onVariantChange)
+
+watch(
+  () => [
+    product.value?.public_id,
+    selectedVariantId.value,
+    verifiedVariantImage.value?.resolvedUrl
+  ],
+  selectVerifiedVariantImage
+)
 watch(() => [product.value?.public_id, selectedVariant.value?.id, price.value], ([id, variant, amount], [priorId, priorVariant]) => {
   if (!props.comboProduct && !usingStaticProductData.value && id === priorId && variant && variant !== priorVariant && amount !== null) {
     trackMetaCommerce('ViewContent', [metaProductItem(product.value, 1, amount, selectedVariant.value)])

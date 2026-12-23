@@ -4,6 +4,7 @@ const {Op,QueryTypes}=require('sequelize');
 const db=require('../models');
 const {availableStockSql,withStockAvailabilitySql}=require('./stockAvailability');
 const {evaluate}=require('./merchantOffers');
+const {assignedImage}=require('./variantImageAssignments');
 const {
     inferGroup,
     inferPhoneCaseGroup,
@@ -34,6 +35,21 @@ async function merchantCatalog({
                 FROM inventory_stock s JOIN inventory_locations l ON l.id=s.location_id AND l.is_active=1 AND l.location_type='online'
                 WHERE s.is_active=1 GROUP BY s.item_id,s.variant_id`,{...options,type:QueryTypes.SELECT}), db.sequelize, transaction),
             getStockConfirmationSettings({transaction})]);
+        const assignments =
+            process.env.MERCHANT_VARIANT_IMAGES_ENABLED === 'true'
+                ? await db.sequelize.query(
+                    'SELECT variant_id,image_id FROM item_variant_image_assignments',
+                    {...options,type:QueryTypes.SELECT}
+                )
+                : [];
+
+        const assignmentsByVariant = new Map(
+            assignments.map(row => [String(row.variant_id),row])
+        );
+
+        const validImages = [];
+        const imageUrls = new Map();
+
         const byItem=new Map(items.map(i=>[String(i.id),i]));
         const byBrand=new Map(brands.map(b=>[String(b.id),b.name]));
         const reviewed=new Map(reviews.map(r=>[String(r.variant_id),{...r,dimensions:JSON.parse(r.dimensions_json || '{}')}]));
@@ -45,6 +61,8 @@ async function merchantCatalog({
             const rel=image.file_path.replace(/^\/?(?:uploads\/)?/,'');
             paths.push('https://api.southwest.lk/uploads/'+rel.split('/').map(encodeURIComponent).join('/'));
             media.set(key,paths);
+            validImages.push(image);
+            imageUrls.set(String(image.id),paths[paths.length-1]);
         }
         for (const v of variants.filter(v=>Number(v.is_active))) {
             const key=String(v.item_id), group=groups.get(key) || [];
@@ -118,11 +136,23 @@ async function merchantCatalog({
             const dimensions=group.map(v=>Object.entries(reviewed.get(String(v.id))?.dimensions || {}).sort());
             const verifiedGroup=dimensions.every(d=>d.length && JSON.stringify(d.map(x=>x[0]))===JSON.stringify(dimensions[0].map(x=>x[0]))) &&
                 new Set(dimensions.map(d=>JSON.stringify(d))).size===group.length;
+            const verifiedImage = assignedImage(
+                variant,
+                assignmentsByVariant.get(id),
+                validImages
+            );
+
+            const verifiedImageUrl = verifiedImage
+                ? imageUrls.get(String(verifiedImage.id))
+                : null;
+
             const row={
                 item,
                 variant,
                 brand:byBrand.get(String(item.brand_id)),
-                images:media.get(key)||[],
+                images:verifiedImageUrl
+                    ? [verifiedImageUrl]
+                    : media.get(key)||[],
                 review:reviewed.get(id),
                 stock:available.get(key+':'+id)||0,
                 price:prices.get(id),
@@ -144,6 +174,9 @@ async function merchantCatalog({
                 }),
                 review:{
                     ...reviewDetails(row),
+                    verified_image_id:verifiedImage
+                        ? String(verifiedImage.id)
+                        : null,
                     shipping_coverage:{
                         ...coverage,
                         approved:coverage.approved &&
@@ -179,7 +212,21 @@ async function merchantCatalog({
 
             const attributes = row.payload.productAttributes;
 
-            if (attributes.color && attributes.itemGroupId) {
+            const requiresVariantImage = Boolean(
+                attributes.itemGroupId &&
+                (
+                    attributes.color ||
+                    (attributes.variantOptions || []).some(option =>
+                        ['Pack quantity', 'Compatible phone model']
+                            .includes(option.name)
+                    )
+                )
+            );
+
+            if (
+                requiresVariantImage &&
+                !row.review?.verified_image_id
+            ) {
                 delete row.payload;
                 delete row.hash;
 

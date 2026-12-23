@@ -3,6 +3,8 @@
 const {createHash}=require('node:crypto');
 const {catalogId}=require('../utils/catalogId');
 const {merchantText}=require('./merchantContent');
+const {batteryDetails}=require('./merchantSpecialVariants');
+const {normalizeMerchantTitle}=require('./merchantTitle');
 const {
     isManagedCatalogueImageUrl
 }=require('../utils/managedR2Image');
@@ -143,8 +145,18 @@ function evaluate(row,policy) {
     if (!merchantText(item.item_name,150) || !merchantText(item.description,5000)) add('MISSING_PRODUCT_CONTENT','review');
     const offerId='sw-v-'+variant.id;
     if (reasons.length) return {offerId,reasons};
-    const attributes={title:merchantText([item.item_name,row.groupSize>1?variant.variant_name:null].filter(Boolean).join(' – '),150),
-        description:merchantText(item.description,5000),link:'https://southwest.lk/product/'+item.slug+'-'+item.public_id+'?variant='+variant.id,
+    const attributes={title:normalizeMerchantTitle(
+        merchantText(
+            [item.item_name,row.groupSize>1?variant.variant_name:null]
+                .filter(Boolean).join(' – '),150
+        ),
+        [brand,review?.mpn]
+    ),
+        description:merchantText(
+            batteryDetails(item, variant)?.description
+                || item.description,
+            5000
+        ),link:'https://southwest.lk/product/'+item.slug+'-'+item.public_id+'?variant='+variant.id,
         imageLink:images[0],additionalImageLinks:images.slice(1,11),availability:row.stock>0?'IN_STOCK':'OUT_OF_STOCK',
         price:{amountMicros:String(BigInt(Math.round(price.final_price*100))*10000n),currencyCode:'LKR'},condition,
         shippingWeight:{value:Number(item.shipping_weight),unit:item.shipping_weight_unit},

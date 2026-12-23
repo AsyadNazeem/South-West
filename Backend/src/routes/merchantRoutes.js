@@ -321,4 +321,196 @@ router.post(
     }
 );
 
+const {ItemImage}=require('../models');
+const {
+    validAssignment,
+    assignedImage,
+    suggestImage
+}=require('../services/variantImageAssignments');
+
+const {
+    isValidUploadedImagePath
+}=require('../utils/fileStorage');
+
+function variantImagesEnabled() {
+    return process.env.MERCHANT_VARIANT_IMAGES_ENABLED === 'true';
+}
+
+router.get(
+    '/variants/:id/images',
+    requirePermission('products.update'),
+    async (req,res) => {
+        res.set('Cache-Control','private, no-store');
+
+        if (!variantImagesEnabled()) {
+            return res.sendStatus(403);
+        }
+
+        if (!catalogId(req.params.id)) {
+            return res.sendStatus(400);
+        }
+
+        try {
+            const variant=await ItemVariant.findByPk(
+                req.params.id,{raw:true}
+            );
+
+            if (!variant) return res.sendStatus(404);
+
+            const images=await ItemImage.findAll({
+                raw:true,
+                where:{
+                    item_id:variant.item_id,
+                    is_active:true
+                },
+                order:[
+                    ['is_primary','DESC'],
+                    ['sort_order','ASC'],
+                    ['id','ASC']
+                ]
+            });
+
+            const valid=[];
+
+            for (const image of images) {
+                if (
+                    validAssignment(variant,image) &&
+                    await isValidUploadedImagePath(image.file_path)
+                ) {
+                    valid.push(image);
+                }
+            }
+
+            const [assignments]=await sequelize.query(
+                'SELECT variant_id,image_id FROM item_variant_image_assignments WHERE variant_id=?',
+                {replacements:[variant.id]}
+            );
+
+            const current=assignedImage(
+                variant,assignments[0],valid
+            );
+
+            const suggested=suggestImage(variant,valid);
+
+            res.json({
+                variantId:String(variant.id),
+                assignedImageId:current
+                    ? String(current.id) : null,
+                suggestedImageId:suggested
+                    ? String(suggested.id) : null,
+                images:valid.map(image=>({
+                    id:String(image.id),
+                    altText:image.alt_text || '',
+                    url:'https://api.southwest.lk/uploads/'+
+                        image.file_path
+                            .replace(/^\/?(?:uploads\/)?/,'')
+                            .split('/')
+                            .map(encodeURIComponent)
+                            .join('/')
+                }))
+            });
+        } catch {
+            res.status(503).json({
+                message:'Variant images unavailable.'
+            });
+        }
+    }
+);
+
+router.put(
+    '/variants/:id/image',
+    requirePermission('products.update'),
+    async (req,res) => {
+        if (!variantImagesEnabled()) {
+            return res.sendStatus(403);
+        }
+
+        const imageId=req.body?.imageId;
+
+        if (
+            !catalogId(req.params.id) ||
+            (imageId!==null && !catalogId(imageId)) ||
+            req.body?.confirmed!==true
+        ) {
+            return res.sendStatus(400);
+        }
+
+        try {
+            await sequelize.transaction(async transaction=>{
+                const variant=await ItemVariant.findByPk(
+                    req.params.id,
+                    {transaction,lock:true}
+                );
+
+                if (!variant) {
+                    throw Object.assign(new Error(),{status:404});
+                }
+
+                const [prior]=await sequelize.query(
+                    'SELECT * FROM item_variant_image_assignments WHERE variant_id=? FOR UPDATE',
+                    {
+                        replacements:[variant.id],
+                        transaction
+                    }
+                );
+
+                if (imageId===null) {
+                    await sequelize.query(
+                        'DELETE FROM item_variant_image_assignments WHERE variant_id=?',
+                        {
+                            replacements:[variant.id],
+                            transaction
+                        }
+                    );
+                } else {
+                    const image=await ItemImage.findByPk(
+                        imageId,{transaction,lock:true}
+                    );
+
+                    if (
+                        !validAssignment(variant,image) ||
+                        !await isValidUploadedImagePath(image.file_path)
+                    ) {
+                        throw Object.assign(
+                            new Error(),{status:409}
+                        );
+                    }
+
+                    await sequelize.query(
+                        `INSERT INTO item_variant_image_assignments
+                         (variant_id,image_id,verified_by,verified_at)
+                         VALUES (?,?,?,UTC_TIMESTAMP())
+                         ON DUPLICATE KEY UPDATE
+                            image_id=VALUES(image_id),
+                            verified_by=VALUES(verified_by),
+                            verified_at=UTC_TIMESTAMP()`,
+                        {
+                            replacements:[
+                                variant.id,image.id,req.user.id
+                            ],
+                            transaction
+                        }
+                    );
+                }
+
+                await recordAuditLog({
+                    userId:req.user.id,
+                    action:'VARIANT_IMAGE_ASSIGNMENT',
+                    module:'products',
+                    entityType:'ItemVariant',
+                    entityId:variant.id,
+                    description:'Updated verified variant image',
+                    oldValues:prior[0] || null,
+                    newValues:{image_id:imageId},
+                    transaction
+                });
+            });
+
+            res.json({success:true});
+        } catch(error) {
+            res.sendStatus(error.status || 503);
+        }
+    }
+);
+
 module.exports=router;

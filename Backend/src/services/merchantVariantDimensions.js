@@ -106,6 +106,11 @@ function inferPhoneCaseGroup(item, variants) {
 
 
 function inferTechnicalGroup(item, variants) {
+    const special = require('./merchantSpecialVariants')
+        .specialVariantGroup(item, variants);
+
+    if (special) return special;
+
     const supportedItems = new Set([
         '57','58','59',
         '64','65','66','67','68','69',

@@ -935,6 +935,41 @@ async function getStoreProductVariants(req, res) {
 
         const now = new Date();
         const visibleVariants = variants;
+
+        const verifiedImages = new Map();
+
+        if (
+            process.env.MERCHANT_VARIANT_IMAGES_ENABLED === 'true'
+            && variants.length
+        ) {
+            const assignments = await db.sequelize.query(`
+                SELECT
+                    a.variant_id,
+                    a.image_id,
+                    i.file_path
+                FROM item_variant_image_assignments a
+                INNER JOIN item_variants v
+                    ON v.id = a.variant_id
+                INNER JOIN item_images i
+                    ON i.id = a.image_id
+                    AND i.item_id = v.item_id
+                WHERE v.item_id = :itemId
+                    AND v.is_active = 1
+                    AND i.is_active = 1
+            `, {
+                replacements: { itemId: item.id },
+                type: QueryTypes.SELECT
+            });
+
+            for (const assignment of assignments) {
+                if (await isValidUploadedImagePath(assignment.file_path)) {
+                    verifiedImages.set(
+                        String(assignment.variant_id),
+                        String(assignment.image_id)
+                    );
+                }
+            }
+        }
         const stockByVariant = availableByVariant(
             await readOnlineAvailability(db, variants.map(variant => variant.id), { itemId: item.id })
         );
@@ -1011,6 +1046,8 @@ async function getStoreProductVariants(req, res) {
                     attributes: variant.attributes,
                     is_default: variant.is_default,
                     is_active: variant.is_active,
+                    verified_image_id:
+                        verifiedImages.get(String(variant.id)) || null,
 
                     // Prices are calculated on the backend.
                     selling_price: cash.final_price,

@@ -1,4 +1,5 @@
 import {sourceIdentity} from './seoSource.mjs'
+import { variantSeoImage } from '../src/utils/variantSeoImage.js'
 import {landingPath} from '../src/utils/landingPage.js'
 import {landingMarker, writeLandings, groupLandings} from './landingPages.mjs'
 import { writeShopPages } from './shopPages.mjs'
@@ -234,7 +235,11 @@ async function fetchVariants(product) {
   return null
 }
 
-function getActualProductImage(product) {
+function getActualProductImage(product, variant = null) {
+  const verified = variantSeoImage(product, variant)
+
+  if (verified) return verified
+
   const primaryImage = Array.isArray(product.images)
     ? product.images.find(image => image?.is_primary) || product.images[0]
     : null
@@ -430,6 +435,7 @@ function createVisibleProductDetails(product, productSchema, explicitVariant = n
     : null
 
   for (const source of [
+    productSchema?.image,
     product.image,
     product.image_url,
     primaryImage?.url
@@ -525,13 +531,22 @@ function createProductHtml(template, product, variant, variants, explicitVariant
     product.item_name || product.name || product.product_name || 'Product'
   ).trim()
 
-  const { title, description, canonicalUrl, image: imageUrl, type } = productMetadata(product)
+  const {
+    title,
+    description,
+    canonicalUrl,
+    image: fallbackImage,
+    type
+  } = productMetadata(product)
+
+  const imageUrl =
+    variantSeoImage(product, variant) || fallbackImage
 
   const productSchema = variant
     ? sharedProductSchema(
         product,
         canonicalUrl,
-        getActualProductImage(product),
+        getActualProductImage(product, variant),
         variant,
         variants
       )
