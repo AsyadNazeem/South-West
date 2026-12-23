@@ -171,6 +171,26 @@ async function merchantCatalog({
             readCatalogue
         );
 
+    // Automatically inferred colour variants require
+    // verified variant-specific images before submission.
+    if (process.env.MERCHANT_AUTO_VARIANT_DIMENSIONS === 'true') {
+        for (const row of rows) {
+            if (!row.payload) continue;
+
+            const attributes = row.payload.productAttributes;
+
+            if (attributes.color && attributes.itemGroupId) {
+                delete row.payload;
+                delete row.hash;
+
+                row.reasons.push({
+                    code: 'VARIANT_IMAGE_VERIFICATION_REQUIRED',
+                    classification: 'review'
+                });
+            }
+        }
+    }
+
     if (!automation || !validateCrawl) return rows;
 
     const {validateCatalogueCrawl} =
