@@ -100,7 +100,17 @@ function specialVariantGroup(item, variants) {
     return result;
 }
 
+function isThirdPartyAppleCase(item, brand) {
+    return ['200','201','202','203','204','205','206']
+        .includes(String(item?.id)) &&
+        /^Apple\s+iPhone\b.*\bSilicone\s+Case$/i.test(
+            String(item?.item_name || '').trim()
+        ) &&
+        String(brand || '').trim().toLowerCase() === 'apple';
+}
+
 module.exports = {
+    isThirdPartyAppleCase,
     batteryDetails,
     specialVariantGroup
 };

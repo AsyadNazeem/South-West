@@ -425,6 +425,10 @@ function createVisibleProductDetails(product, productSchema, explicitVariant = n
     explicitVariant ? (explicitVariant.variant_sku || '') : (product.item_code || product.sku || '')
   ).trim()
 
+  const visibleDescription = String(
+    productSchema?.description || ''
+  ).trim()
+
   const offer = productSchema?.offers
 
   let image = ''
@@ -505,7 +509,7 @@ function createVisibleProductDetails(product, productSchema, explicitVariant = n
         </p>
       ` : ''}
 
-      ${brand ? `
+      ${brand && explicitVariant?.manufacturer_brand_unknown !== true && productSchema?.brand ? `
         <p>
           <strong>Brand:</strong>
           ${escapeHtml(brand)}
@@ -516,6 +520,12 @@ function createVisibleProductDetails(product, productSchema, explicitVariant = n
         <p>
           <strong>Product SKU:</strong>
           ${escapeHtml(sku)}
+        </p>
+      ` : ''}
+
+      ${visibleDescription ? `
+        <p class="static-product-description">
+          ${escapeHtml(visibleDescription)}
         </p>
       ` : ''}
 
@@ -533,7 +543,7 @@ function createProductHtml(template, product, variant, variants, explicitVariant
 
   const {
     title,
-    description,
+    description: fallbackDescription,
     canonicalUrl,
     image: fallbackImage,
     type
@@ -551,6 +561,9 @@ function createProductHtml(template, product, variant, variants, explicitVariant
         variants
       )
     : null
+
+  const description =
+    variant?.variant_description || fallbackDescription
 
   if (productSchema && !explicitVariant) listingOffers.set(product.path, productSchema)
 

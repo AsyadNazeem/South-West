@@ -3,7 +3,7 @@
 const {createHash}=require('node:crypto');
 const {catalogId}=require('../utils/catalogId');
 const {merchantText}=require('./merchantContent');
-const {batteryDetails}=require('./merchantSpecialVariants');
+const {batteryDetails,isThirdPartyAppleCase}=require('./merchantSpecialVariants');
 const {normalizeMerchantTitle}=require('./merchantTitle');
 const {
     isManagedCatalogueImageUrl
@@ -87,13 +87,8 @@ function evaluate(row,policy) {
     // Confirmed third-party silicone cases must not claim
     // Apple as their manufacturer.
     const thirdPartyCase =
-        ['200','201','202','203','204','205','206']
-            .includes(String(item.id)) &&
         process.env.MERCHANT_AUTO_VARIANT_DIMENSIONS === 'true' &&
-        /^Apple\s+iPhone\b.*\bSilicone\s+Case$/i.test(
-            String(item.item_name || '').trim()
-        ) &&
-        String(row.brand || '').toLowerCase() === 'apple';
+        isThirdPartyAppleCase(item, row.brand);
 
     const brand = thirdPartyCase ? null : row.brand;
     const reasons=[];

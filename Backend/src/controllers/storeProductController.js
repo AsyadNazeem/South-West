@@ -879,6 +879,11 @@ async function getStoreProductFilters(req, res) {
     }
 }
 
+const {
+    batteryDetails,
+    isThirdPartyAppleCase
+} = require('../services/merchantSpecialVariants');
+
 async function getStoreProductVariants(req, res) {
     try {
         const { id } = req.params;
@@ -896,7 +901,7 @@ async function getStoreProductVariants(req, res) {
                 id,
                 is_active: true,
             },
-            attributes: ['id', 'item_code', 'category_id', 'brand_id', 'item_type_id', 'is_active'],
+            attributes: ['id', 'item_name', 'item_code', 'category_id', 'brand_id', 'item_type_id', 'is_active'],
         });
 
         if (!item) {
@@ -935,6 +940,17 @@ async function getStoreProductVariants(req, res) {
 
         const now = new Date();
         const visibleVariants = variants;
+
+        const manufacturer = item.brand_id
+            ? await db.Brand.findByPk(item.brand_id, {
+                attributes: ['name']
+            })
+            : null;
+
+        const thirdPartyCase = isThirdPartyAppleCase(
+            item,
+            manufacturer?.name
+        );
 
         const verifiedImages = new Map();
 
@@ -1043,6 +1059,9 @@ async function getStoreProductVariants(req, res) {
                     item_id: variant.item_id,
                     variant_sku: variant.variant_sku,
                     variant_name: variant.variant_name,
+                    variant_description:
+                        batteryDetails(item, variant)?.description || null,
+                    manufacturer_brand_unknown: thirdPartyCase,
                     attributes: variant.attributes,
                     is_default: variant.is_default,
                     is_active: variant.is_active,

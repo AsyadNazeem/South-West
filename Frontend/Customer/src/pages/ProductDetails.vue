@@ -882,8 +882,21 @@ const rating = computed(() => averageReviewRating.value)
 const reviewCount = computed(() => approvedReviewCount.value)
 
 
+const manufacturerBrandUnknown = computed(() =>
+  !comboMode.value &&
+  selectedVariant.value?.manufacturer_brand_unknown === true
+)
+
+const displayedDescription = computed(() =>
+  (!comboMode.value
+    ? selectedVariant.value?.variant_description
+    : null) ||
+  product.value?.description ||
+  ''
+)
+
 const safeDescription = computed(() =>
-  DOMPurify.sanitize(product.value?.description || '', {
+  DOMPurify.sanitize(displayedDescription.value, {
     ALLOWED_TAGS: [
       'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's',
       'h1', 'h2', 'h3', 'h4',
@@ -1778,7 +1791,7 @@ onMounted(() => { if (!comboMode.value) loadProduct() })
 
         <div class="product-info">
 
-<p class="eyebrow">{{ product.brand || 'South West' }}</p>
+<p class="eyebrow">{{ manufacturerBrandUnknown ? 'Third-party accessory' : (product.brand || 'South West') }}</p>
 
 <div class="product-title-row">
   <h1>{{ productName }}</h1>
@@ -1934,8 +1947,8 @@ onMounted(() => { if (!comboMode.value) loadProduct() })
           <div class="feature-list">
             <div>
               <span>Brand</span>
-              <RouterLink v-if="product.brand_path" :to="product.brand_path">{{ product.brand }}</RouterLink>
-              <strong v-else>{{ product.brand || 'Not specified' }}</strong>
+              <RouterLink v-if="product.brand_path && !manufacturerBrandUnknown" :to="product.brand_path">{{ product.brand }}</RouterLink>
+              <strong v-else>{{ manufacturerBrandUnknown ? 'Not specified (third-party)' : (product.brand || 'Not specified') }}</strong>
             </div>
             <div>
               <span>Warranty</span>
@@ -2108,7 +2121,7 @@ onMounted(() => { if (!comboMode.value) loadProduct() })
         <h2>Product details</h2>
 
         <div
-          v-if="product.description"
+          v-if="displayedDescription"
           class="product-description"
           v-html="safeDescription"
         ></div>
@@ -2130,8 +2143,8 @@ onMounted(() => { if (!comboMode.value) loadProduct() })
         <div v-else class="spec-table">
           <div class="spec-row">
             <span>Brand</span>
-            <RouterLink v-if="product.brand_path" :to="product.brand_path">{{ product.brand }}</RouterLink>
-              <strong v-else>{{ product.brand || 'Not specified' }}</strong>
+            <RouterLink v-if="product.brand_path && !manufacturerBrandUnknown" :to="product.brand_path">{{ product.brand }}</RouterLink>
+              <strong v-else>{{ manufacturerBrandUnknown ? 'Not specified (third-party)' : (product.brand || 'Not specified') }}</strong>
           </div>
           <div class="spec-row">
             <span>Category</span>

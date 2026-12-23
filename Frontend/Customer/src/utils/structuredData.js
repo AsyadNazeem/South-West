@@ -215,13 +215,17 @@ export function productSchema(product, path, image, selectedVariant = null, vari
     name: variantName && !name.toLowerCase().includes(variantName.toLowerCase()) ? `${name} (${variantName})` : name,
     ...(id ? { url: variantUrl.href, '@id': `${variantUrl.href}#product`, ...variantDimensions(selectedVariant) } : {}),
     ...(group ? { inProductGroupWithID: group.productGroupID, isVariantOf: group } : {}),
-    description: String(product.description || '')
+    description: String(
+      (id ? selectedVariant?.variant_description : null) ||
+      product.description ||
+      ''
+    )
       .replace(/<[^>]*>/g, ' ')
       .trim()
       .slice(0, 5000) || undefined,
     image: imageUrl.href,
     sku: sku || undefined,
-    brand: brandName
+    brand: selectedVariant?.manufacturer_brand_unknown !== true && brandName
       ? {
           '@type': 'Brand',
           name: brandName
