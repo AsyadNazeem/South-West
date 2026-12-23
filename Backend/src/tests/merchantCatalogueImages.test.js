@@ -302,3 +302,41 @@ test('active synchronization budget permits cached image reuse', async () => {
         );
     }
 });
+
+
+test('automation withholds offers during R2 failures', async () => {
+    const previous = process.env.MERCHANT_AUTOMATION_ENABLED;
+
+    process.env.MERCHANT_AUTOMATION_ENABLED = 'true';
+
+    try {
+        const row = fixture();
+
+        const [result] = await mapMerchantCatalogueImages(
+            [row],
+            {
+                enabled:true,
+                apply:true,
+                synchronizer:{
+                    async syncSource() {
+                        throw new Error('Simulated outage');
+                    }
+                }
+            }
+        );
+
+        assert.equal(result.payload, undefined);
+        assert.equal(result.hash, undefined);
+        assert.equal(
+            result.reasons[0].code,
+            'R2_IMAGE_RETRY_REQUIRED'
+        );
+        assert.ok(row.payload);
+    } finally {
+        if (previous === undefined) {
+            delete process.env.MERCHANT_AUTOMATION_ENABLED;
+        } else {
+            process.env.MERCHANT_AUTOMATION_ENABLED = previous;
+        }
+    }
+});

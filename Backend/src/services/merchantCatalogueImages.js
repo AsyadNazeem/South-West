@@ -107,9 +107,25 @@ async function mapMerchantCatalogueImages(
             });
 
         } catch (error) {
-            // Keep the original validated local image URLs.
-            // The next scheduled run can retry R2.
-            mapped.push(row);
+            if (
+                process.env.MERCHANT_AUTOMATION_ENABLED === 'true'
+            ) {
+                const {payload, hash, ...withheld} = row;
+
+                mapped.push({
+                    ...withheld,
+                    reasons: [
+                        ...row.reasons,
+                        {
+                            code: 'R2_IMAGE_RETRY_REQUIRED',
+                            classification: 'temporary'
+                        }
+                    ]
+                });
+            } else {
+                // Preserve existing behavior outside automation.
+                mapped.push(row);
+            }
 
             console.warn(
                 '[Merchant catalogue] R2 image unavailable:',

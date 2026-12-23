@@ -13,7 +13,8 @@ const {getStockConfirmationSettings}=require('./stockConfirmationService');
 const {isValidUploadedImagePath}=require('../utils/fileStorage');
 
 async function merchantCatalog() {
-    return db.sequelize.transaction({readOnly:true,isolationLevel:'REPEATABLE READ'}, async transaction=>{
+    const automation = process.env.MERCHANT_AUTOMATION_ENABLED === 'true';
+    const rows = await db.sequelize.transaction({readOnly:true,isolationLevel:'REPEATABLE READ'}, async transaction=>{
         const options={transaction,raw:true};
         const [items,variants,brands,images,reviews,stock,confirmation]=await Promise.all([
             db.Item.findAll({...options,order:[['id','ASC']]}),db.ItemVariant.findAll({...options,order:[['id','ASC']]}),
@@ -55,7 +56,7 @@ async function merchantCatalog() {
         const shipping=shippingSnapshot(deliveryRates);
         const approvals=policyApprovals();
         const policy={confirmation,shipping:false,
-            crawl:process.env.MERCHANT_VARIANT_CRAWL_APPROVED==='true',returns:approvals.returns.approved};
+            crawl:automation || process.env.MERCHANT_VARIANT_CRAWL_APPROVED==='true',returns:approvals.returns.approved};
         return variants.map(variant=>{
             const key=String(variant.item_id), id=String(variant.id), item=byItem.get(key), group=groups.get(key) || [];
             if (!item) throw new Error('Incomplete catalog ownership');
@@ -97,6 +98,13 @@ async function merchantCatalog() {
             };
         });
     });
+
+    if (!automation) return rows;
+
+    const {validateCatalogueCrawl} =
+        require('./merchantCrawlValidation');
+
+    return validateCatalogueCrawl(rows);
 }
 function summarize(rows) {
     const reasons={};
