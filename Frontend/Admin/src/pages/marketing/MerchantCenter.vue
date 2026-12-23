@@ -14,6 +14,41 @@ const page = ref(1)
 const pageSize = 20
 const selected = ref(null)
 
+const diagnostics = ref(null)
+const diagnosticsLoading = ref(false)
+const diagnosticsError = ref('')
+
+const diagnosticsByOffer = computed(() =>
+  new Map(
+    (diagnostics.value?.products || [])
+      .map(row => [row.offerId, row])
+  )
+)
+
+const diagnosticsLabels = {
+  approved: 'Approved',
+  pending: 'Pending',
+  disapproved: 'Disapproved',
+  unknown: 'Unknown'
+}
+
+async function loadDiagnostics() {
+  if (diagnosticsLoading.value) return
+
+  diagnosticsLoading.value = true
+  diagnosticsError.value = ''
+
+  try {
+    const response = await api.get('/merchant/diagnostics')
+    diagnostics.value = response.data
+  } catch {
+    diagnosticsError.value =
+      'Unable to refresh cached Google diagnostics.'
+  } finally {
+    diagnosticsLoading.value = false
+  }
+}
+
 const dimensionKeys = ['color', 'size', 'material', 'pattern']
 
 const form = ref({
@@ -55,6 +90,23 @@ const filtered = computed(() => {
     ) {
       return false
     }
+
+    const google = diagnosticsByOffer.value.get(row.offerId)
+
+    if (filter.value === 'google-disapproved' &&
+        google?.approvalStatus !== 'disapproved') return false
+
+    if (filter.value === 'google-pending' &&
+        google?.approvalStatus !== 'pending') return false
+
+    if (filter.value === 'google-approved' &&
+        google?.approvalStatus !== 'approved') return false
+
+    if (filter.value === 'google-actionable' &&
+        !google?.actionable) return false
+
+    if (filter.value === 'google-warnings' &&
+        !google?.hasWarnings) return false
 
     return !query || [
       row.offerId,
@@ -396,6 +448,7 @@ onMounted(() => {
 
 
 onMounted(loadPreview)
+onMounted(loadDiagnostics)
 </script>
 
 <template>
@@ -602,6 +655,60 @@ onMounted(loadPreview)
       </template>
     </section>
 
+    <section class="identifier-panel">
+      <header class="identifier-header">
+        <div>
+          <h2>Google Free Listings Diagnostics</h2>
+          <p>Sri Lanka · Google-reported approval status</p>
+        </div>
+
+        <button
+          type="button"
+          :disabled="diagnosticsLoading"
+          @click="loadDiagnostics"
+        >
+          {{ diagnosticsLoading ? 'Loading...' : 'Refresh status' }}
+        </button>
+      </header>
+
+      <p v-if="diagnosticsError" class="error" role="alert">
+        {{ diagnosticsError }}
+      </p>
+
+      <template v-if="diagnostics?.available">
+        <p class="muted">
+          Last checked:
+          {{ new Date(diagnostics.checkedAt).toLocaleString() }}
+        </p>
+
+        <p v-if="diagnostics.stale" class="withheld">
+          Cached results are overdue for refresh.
+        </p>
+
+        <div class="identifier-stats">
+          <div v-for="key in [
+            'total', 'approved', 'pending', 'disapproved',
+            'unknown', 'warnings', 'actionable'
+          ]" :key="key">
+            <span>{{ reasonLabel(key) }}</span>
+            <strong>{{ diagnostics.summary[key] }}</strong>
+          </div>
+        </div>
+
+        <p class="muted">
+          Warnings and action-required counts can overlap approval
+          statuses. Pending image processing is not necessarily a
+          product disapproval.
+        </p>
+      </template>
+
+      <p v-else>
+        {{ diagnosticsLoading
+          ? 'Loading Google diagnostics...'
+          : 'No Google diagnostics snapshot available yet.' }}
+      </p>
+    </section>
+
     <div class="stats">
       <article>
         <span>Total variants</span>
@@ -662,6 +769,11 @@ onMounted(loadPreview)
         <option value="eligible">Eligible</option>
         <option value="excluded">Withheld</option>
         <option value="identifiers">Missing identifiers</option>
+        <option value="google-approved">Google approved</option>
+        <option value="google-pending">Google pending</option>
+        <option value="google-disapproved">Google disapproved</option>
+        <option value="google-actionable">Google action required</option>
+        <option value="google-warnings">Google warnings</option>
       </select>
     </div>
 
@@ -676,6 +788,7 @@ onMounted(loadPreview)
             <th>Stock</th>
             <th>Identifiers</th>
             <th>Eligibility</th>
+            <th>Google status</th>
             <th>Action</th>
           </tr>
         </thead>
@@ -714,6 +827,32 @@ onMounted(loadPreview)
             </td>
 
             <td>
+              <template v-if="diagnosticsByOffer.has(row.offerId)">
+                <strong :class="{
+                  success: diagnosticsByOffer.get(row.offerId).approvalStatus === 'approved',
+                  withheld: diagnosticsByOffer.get(row.offerId).approvalStatus === 'pending',
+                  error: diagnosticsByOffer.get(row.offerId).approvalStatus === 'disapproved'
+                }">
+                  {{ diagnosticsLabels[
+                    diagnosticsByOffer.get(row.offerId).approvalStatus
+                  ] || 'Unknown' }}
+                </strong>
+
+                <small
+                  v-for="(issue, index) in diagnosticsByOffer.get(row.offerId).issues"
+                  :key="index"
+                >
+                  {{ issue.description || reasonLabel(issue.code) }}
+                  <span v-if="issue.resolution === 'pending_processing'">
+                    (Processing)
+                  </span>
+                </small>
+              </template>
+
+              <span v-else class="muted">Not reported</span>
+            </td>
+
+            <td>
               <button
                 v-if="canEdit"
                 type="button"
@@ -728,7 +867,7 @@ onMounted(loadPreview)
           </tr>
 
           <tr v-if="!visibleRows.length">
-            <td colspan="6">No matching variants.</td>
+            <td colspan="7">No matching variants.</td>
           </tr>
         </tbody>
       </table>

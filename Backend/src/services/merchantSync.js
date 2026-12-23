@@ -74,6 +74,30 @@ async function synchronize({apply=false,config=configuration(),api=client({confi
                 summary.failed++;
             }
         }
+        // Diagnostics failures must not invalidate successful submissions.
+        if (process.env.MERCHANT_DIAGNOSTICS_ENABLED === 'true') {
+            if (Date.now() < deadline - 30000) {
+                try {
+                    const {refreshDiagnostics} =
+                        require('./merchantDiagnosticsStore');
+
+                    summary.diagnostics = await refreshDiagnostics({
+                        api,
+                        config
+                    });
+                } catch {
+                    summary.diagnostics = {
+                        outcome: 'failed',
+                        code: 'MERCHANT_DIAGNOSTICS_REFRESH_FAILED'
+                    };
+                }
+            } else {
+                summary.diagnostics = {
+                    outcome: 'deferred'
+                };
+            }
+        }
+
         const outcome=summary.failed || summary.deferred?'partial':'success';
         await sql.query('UPDATE merchant_sync_runs SET finished_at=UTC_TIMESTAMP(),outcome=?,summary=? WHERE id=?',[outcome,JSON.stringify(summary),run]);
         return {outcome,...summary};

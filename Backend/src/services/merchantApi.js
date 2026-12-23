@@ -17,21 +17,27 @@ function configuration(env=process.env) {
 }
 
 function client({config=configuration(),transport=fetch,pause=sleep,auth=new GoogleAuth({scopes:['https://www.googleapis.com/auth/content']})}={}) {
-    async function request(path,payload) {
+    async function request(path,payload,{signal}={}) {
+        signal?.throwIfAborted();
         if (requiresStagingProtection()) {
             throw new Error('STAGING_MERCHANT_REQUEST_BLOCKED');
         }
 
         for (let attempt=0;attempt<4;attempt++) {
+            signal?.throwIfAborted();
             let token;
             try {token=await auth.getAccessToken();} catch {throw new Error('MERCHANT_AUTH_FAILED');}
+            signal?.throwIfAborted();
             if (!token) throw new Error('MERCHANT_AUTH_FAILED');
             let response;
             try {
                 response=await transport('https://merchantapi.googleapis.com/'+path,{method:payload?'POST':'GET',redirect:'error',
-                    signal:AbortSignal.timeout(12000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+                    signal:signal
+                        ? AbortSignal.any([signal,AbortSignal.timeout(12000)])
+                        : AbortSignal.timeout(12000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
                     ...(payload?{body:JSON.stringify(payload)}:{})});
             } catch { /* Retry bounded transport failures without logging request headers. */ }
+            signal?.throwIfAborted();
             if (response?.ok) return response.json();
             const status=response?.status || 0;
             if (attempt===3 || (status!==0 && status!==429 && status!==408 && status<500))
@@ -50,7 +56,62 @@ function client({config=configuration(),transport=fetch,pause=sleep,auth=new Goo
             !primary.countries?.includes('LK')) throw new Error('MERCHANT_SOURCE_MISMATCH');
         return {account:account.name,source:source.name};
     }
-    return {check,async insert(payload) {
+    async function listProducts({
+        signal = AbortSignal.timeout(25000)
+    } = {}) {
+        const products = [];
+        const tokens = new Set();
+        let pageToken = '';
+
+        for (let page = 0; page < 50; page++) {
+            const params = new URLSearchParams({
+                pageSize: '250'
+            });
+
+            if (pageToken) {
+                params.set('pageToken', pageToken);
+            }
+
+            const data = await request(
+                'products/v1/' + config.account +
+                '/products?' + params.toString(),
+                undefined,
+                {signal}
+            );
+
+            if (!data || typeof data !== 'object' ||
+                (data.products !== undefined &&
+                 !Array.isArray(data.products))) {
+                throw new Error('MERCHANT_INVALID_DIAGNOSTICS');
+            }
+
+            for (const product of data.products || []) {
+                if (
+                    product?.dataSource === config.source &&
+                    product.contentLanguage === 'en' &&
+                    product.feedLabel === 'LK' &&
+                    /^sw-v-[1-9][0-9]{0,19}$/.test(product.offerId)
+                ) {
+                    products.push(product);
+                }
+            }
+
+            signal.throwIfAborted();
+            if (!data.nextPageToken) return products;
+
+            if (typeof data.nextPageToken !== 'string' ||
+                tokens.has(data.nextPageToken)) {
+                throw new Error('MERCHANT_INVALID_PAGE_TOKEN');
+            }
+
+            pageToken = data.nextPageToken;
+            tokens.add(pageToken);
+        }
+
+        throw new Error('MERCHANT_DIAGNOSTICS_PAGE_LIMIT');
+    }
+
+    return {check,listProducts,async insert(payload) {
         if (!config.enabled || config.dryRun) throw new Error('MERCHANT_WRITES_DISABLED');
         if (!validPayload(payload)) throw new Error('MERCHANT_INVALID_PAYLOAD');
         const result=await request('products/v1/'+config.account+'/productInputs:insert?dataSource='+encodeURIComponent(config.source),payload);

@@ -15,6 +15,17 @@ router.get('/preview',requirePermission('products.view'),async(req,res)=>{
 router.get('/status',requirePermission('products.view'),async(req,res)=>{
     try {res.json({configuration:configuration(),runs:await history()});} catch {res.status(503).json({message:'Merchant history unavailable.'});}
 });
+router.get('/diagnostics',requirePermission('products.view'),async(req,res)=>{
+    try {
+        const {readSnapshot}=require('../services/merchantDiagnosticsStore');
+        res.set('Cache-Control','private, no-store');
+        res.json(await readSnapshot());
+    } catch {
+        res.status(503).json({
+            message:'Google diagnostics temporarily unavailable.'
+        });
+    }
+});
 router.get('/connection',requirePermission('products.update'),async(req,res)=>{
     try {res.json(await client().check());} catch {res.status(503).json({message:'Merchant connection could not be verified.'});}
 });
