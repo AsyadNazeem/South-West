@@ -118,6 +118,33 @@ test('disposable engine validates Merchant migration, retries, SQL prices, catal
         }
     });
 
+
+    // Verify the real catalogue service can reuse a caller's
+    // transaction without performing external crawl requests.
+    await db.sequelize.transaction(
+        {isolationLevel:'SERIALIZABLE'},
+        async transaction => {
+            const rows = await merchantCatalog({
+                transaction,
+                validateCrawl:false
+            });
+
+            assert.ok(rows.length >= 2);
+
+            const row = rows.find(
+                entry => entry.offerId === 'sw-v-' + variant.id
+            );
+
+            assert.ok(row);
+            assert.equal(
+                row.review.verified_identifiers.gtin,
+                '012345678905'
+            );
+        }
+    );
+
+    console.log('PASS: Real catalogue supports caller transaction');
+
     const initialRows=await merchantCatalog();
 
     const initial=initialRows.find(

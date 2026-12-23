@@ -12,9 +12,13 @@ const campaigns=require('./discountCampaignService');
 const {getStockConfirmationSettings}=require('./stockConfirmationService');
 const {isValidUploadedImagePath}=require('../utils/fileStorage');
 
-async function merchantCatalog() {
+async function merchantCatalog({
+    transaction: existingTransaction = null,
+    validateCrawl = true
+} = {}) {
     const automation = process.env.MERCHANT_AUTOMATION_ENABLED === 'true';
-    const rows = await db.sequelize.transaction({readOnly:true,isolationLevel:'REPEATABLE READ'}, async transaction=>{
+
+    const readCatalogue = async transaction => {
         const options={transaction,raw:true};
         const [items,variants,brands,images,reviews,stock,confirmation]=await Promise.all([
             db.Item.findAll({...options,order:[['id','ASC']]}),db.ItemVariant.findAll({...options,order:[['id','ASC']]}),
@@ -97,9 +101,19 @@ async function merchantCatalog() {
                 }
             };
         });
-    });
+    };
 
-    if (!automation) return rows;
+    const rows = existingTransaction
+        ? await readCatalogue(existingTransaction)
+        : await db.sequelize.transaction(
+            {
+                readOnly: true,
+                isolationLevel: 'REPEATABLE READ'
+            },
+            readCatalogue
+        );
+
+    if (!automation || !validateCrawl) return rows;
 
     const {validateCatalogueCrawl} =
         require('./merchantCrawlValidation');

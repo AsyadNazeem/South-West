@@ -1,11 +1,14 @@
 'use strict';
 
 const RULES = Object.freeze({
+    hp: [
+        /\b\d{2}-[A-Z]{2}\d{3,5}[A-Z]{1,4}\b/gi
+    ],
     yesido: [
         /\b[A-Z]{1,5}\d{1,5}[A-Z]?\b/gi
     ],
     plokama: [
-        /\b(?:PK|VM|DT|K|V|P)[- ]?\d{1,5}(?:\s+Pro)?\b/gi
+        /\b(?:PK|VM|WM|DT|K|V|P)[- ]?\d{1,5}(?:\s+Pro)?\b/gi
     ],
     r8: [
         /\bR8[- ](\d{3,5}[A-Z]?)\b/gi

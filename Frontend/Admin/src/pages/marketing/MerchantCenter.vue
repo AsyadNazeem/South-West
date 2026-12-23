@@ -223,6 +223,178 @@ async function saveReview() {
   }
 }
 
+
+const identifierQueue = ref([])
+const identifierEnabled = ref(false)
+const identifierLoading = ref(false)
+const identifierSaving = ref(false)
+const identifierError = ref('')
+const identifierMessage = ref('')
+const identifierSelections = ref({})
+const specificationSelections = ref({})
+const identifierApprovedCount = ref(0)
+
+const selectedIdentifiers = computed(() =>
+  identifierQueue.value.filter(row =>
+    identifierSelections.value[String(row.variantId)] === true &&
+    (
+      !needsSpecificationReview(row) ||
+      specificationSelections.value[String(row.variantId)] === true
+    )
+  )
+)
+
+async function loadIdentifierQueue() {
+  if (!canEdit.value || identifierLoading.value ||
+      identifierSaving.value) return
+
+  identifierLoading.value = true
+  identifierError.value = ''
+  identifierSelections.value = {}
+  specificationSelections.value = {}
+
+  try {
+    const response = await api.get(
+      '/merchant/identifiers/queue'
+    )
+
+    identifierEnabled.value =
+      response.data?.enabled === true
+
+    identifierQueue.value =
+      identifierEnabled.value &&
+      Array.isArray(response.data?.candidates)
+        ? response.data.candidates
+        : []
+  } catch (err) {
+    identifierQueue.value = []
+    identifierEnabled.value = false
+
+    identifierError.value =
+      err.response?.data?.message ||
+      'Unable to load manufacturer evidence.'
+  } finally {
+    identifierLoading.value = false
+  }
+}
+
+function specificationWarning(row) {
+  const warnings = {
+    '53': 'Verify the charger wattage against the actual product.',
+    '146': 'Verify the waterproof claim against manufacturer specifications.',
+    '147': 'Verify Bluetooth version and battery capacity.',
+    '149': 'Verify the supplied charging cable and package contents.',
+    '150': 'Verify the exact cable connectors.',
+    '151': 'Verify the exact cable connectors.'
+  }
+
+  return warnings[String(row.variantId)] ||
+    'Verify the exact product specifications and package contents.'
+}
+
+function needsSpecificationReview(row) {
+  return row.requiresSpecificationCheck ||
+    ['53', '146', '147', '149', '150', '151']
+      .includes(String(row.variantId))
+}
+
+async function approveIdentifiers() {
+  if (!canEdit.value ||
+      !identifierEnabled.value ||
+      identifierSaving.value ||
+      identifierLoading.value) return
+
+  const selectedRows = selectedIdentifiers.value
+
+  if (!selectedRows.length || selectedRows.length > 50) {
+    identifierError.value =
+      'Select between 1 and 50 verified identifiers.'
+    return
+  }
+
+  if (selectedRows.some(row =>
+    needsSpecificationReview(row) &&
+    specificationSelections.value[String(row.variantId)] !== true
+  )) {
+    identifierError.value =
+      'Complete all required specification checks.'
+    return
+  }
+
+  const confirmed = window.confirm(
+    `Approve ${selectedRows.length} manufacturer identifiers? ` +
+    'Confirm that each manufacturer model matches the exact product. ' +
+    'Eligible products may be submitted by the scheduled Merchant worker.'
+  )
+
+  if (!confirmed) return
+
+  identifierSaving.value = true
+  identifierError.value = ''
+  identifierMessage.value = ''
+
+  let refresh = false
+
+  try {
+    const response = await api.post(
+      '/merchant/identifiers/approve',
+      {
+        selections: selectedRows.map(row => ({
+          variantId: String(row.variantId),
+          evidenceFingerprint: row.evidenceFingerprint,
+          confirmed: true,
+          specificationsConfirmed:
+            specificationSelections.value[
+              String(row.variantId)
+            ] === true
+        }))
+      }
+    )
+
+    if (response.data?.success !== true ||
+        response.data?.count !== selectedRows.length) {
+      throw new Error(
+        'Approval result could not be confirmed. Refresh the queue.'
+      )
+    }
+
+    identifierApprovedCount.value += response.data.count
+
+    identifierMessage.value =
+      `${response.data.count} identifiers approved. ` +
+      'No immediate Google submission was performed.'
+
+    refresh = true
+  } catch (err) {
+    const rejected = err.response?.data?.rejected
+
+    identifierError.value =
+      err.response?.data?.message ||
+      err.message ||
+      'Approval could not be confirmed.'
+
+    if (Array.isArray(rejected) && rejected.length) {
+      identifierError.value += ' ' + rejected.map(row =>
+        `Variant ${row.variantId}: ${reasonLabel(row.reason)}`
+      ).join('; ')
+    }
+
+    refresh = true
+  } finally {
+    identifierSaving.value = false
+  }
+
+  if (refresh) {
+    await loadIdentifierQueue()
+    await loadPreview()
+  }
+}
+
+onMounted(() => {
+  if (canEdit.value) loadIdentifierQueue()
+})
+
+
 onMounted(loadPreview)
 </script>
 
@@ -255,6 +427,180 @@ onMounted(loadPreview)
     <p v-if="message" class="success" role="status">
       {{ message }}
     </p>
+
+
+    <section
+      v-if="canEdit"
+      class="identifier-panel"
+    >
+      <header class="identifier-header">
+        <div>
+          <h2>Manufacturer Identifier Verification</h2>
+          <p>
+            Compare manufacturer evidence with the exact
+            South West product before approving an identifier.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          :disabled="identifierLoading || identifierSaving"
+          @click="loadIdentifierQueue"
+        >
+          {{ identifierLoading ? 'Loading...' : 'Refresh evidence' }}
+        </button>
+      </header>
+
+      <p
+        v-if="identifierError"
+        class="error"
+        role="alert"
+      >
+        {{ identifierError }}
+      </p>
+
+      <p
+        v-if="identifierMessage"
+        class="success"
+        role="status"
+      >
+        {{ identifierMessage }}
+      </p>
+
+      <p v-if="identifierLoading">
+        Loading manufacturer evidence...
+      </p>
+
+      <p v-else-if="!identifierEnabled">
+        Manufacturer bulk approval is currently unavailable
+        or disabled.
+      </p>
+
+      <template v-else>
+        <div class="identifier-stats">
+          <div>
+            <span>Pending candidates</span>
+            <strong>{{ identifierQueue.length }}</strong>
+          </div>
+
+          <div>
+            <span>Ready to approve</span>
+            <strong>{{ selectedIdentifiers.length }}</strong>
+          </div>
+
+          <div>
+            <span>Approved this session</span>
+            <strong>{{ identifierApprovedCount }}</strong>
+          </div>
+        </div>
+
+        <p v-if="!identifierQueue.length">
+          No pending manufacturer evidence candidates.
+        </p>
+
+        <div
+          v-if="identifierQueue.length"
+          class="identifier-table-wrapper"
+        >
+          <table class="identifier-table">
+            <thead>
+              <tr>
+                <th scope="col">South West product</th>
+                <th scope="col">Manufacturer evidence</th>
+                <th scope="col">Confirmation</th>
+              </tr>
+            </thead>
+
+            <tbody>
+              <tr
+                v-for="row in identifierQueue"
+                :key="row.variantId"
+              >
+                <td>
+                  <strong>{{ row.productName }}</strong>
+                  <small>{{ row.variantName }}</small>
+                  <small>{{ row.brand }}</small>
+                  <small>Variant #{{ row.variantId }}</small>
+                </td>
+
+                <td>
+                  <strong>{{ row.manufacturerProductName }}</strong>
+                  <small>
+                    Proposed MPN: {{ row.proposedMpn }}
+                  </small>
+                  <small>
+                    Collected: {{ String(row.checkedAt || '').slice(0, 10) }}
+                  </small>
+
+                  <a
+                    v-if="String(row.sourceUrl || '').startsWith('https://')"
+                    :href="row.sourceUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    View manufacturer source
+                  </a>
+
+                  <p
+                    v-if="needsSpecificationReview(row)"
+                    class="identifier-warning"
+                  >
+                    {{ specificationWarning(row) }}
+                  </p>
+                </td>
+
+                <td>
+                  <label class="identifier-check">
+                    <input
+                      v-model="identifierSelections[String(row.variantId)]"
+                      type="checkbox"
+                      :disabled="identifierSaving || identifierLoading"
+                    />
+                    Exact manufacturer model confirmed
+                  </label>
+
+                  <label
+                    v-if="needsSpecificationReview(row)"
+                    class="identifier-check"
+                  >
+                    <input
+                      v-model="specificationSelections[String(row.variantId)]"
+                      type="checkbox"
+                      :disabled="identifierSaving || identifierLoading"
+                    />
+                    Specifications and package confirmed
+                  </label>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <footer class="identifier-actions">
+          <p>
+            Approve only identifiers that match the exact
+            product. Existing reviews will not be overwritten.
+          </p>
+
+          <button
+            type="button"
+            :disabled="
+              identifierSaving ||
+              identifierLoading ||
+              !selectedIdentifiers.length ||
+              selectedIdentifiers.length > 50
+            "
+            @click="approveIdentifiers"
+          >
+            {{
+              identifierSaving
+                ? 'Approving...'
+                : `Approve selected (${selectedIdentifiers.length})`
+            }}
+          </button>
+        </footer>
+      </template>
+    </section>
 
     <div class="stats">
       <article>
@@ -604,4 +950,116 @@ textarea {
   opacity: .75;
   font-size: 13px;
 }
+
+.identifier-panel {
+  border: 1px solid #d1d5db;
+  border-radius: 12px;
+  padding: 20px;
+  margin: 20px 0;
+}
+
+.identifier-header,
+.identifier-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.identifier-header h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+}
+
+.identifier-header p,
+.identifier-actions p {
+  font-size: 13px;
+  opacity: .8;
+  margin: 4px 0;
+}
+
+.identifier-stats {
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fit, minmax(140px, 1fr)
+  );
+  gap: 12px;
+  margin: 18px 0;
+}
+
+.identifier-stats > div {
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.identifier-stats span {
+  display: block;
+  font-size: 12px;
+  opacity: .8;
+}
+
+.identifier-stats strong {
+  display: block;
+  font-size: 24px;
+  margin-top: 4px;
+}
+
+.identifier-table-wrapper {
+  overflow-x: auto;
+}
+
+.identifier-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 720px;
+}
+
+.identifier-table th,
+.identifier-table td {
+  padding: 12px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid #d1d5db;
+}
+
+.identifier-table small {
+  display: block;
+  margin-top: 5px;
+  opacity: .8;
+}
+
+.identifier-table a {
+  display: inline-block;
+  margin-top: 8px;
+  text-decoration: underline;
+}
+
+.identifier-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+
+.identifier-check input {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.identifier-warning {
+  font-size: 12px;
+  color: #b45309;
+  margin-top: 8px;
+}
+
+.identifier-actions {
+  margin-top: 16px;
+}
+
 </style>

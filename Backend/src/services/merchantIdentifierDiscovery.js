@@ -23,7 +23,9 @@ function discoverIdentifier(row) {
         suggestedMpn: null,
         status: 'manual_review',
         reason: null,
-        automaticallyVerified: false
+        automaticallyVerified: false,
+        eligibilityBlockers: [],
+        verificationPriority: 'normal'
     };
 
     if (identifiers.gtin || identifiers.mpn ||
@@ -32,6 +34,43 @@ function discoverIdentifier(row) {
         result.reason = 'IDENTIFIER_ALREADY_PRESENT';
         return result;
     }
+
+    if (
+        review.product_active === false ||
+        review.product_active === 0 ||
+        review.variant_active === false ||
+        review.variant_active === 0
+    ) {
+        result.reason = 'INACTIVE_CATALOGUE_ENTRY';
+        result.verificationPriority = 'excluded';
+        return result;
+    }
+
+    if (
+        /^(?:test|testing|dummy|sample product)(?:\s+\d+)?$/i
+            .test(String(review.product_name || '').trim())
+    ) {
+        result.reason = 'TEST_CATALOGUE_ENTRY';
+        result.verificationPriority = 'excluded';
+        return result;
+    }
+
+    result.eligibilityBlockers = [
+        ...new Set(
+            (Array.isArray(row.reasons) ? row.reasons : [])
+                .map(reason => reason?.code)
+                .filter(code =>
+                    typeof code === 'string' &&
+                    code !== 'UNVERIFIED_IDENTIFIER' &&
+                    code !== 'CRAWL_VALIDATION_REQUIRED'
+                )
+        )
+    ];
+
+    result.verificationPriority =
+        result.eligibilityBlockers.length
+            ? 'deferred'
+            : 'high';
 
     if (!brand) {
         result.reason = 'MISSING_BRAND';
@@ -43,7 +82,9 @@ function discoverIdentifier(row) {
         return result;
     }
 
-    const rules = RULES[brand];
+    const rules = Object.hasOwn(RULES, brand)
+        ? RULES[brand]
+        : null;
 
     if (!rules) {
         result.reason = 'NO_BRAND_RULE';

@@ -41,4 +41,273 @@ router.put('/variants/:id/review',requirePermission('products.update'),async(req
         res.json({success:true});
     } catch(error) {res.sendStatus(error.original?.code==='ER_DUP_ENTRY'?409:error.status || 503);}
 });
+
+const {
+    merchantCatalog
+} = require('../services/merchantCatalog');
+
+const {
+    loadApprovalQueue,
+    selectApprovalEntries
+} = require('../services/merchantIdentifierQueue');
+
+const {
+    validateApprovalBatch
+} = require('../services/merchantIdentifierApproval');
+
+function identifierApprovalEnabled() {
+    return process.env
+        .MERCHANT_IDENTIFIER_APPROVAL_ENABLED === 'true';
+}
+
+router.get(
+    '/identifiers/queue',
+    requirePermission('products.update'),
+    async (req, res) => {
+        if (!identifierApprovalEnabled()) {
+            return res.json({
+                enabled: false,
+                candidates: []
+            });
+        }
+
+        try {
+            const queue = await loadApprovalQueue();
+
+            const catalogue = await merchantCatalog({
+                validateCrawl: false
+            });
+
+            const reviewed = new Set(
+                catalogue
+                    .filter(row =>
+                        row.review?.identifier_review_present ||
+                        row.review?.verified_identifiers?.gtin ||
+                        row.review?.verified_identifiers?.mpn
+                    )
+                    .map(row =>
+                        String(row.review.variant_id)
+                    )
+            );
+
+            const candidates = queue
+                .filter(row =>
+                    !reviewed.has(String(row.variantId))
+                )
+                .map(row => ({
+                    ...row,
+                    requiresSpecificationCheck:
+                        [53, 146, 147, 149, 150, 151].includes(
+                            Number(row.variantId)
+                        )
+                }));
+
+            res.json({
+                enabled: true,
+                candidates
+            });
+        } catch {
+            res.status(503).json({
+                message:
+                    'Identifier approval queue unavailable.'
+            });
+        }
+    }
+);
+
+router.post(
+    '/identifiers/approve',
+    requirePermission('products.update'),
+    async (req, res) => {
+        if (!identifierApprovalEnabled()) {
+            return res.sendStatus(403);
+        }
+
+        let entries;
+
+        try {
+            const queue = await loadApprovalQueue();
+
+            entries = selectApprovalEntries(
+                queue,
+                req.body?.selections
+            );
+
+            for (const entry of entries) {
+                if ([53, 146, 147, 149, 150, 151].includes(
+                    Number(entry.variantId)
+                )) {
+                    const selection =
+                        req.body.selections.find(row =>
+                            String(row.variantId) ===
+                            String(entry.variantId)
+                        );
+
+                    if (
+                        selection.specificationsConfirmed
+                            !== true
+                    ) {
+                        return res.status(400).json({
+                            message:
+                                'Additional specification confirmation required.'
+                        });
+                    }
+                }
+            }
+        } catch {
+            return res.status(400).json({
+                message:
+                    'Invalid or outdated approval selection.'
+            });
+        }
+
+        try {
+            const approved = await sequelize.transaction(
+                {
+                    isolationLevel: 'SERIALIZABLE'
+                },
+                async transaction => {
+                    const ids = entries
+                        .map(row => String(row.variantId))
+                        .sort((a, b) =>
+                            BigInt(a) < BigInt(b) ? -1 :
+                            BigInt(a) > BigInt(b) ? 1 : 0
+                        );
+
+                    for (const id of ids) {
+                        if (!catalogId(id)) {
+                            throw Object.assign(
+                                new Error(),
+                                {status: 400}
+                            );
+                        }
+
+                        const variant =
+                            await ItemVariant.findByPk(
+                                id,
+                                {
+                                    transaction,
+                                    lock: true
+                                }
+                            );
+
+                        if (!variant) {
+                            throw Object.assign(
+                                new Error(),
+                                {status: 409}
+                            );
+                        }
+                    }
+
+                    const catalogue =
+                        await merchantCatalog({
+                            transaction,
+                            validateCrawl: false
+                        });
+
+                    const validation =
+                        validateApprovalBatch(
+                            entries,
+                            catalogue
+                        );
+
+                    if (!validation.valid) {
+                        throw Object.assign(
+                            new Error(),
+                            {
+                                status: 409,
+                                validation
+                            }
+                        );
+                    }
+
+                    for (
+                        const result of validation.results
+                    ) {
+                        const fields = reviewFields(
+                            result.fields
+                        );
+
+                        await sequelize.query(
+                            `INSERT INTO merchant_variant_reviews
+                            (
+                                gtin,
+                                mpn,
+                                evidence,
+                                dimensions_json,
+                                reviewed_by,
+                                variant_id,
+                                reviewed_at
+                            )
+                            VALUES
+                            (?,?,?,?,?,?,UTC_TIMESTAMP())`,
+                            {
+                                replacements: [
+                                    fields.gtin,
+                                    fields.mpn,
+                                    fields.evidence,
+                                    JSON.stringify(
+                                        fields.dimensions
+                                    ),
+                                    req.user.id,
+                                    result.variantId
+                                ],
+                                transaction
+                            }
+                        );
+
+                        await recordAuditLog({
+                            userId: req.user.id,
+                            action:
+                                'MERCHANT_IDENTIFIER_REVIEW',
+                            module: 'products',
+                            entityType: 'ItemVariant',
+                            entityId: result.variantId,
+                            description:
+                                'Bulk-approved manufacturer identifier',
+                            oldValues: null,
+                            newValues: fields,
+                            transaction
+                        });
+                    }
+
+                    return validation.results.map(
+                        row => row.variantId
+                    );
+                }
+            );
+
+            res.json({
+                success: true,
+                approved,
+                count: approved.length
+            });
+        } catch (error) {
+            if (error.validation) {
+                return res.status(409).json({
+                    message:
+                        'Catalogue validation failed. No identifiers approved.',
+                    rejected:
+                        error.validation.results
+                            .filter(row => !row.accepted)
+                            .map(row => ({
+                                variantId: row.variantId,
+                                reason: row.reason
+                            }))
+                });
+            }
+
+            const conflict = [
+                'ER_DUP_ENTRY',
+                'ER_LOCK_DEADLOCK',
+                'ER_LOCK_WAIT_TIMEOUT'
+            ].includes(error.original?.code);
+
+            res.sendStatus(
+                conflict ? 409 : error.status || 503
+            );
+        }
+    }
+);
+
 module.exports=router;
