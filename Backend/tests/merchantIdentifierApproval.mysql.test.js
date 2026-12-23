@@ -768,6 +768,67 @@ test('Merchant bulk approval HTTP and transaction integration', {
         assert.equal((await publicVariant()).verified_image_id, null);
     });
 
+    const fixtureColor = await db.ItemColor.create({
+        item_id: fixtureVariant.item_id,
+        color_name: 'Fixture Red',
+        hex_code: '#FF0000'
+    });
+
+    let colorLink;
+
+    await t.test('adding a variant colour invalidates image', async () => {
+        await verifyFirstImage();
+
+        colorLink = await db.ItemVariantColor.create({
+            variant_id: fixtureVariant.id,
+            color_id: fixtureColor.id
+        });
+
+        assert.equal(await assignmentCount(), 0);
+    });
+
+    await t.test('shared colour name changes invalidate image', async () => {
+        await verifyFirstImage();
+
+        await fixtureColor.update({
+            color_name: 'Fixture Blue'
+        });
+
+        assert.equal(await assignmentCount(), 0);
+    });
+
+    await t.test('shared colour hex changes invalidate image', async () => {
+        await verifyFirstImage();
+
+        await fixtureColor.update({
+            hex_code: '#0000FF'
+        });
+
+        assert.equal(await assignmentCount(), 0);
+    });
+
+    await t.test('removing variant colour invalidates image', async () => {
+        await verifyFirstImage();
+
+        await colorLink.destroy();
+
+        assert.equal(await assignmentCount(), 0);
+    });
+
+    await t.test('deleting shared colour invalidates image', async () => {
+        await db.ItemVariantColor.create({
+            variant_id: fixtureVariant.id,
+            color_id: fixtureColor.id
+        });
+
+        await verifyFirstImage();
+
+        await fixtureColor.destroy();
+
+        assert.equal(await assignmentCount(), 0);
+        assert.equal((await publicVariant()).verified_image_id, null);
+    });
+
     await t.test('invalidation migration supports rollback and reapplication', async () => {
         await invalidationMigration.down(q);
 
@@ -790,7 +851,7 @@ test('Merchant bulk approval HTTP and transaction integration', {
             AND TRIGGER_NAME LIKE 'sw_variant_image_invalidate_%'
         `);
 
-        assert.equal(installed.length, 5);
+        assert.equal(installed.length, 7);
     });
 
     process.env.MERCHANT_VARIANT_IMAGES_ENABLED = 'false';

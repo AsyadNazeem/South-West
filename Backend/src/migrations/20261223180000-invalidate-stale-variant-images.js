@@ -60,6 +60,35 @@ module.exports = {
             DELETE FROM item_variant_image_assignments
             WHERE variant_id IN (OLD.variant_id, NEW.variant_id)
         `);
+        await q.sequelize.query(`
+            CREATE TRIGGER sw_variant_image_invalidate_shared_color
+            AFTER UPDATE ON item_colors
+            FOR EACH ROW
+            BEGIN
+                IF NOT (OLD.color_name <=> NEW.color_name)
+                    OR NOT (OLD.hex_code <=> NEW.hex_code)
+                    OR NOT (OLD.item_id <=> NEW.item_id)
+                THEN
+                    DELETE a
+                    FROM item_variant_image_assignments a
+                    INNER JOIN item_variant_colors vc
+                        ON vc.variant_id = a.variant_id
+                    WHERE vc.color_id = NEW.id;
+                END IF;
+            END
+        `);
+
+        await q.sequelize.query(`
+            CREATE TRIGGER sw_variant_image_invalidate_color_removal
+            BEFORE DELETE ON item_colors
+            FOR EACH ROW
+            DELETE a
+            FROM item_variant_image_assignments a
+            INNER JOIN item_variant_colors vc
+                ON vc.variant_id = a.variant_id
+            WHERE vc.color_id = OLD.id
+        `);
+
         } catch (error) {
             await module.exports.down(q);
             throw error;
@@ -68,6 +97,8 @@ module.exports = {
 
     async down(q) {
         for (const name of [
+            'sw_variant_image_invalidate_color_removal',
+            'sw_variant_image_invalidate_shared_color',
             'sw_variant_image_invalidate_color_update',
             'sw_variant_image_invalidate_color_delete',
             'sw_variant_image_invalidate_color_insert',
