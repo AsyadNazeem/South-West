@@ -27,6 +27,10 @@ function reviewFields(input) {
     return {gtin,mpn:mpn?.trim() || null,evidence:input.evidence.trim(),dimensions};
 }
 
+function allowMissingIdentifiers() {
+    return process.env.MERCHANT_ALLOW_MISSING_IDENTIFIERS === 'true';
+}
+
 function validPayload(payload) {
     const sku = /^sw-v-([1-9]\d{0,19})$/.exec(payload?.offerId);
     const a = payload?.productAttributes;
@@ -46,8 +50,19 @@ function validPayload(payload) {
         ['IN_STOCK', 'OUT_OF_STOCK'].includes(a.availability) && ['NEW', 'USED', 'REFURBISHED'].includes(a.condition) &&
         typeof a.price?.amountMicros === 'string' && /^[1-9]\d{0,18}$/.test(a.price.amountMicros) &&
         BigInt(a.price.amountMicros) <= 9223372036854775807n && a.price.currencyCode === 'LKR' &&
-        (!a.gtins || (Array.isArray(a.gtins) && a.gtins.length && a.gtins.every(validGtin))) &&
-        Boolean(a.gtins?.length || (a.brand?.trim() && a.mpn?.trim())) &&
+        (a.gtins === undefined || (Array.isArray(a.gtins) && a.gtins.length > 0 && a.gtins.every(validGtin))) &&
+        (a.brand === undefined ||
+            (typeof a.brand === 'string' &&
+             Boolean(a.brand.trim()))) &&
+        (a.mpn === undefined ||
+            (typeof a.mpn === 'string' &&
+             Boolean(a.mpn.trim()) &&
+             a.mpn.length <= 70 &&
+             Boolean(a.brand?.trim()))) &&
+        a.identifierExists === undefined &&
+        (allowMissingIdentifiers() ||
+            Boolean(a.gtins?.length ||
+                (a.brand?.trim() && a.mpn?.trim()))) &&
         Number.isFinite(a.shippingWeight?.value) && a.shippingWeight.value > 0 && ['kg','g'].includes(a.shippingWeight.unit);
 }
 
@@ -61,7 +76,11 @@ function evaluate(row,policy) {
     if (!images.length) add('MISSING_VALID_IMAGE','temporary');
     if (!variant.variant_sku?.trim() || !catalogId(variant.id) || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(item.slug) ||
         !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(item.public_id)) add('INVALID_VARIANT_URL','review');
-    if (!(review?.gtin && validGtin(review.gtin)) && !(review?.mpn && brand)) add('UNVERIFIED_IDENTIFIER','review');
+    if (!allowMissingIdentifiers() &&
+        !(review?.gtin && validGtin(review.gtin)) &&
+        !(review?.mpn && brand)) {
+        add('UNVERIFIED_IDENTIFIER','review');
+    }
     const condition=String(item.condition || '').toUpperCase();
     if (!['NEW','USED','REFURBISHED'].includes(condition)) add('INVALID_CONDITION','review');
     if (row.groupSize>1 && (!Object.keys(review?.dimensions || {}).length || !row.verifiedGroup)) add('UNSUPPORTED_VARIANT_GROUP','review');
@@ -85,7 +104,11 @@ function evaluate(row,policy) {
         imageLink:images[0],additionalImageLinks:images.slice(1,11),availability:row.stock>0?'IN_STOCK':'OUT_OF_STOCK',
         price:{amountMicros:String(BigInt(Math.round(price.final_price*100))*10000n),currencyCode:'LKR'},condition,
         shippingWeight:{value:Number(item.shipping_weight),unit:item.shipping_weight_unit},
-        ...(brand?{brand}:{}),...(review.gtin?{gtins:[review.gtin]}:{}),...(review.mpn?{mpn:review.mpn}:{}),
+        ...(brand?{brand}:{}),
+        ...(validGtin(review?.gtin)?{gtins:[review.gtin]}:{}),
+        ...(brand && typeof review?.mpn === 'string' &&
+            review.mpn.trim() && review.mpn.length <= 70
+            ? {mpn:review.mpn.trim()} : {}),
         ...(row.groupSize>1?{itemGroupId:'sw-p-'+item.public_id,...review.dimensions}:{})};
     const payload={offerId,contentLanguage:'en',feedLabel:'LK',productAttributes:attributes};
     if (!validPayload(payload)) return {offerId,reasons:[{code:'INVALID_MERCHANT_PAYLOAD',classification:'review'}]};
