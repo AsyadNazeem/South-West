@@ -688,6 +688,111 @@ test('Merchant bulk approval HTTP and transaction integration', {
         assert.equal(variant.verified_image_id, null);
     });
 
+    const invalidationMigration = require(
+        '../src/migrations/20261223180000-invalidate-stale-variant-images'
+    );
+
+    await invalidationMigration.up(q);
+
+    async function verifyFirstImage() {
+        const result = await imageWrite(String(firstImage.id));
+
+        assert.equal(result.status, 200, JSON.stringify(result));
+        assert.equal(await assignmentCount(), 1);
+    }
+
+    await t.test('price changes retain verified image', async () => {
+        await verifyFirstImage();
+
+        await db.ItemPrice.update(
+            {price: 1200},
+            {where: {variant_id: fixtureVariant.id}}
+        );
+
+        assert.equal(await assignmentCount(), 1);
+    });
+
+    await t.test('variant name changes invalidate image', async () => {
+        await verifyFirstImage();
+
+        const original = fixtureVariant.variant_name;
+
+        await fixtureVariant.update({
+            variant_name: 'Updated fixture variant'
+        });
+
+        assert.equal(await assignmentCount(), 0);
+        assert.equal((await publicVariant()).verified_image_id, null);
+
+        await fixtureVariant.update({variant_name: original});
+    });
+
+    await t.test('variant attribute changes invalidate image', async () => {
+        await verifyFirstImage();
+
+        const original = fixtureVariant.attributes;
+
+        await fixtureVariant.update({
+            attributes: {color: 'Red'}
+        });
+
+        assert.equal(await assignmentCount(), 0);
+
+        await fixtureVariant.update({attributes: original});
+    });
+
+    await t.test('image replacement invalidates assignment', async () => {
+        await verifyFirstImage();
+
+        const original = firstImage.file_path;
+
+        await firstImage.update({
+            file_path: secondImage.file_path
+        });
+
+        assert.equal(await assignmentCount(), 0);
+
+        await firstImage.update({file_path: original});
+    });
+
+    await t.test('image deactivation permanently invalidates assignment', async () => {
+        await verifyFirstImage();
+
+        await firstImage.update({is_active:false});
+
+        assert.equal(await assignmentCount(), 0);
+
+        await firstImage.update({is_active:true});
+
+        assert.equal(await assignmentCount(), 0);
+        assert.equal((await publicVariant()).verified_image_id, null);
+    });
+
+    await t.test('invalidation migration supports rollback and reapplication', async () => {
+        await invalidationMigration.down(q);
+
+        const [removed] = await db.sequelize.query(`
+            SELECT TRIGGER_NAME
+            FROM information_schema.TRIGGERS
+            WHERE TRIGGER_SCHEMA = DATABASE()
+            AND TRIGGER_NAME LIKE 'sw_variant_image_invalidate_%'
+        `);
+
+        assert.equal(removed.length, 0);
+
+        await invalidationMigration.up(q);
+        await invalidationMigration.up(q);
+
+        const [installed] = await db.sequelize.query(`
+            SELECT TRIGGER_NAME
+            FROM information_schema.TRIGGERS
+            WHERE TRIGGER_SCHEMA = DATABASE()
+            AND TRIGGER_NAME LIKE 'sw_variant_image_invalidate_%'
+        `);
+
+        assert.equal(installed.length, 5);
+    });
+
     process.env.MERCHANT_VARIANT_IMAGES_ENABLED = 'false';
 
     process.env.MERCHANT_IDENTIFIER_APPROVAL_ENABLED = 'true';
