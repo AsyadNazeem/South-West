@@ -359,3 +359,27 @@ test('opt-in static snapshots contain exact variant offers without changing pare
     assert.ok(!visible.includes(variants[variant.id === 1 ? 1 : 0].variant_sku))
   }
 })
+
+
+test('selected battery description matches static HTML', async () => {
+  const description = 'Contains one battery.'
+
+  const { preview, schema } = await generate(
+    { ...baseProduct, description: 'Contains four batteries.' },
+    [{ ...baseVariant, variant_description: description }]
+  )
+
+  assert.equal(schema.description, description)
+  assert.ok(preview.includes(description))
+  assert.ok(!preview.includes('Contains four batteries.'))
+})
+
+test('third-party accessory omits incorrect manufacturer', async () => {
+  const { preview, schema } = await generate(
+    { ...baseProduct, brand_name: 'Apple' },
+    [{ ...baseVariant, manufacturer_brand_unknown: true }]
+  )
+
+  assert.equal(schema.brand, undefined)
+  assert.doesNotMatch(preview, /Brand:/)
+})

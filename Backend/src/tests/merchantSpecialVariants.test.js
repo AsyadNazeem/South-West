@@ -129,3 +129,31 @@ test('unrelated products remain unsupported', () => {
         ...cases, id: 999
     }, phones), null);
 });
+
+
+test('third-party manufacturer protection', () => {
+    const {isThirdPartyAppleCase} =
+        require('../services/merchantSpecialVariants');
+
+    for (let id = 200; id <= 206; id++) {
+        assert.equal(isThirdPartyAppleCase({
+            id,
+            item_name: 'Apple iPhone Silicone Case'
+        }, 'Apple'), true);
+    }
+
+    assert.equal(isThirdPartyAppleCase({
+        id: 999,
+        item_name: 'Apple iPhone Silicone Case'
+    }, 'Apple'), false);
+
+    assert.equal(isThirdPartyAppleCase({
+        id: 200,
+        item_name: 'Apple iPhone'
+    }, 'Apple'), false);
+
+    assert.equal(isThirdPartyAppleCase({
+        id: 200,
+        item_name: 'Apple iPhone Silicone Case'
+    }, 'WiWU'), false);
+});
