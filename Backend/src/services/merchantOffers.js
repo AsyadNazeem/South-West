@@ -60,6 +60,19 @@ function validPayload(payload) {
              a.mpn.length <= 70 &&
              Boolean(a.brand?.trim()))) &&
         a.identifierExists === undefined &&
+        (a.itemGroupId === undefined ||
+            (typeof a.itemGroupId === 'string' &&
+             a.itemGroupId.length > 0 &&
+             a.itemGroupId.length <= 50)) &&
+        (a.variantOptions === undefined ||
+            (Array.isArray(a.variantOptions) &&
+             a.variantOptions.length > 0 &&
+             a.variantOptions.every(option =>
+                typeof option.name === 'string' &&
+                Boolean(option.name.trim()) &&
+                typeof option.value === 'string' &&
+                Boolean(option.value.trim())
+             ))) &&
         (allowMissingIdentifiers() ||
             Boolean(a.gtins?.length ||
                 (a.brand?.trim() && a.mpn?.trim()))) &&
@@ -67,7 +80,20 @@ function validPayload(payload) {
 }
 
 function evaluate(row,policy) {
-    const {item,variant,price,review,brand,images}=row;
+    const {item,variant,price,review,images}=row;
+
+    // Confirmed third-party silicone cases must not claim
+    // Apple as their manufacturer.
+    const thirdPartyCase =
+        ['200','201','202','203','204','205','206']
+            .includes(String(item.id)) &&
+        process.env.MERCHANT_AUTO_VARIANT_DIMENSIONS === 'true' &&
+        /^Apple\s+iPhone\b.*\bSilicone\s+Case$/i.test(
+            String(item.item_name || '').trim()
+        ) &&
+        String(row.brand || '').toLowerCase() === 'apple';
+
+    const brand = thirdPartyCase ? null : row.brand;
     const reasons=[];
     const add=(code,classification)=>reasons.push({code,classification});
     if (!Number(item.is_active)) add('INACTIVE_PRODUCT','excluded');
@@ -83,7 +109,25 @@ function evaluate(row,policy) {
     }
     const condition=String(item.condition || '').toUpperCase();
     if (!['NEW','USED','REFURBISHED'].includes(condition)) add('INVALID_CONDITION','review');
-    if (row.groupSize>1 && (!Object.keys(review?.dimensions || {}).length || !row.verifiedGroup)) add('UNSUPPORTED_VARIANT_GROUP','review');
+    const groupDimensions =
+        row.verifiedGroup && Object.keys(review?.dimensions || {}).length
+            ? review.dimensions
+            : process.env.MERCHANT_AUTO_VARIANT_DIMENSIONS === 'true'
+                ? row.inferredDimensions || null
+                : null;
+
+    const technicalOptions =
+        process.env.MERCHANT_AUTO_VARIANT_DIMENSIONS === 'true' &&
+        process.env.MERCHANT_TECHNICAL_VARIANT_OPTIONS === 'true' &&
+        !groupDimensions &&
+        Array.isArray(row.inferredVariantOptions) &&
+        row.inferredVariantOptions.length > 0
+            ? row.inferredVariantOptions
+            : null;
+
+    if (row.groupSize>1 && !groupDimensions && !technicalOptions) {
+        add('UNSUPPORTED_VARIANT_GROUP','review');
+    }
     if (!policy.shipping || !['g','kg'].includes(item.shipping_weight_unit) || !(Number(item.shipping_weight)>0)) add('SHIPPING_CONFIGURATION_MISSING','review');
 
     if (
@@ -109,7 +153,20 @@ function evaluate(row,policy) {
         ...(brand && typeof review?.mpn === 'string' &&
             review.mpn.trim() && review.mpn.length <= 70
             ? {mpn:review.mpn.trim()} : {}),
-        ...(row.groupSize>1?{itemGroupId:'sw-p-'+item.public_id,...review.dimensions}:{})};
+        ...(row.groupSize>1 && (groupDimensions || technicalOptions)
+            ? {
+                itemGroupId:
+                    !row.verifiedGroup && row.inferredGroupSuffix
+                        ? 'sw-g-'+createHash('sha256')
+                            .update(item.public_id+':'+row.inferredGroupSuffix)
+                            .digest('hex').slice(0,40)
+                        : 'sw-p-'+item.public_id,
+                ...(groupDimensions || {}),
+                ...(technicalOptions
+                    ? {variantOptions:technicalOptions}
+                    : {})
+            }
+            : {})};
     const payload={offerId,contentLanguage:'en',feedLabel:'LK',productAttributes:attributes};
     if (!validPayload(payload)) return {offerId,reasons:[{code:'INVALID_MERCHANT_PAYLOAD',classification:'review'}]};
     return {offerId,reasons,payload,hash:createHash('sha256').update(JSON.stringify(payload)).digest('hex')};

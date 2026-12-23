@@ -4,6 +4,11 @@ const {Op,QueryTypes}=require('sequelize');
 const db=require('../models');
 const {availableStockSql,withStockAvailabilitySql}=require('./stockAvailability');
 const {evaluate}=require('./merchantOffers');
+const {
+    inferGroup,
+    inferPhoneCaseGroup,
+    inferTechnicalGroup
+}=require('./merchantVariantDimensions');
 const {policyApprovals}=require('./merchantPolicies');
 const {shippingSnapshot,shippingCoverage}=require('./merchantShipping');
 const {reviewDetails}=require('./merchantContent');
@@ -61,6 +66,52 @@ async function merchantCatalog({
         const approvals=policyApprovals();
         const policy={confirmation,shipping:false,
             crawl:automation || process.env.MERCHANT_VARIANT_CRAWL_APPROVED==='true',returns:approvals.returns.approved};
+        const inferredGroups = new Map();
+        const phoneCaseGroups = new Map();
+        const technicalGroups = new Map();
+
+        if (process.env.MERCHANT_AUTO_VARIANT_DIMENSIONS === 'true') {
+            for (const [key, group] of groups) {
+                if (group.length < 2) continue;
+
+                // Never override or mix manually reviewed dimensions.
+                const hasManualDimensions = group.some(v =>
+                    Object.keys(
+                        reviewed.get(String(v.id))?.dimensions || {}
+                    ).length > 0
+                );
+
+                if (hasManualDimensions) continue;
+
+                const phoneCases = inferPhoneCaseGroup(
+                    byItem.get(key), group
+                );
+
+                if (phoneCases) {
+                    phoneCaseGroups.set(key, phoneCases);
+                    continue;
+                }
+
+                const inferred = inferGroup(byItem.get(key), group);
+
+                if (inferred) {
+                    inferredGroups.set(key, inferred);
+                    continue;
+                }
+
+                // Technical groups require a separate feature flag.
+                if (process.env.MERCHANT_TECHNICAL_VARIANT_OPTIONS === 'true') {
+                    const technical = inferTechnicalGroup(
+                        byItem.get(key), group
+                    );
+
+                    if (technical) {
+                        technicalGroups.set(key, technical);
+                    }
+                }
+            }
+        }
+
         return variants.map(variant=>{
             const key=String(variant.item_id), id=String(variant.id), item=byItem.get(key), group=groups.get(key) || [];
             if (!item) throw new Error('Incomplete catalog ownership');
@@ -76,7 +127,14 @@ async function merchantCatalog({
                 stock:available.get(key+':'+id)||0,
                 price:prices.get(id),
                 groupSize:group.length,
-                verifiedGroup
+                verifiedGroup,
+                inferredDimensions:
+                    phoneCaseGroups.get(key)?.get(id)?.dimensions ||
+                    inferredGroups.get(key)?.get(id) || null,
+                inferredGroupSuffix:
+                    phoneCaseGroups.get(key)?.get(id)?.groupSuffix || null,
+                inferredVariantOptions:
+                    technicalGroups.get(key)?.get(id)?.variantOptions || null
             };
             const coverage=shippingCoverage(item,shipping);
             return {
