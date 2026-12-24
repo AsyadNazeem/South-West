@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "sitemap:generate": "node scripts/generate-sitemap.mjs",
     "test": "node --test tests/*.test.mjs",
-    "test:seo-release": "SEO_RESILIENCE_REQUIRED=1 node --test tests/seo-resilience-browser.test.mjs"
+    "test:seo-release": "SEO_RESILIENCE_REQUIRED=1 node --test tests/seo-resilience-browser.test.mjs",
+    "prebuild": "node scripts/verifyProductionBuild.mjs"
   },
   "dependencies": {
     "axios": "^1.20.0",
