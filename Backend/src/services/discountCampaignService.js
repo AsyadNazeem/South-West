@@ -18,8 +18,21 @@ const {
 /**
  * Return all campaigns that are active at the supplied time.
  */
-async function getActiveCampaigns(now = new Date(), transaction = undefined) {
+async function getActiveCampaigns(now = new Date(), transaction = undefined, options = {}) {
+    const pricingOnly = options.pricingOnly === true;
     const campaigns = await DiscountCampaign.findAll({
+        ...(pricingOnly ? {
+            attributes: [
+                'id',
+                'campaign_name',
+                'target_type',
+                'discount_type',
+                'discount_value',
+                'allow_promo_code',
+                'start_date',
+                'end_date'
+            ]
+        } : {}),
         where: {
             status: { [Op.in]: ['active', 'scheduled'] },
             start_date: { [Op.lte]: now },
@@ -44,11 +57,11 @@ async function getActiveCampaigns(now = new Date(), transaction = undefined) {
                 attributes: ['brand_id'],
                 required: false
             },
-            {
+            ...(pricingOnly ? [] : [{
                 model: CampaignFrame,
                 as: 'visualFrame',
                 required: false
-            }
+            }])
         ],
         transaction
     });

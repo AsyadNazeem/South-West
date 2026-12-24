@@ -98,11 +98,17 @@ async function resolveCatalogOffers(deps, { items, variants, now = new Date(), c
     const scope = { item_id: { [Op.in]: itemIds }, variant_id: { [Op.in]: variantIds },
         currency: 'LKR', is_active: true };
     const [sellingRows, paymentRows, activeCampaigns] = await Promise.all([
-        ItemPrice.findAll({ where: { ...scope, price_type: 'selling', [Op.and]: [
+        ItemPrice.findAll({
+            attributes: ['id', 'item_id', 'variant_id', 'price'],
+            raw: true,
+            where: { ...scope, price_type: 'selling', [Op.and]: [
             { [Op.or]: [{ effective_from: null }, { effective_from: { [Op.lte]: now } }] },
             { [Op.or]: [{ effective_to: null }, { effective_to: { [Op.gte]: now } }] }
         ] }, order: [['effective_from', 'DESC'], ['id', 'DESC']], transaction }),
-        ItemPaymentPrice.findAll({ where: { ...scope, payment_method: 'cash' },
+        ItemPaymentPrice.findAll({
+            attributes: ['id', 'item_id', 'variant_id', 'price'],
+            raw: true,
+            where: { ...scope, payment_method: 'cash' },
             order: [['id', 'DESC']], transaction }),
         campaigns === undefined ? deps.getActiveCampaigns(now, transaction) : campaigns
     ]);

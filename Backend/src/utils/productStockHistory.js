@@ -98,6 +98,45 @@ async function getVariantsWithStockEvidence(variantIds) {
     return eligible;
 }
 
+// Bound filesystem operations and validate identical paths only once
+// within each operation. Do not retain results across requests.
+const IMAGE_VALIDATION_CONCURRENCY = 4;
+
+async function collectValidImageItemIds(images, validateImage) {
+    const entries = [...new Set(
+        images.map(image => image.file_path)
+    )];
+    const validPaths = new Set();
+    let next = 0;
+
+    async function worker() {
+        while (next < entries.length) {
+            const filePath = entries[next++];
+
+            if (await validateImage(filePath)) {
+                validPaths.add(filePath);
+            }
+        }
+    }
+
+    await Promise.all(
+        Array.from(
+            { length: Math.min(IMAGE_VALIDATION_CONCURRENCY, entries.length) },
+            () => worker()
+        )
+    );
+
+    const valid = new Set();
+
+    for (const image of images) {
+        if (validPaths.has(image.file_path)) {
+            valid.add(String(image.item_id));
+        }
+    }
+
+    return valid;
+}
+
 async function getProductsWithValidImages(itemIds, transaction) {
     const ids = [...new Set((itemIds || []).filter(id => id != null).map(String))];
     if (!ids.length) return new Set();
@@ -109,11 +148,7 @@ async function getProductsWithValidImages(itemIds, transaction) {
         attributes: ['item_id', 'file_path'],
         raw: true, transaction,
     });
-    const valid = new Set();
-    await Promise.all(images.map(async image => {
-        if (await isValidUploadedImagePath(image.file_path)) valid.add(String(image.item_id));
-    }));
-    return valid;
+    return collectValidImageItemIds(images, isValidUploadedImagePath);
 }
 
 async function getAllProductsWithValidImages() {
@@ -125,11 +160,7 @@ async function getAllProductsWithValidImages() {
         attributes: ['item_id', 'file_path'],
         raw: true,
     });
-    const valid = new Set();
-    await Promise.all(images.map(async image => {
-        if (await isValidUploadedImagePath(image.file_path)) valid.add(String(image.item_id));
-    }));
-    return valid;
+    return collectValidImageItemIds(images, isValidUploadedImagePath);
 }
 
 module.exports = {

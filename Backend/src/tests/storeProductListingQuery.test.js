@@ -112,15 +112,22 @@ test('rejects invalid shuffle seeds before querying', async () => {
 });
 
 test('returns no customer products when there are no valid uploaded image ids', async () => {
-    let captured;
-    await getEligibleProductPage({
-        sequelize: { async query(sql, options) { captured = { sql, options }; return []; } },
+    let queries = 0;
+
+    const rows = await getEligibleProductPage({
+        sequelize: {
+            async query() {
+                queries++;
+                return [];
+            }
+        },
         seed: SEED,
         limit: 20,
         imageItemIds: [],
     });
-    assert.match(captured.sql, /AND 1 = 0/);
-    assert.equal(captured.options.replacements.imageItemIds, undefined);
+
+    assert.deepEqual(rows, []);
+    assert.equal(queries, 0);
 });
 
 test('top-rated listing ranks eligible items by approved rating and review count with a bounded page', async () => {
@@ -211,4 +218,63 @@ test('SQL chooses latest selling and cash records before validating price and di
     assert.equal(options.replacements.campaign_0_value, 10);
     assert.equal(options.replacements.minPrice, 50);
     assert.equal(options.replacements.maxPrice, 1000);
+});
+
+
+test('empty image scope still rejects invalid shuffle seeds', async () => {
+    await assert.rejects(getEligibleProductPage({
+        sequelize: {
+            async query() {
+                assert.fail('Unexpected listing query');
+            }
+        },
+        seed: 'invalid',
+        limit: 20,
+        imageItemIds: [],
+    }));
+});
+
+test('empty image scope still rejects incomplete price cursors', async () => {
+    await assert.rejects(getEligibleProductPage({
+        sequelize: {
+            async query() {
+                assert.fail('Unexpected listing query');
+            }
+        },
+        seed: SEED,
+        limit: 20,
+        sort: 'price_asc',
+        cursor: { score: 123, id: '1' },
+        imageItemIds: [],
+    }), /Missing sort value in price cursor/);
+});
+
+test('empty numbered catalogue returns an empty row array', async () => {
+    const rows = await getEligibleProductPage({
+        sequelize: {
+            async query() {
+                assert.fail('Unexpected listing query');
+            }
+        },
+        seed: SEED,
+        limit: 20,
+        catalogOffset: 20,
+        imageItemIds: [],
+    });
+
+    assert.deepEqual(rows, []);
+});
+
+test('empty brand eligibility scope avoids database queries', async () => {
+    const rows = await getEligibleBrandIds({
+        sequelize: {
+            async query() {
+                assert.fail('Unexpected brand query');
+            }
+        },
+        campaigns: [],
+        imageItemIds: [],
+    });
+
+    assert.deepEqual(rows, []);
 });

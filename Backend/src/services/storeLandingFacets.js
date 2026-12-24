@@ -13,7 +13,7 @@ async function collectionFacets(entity, all) {
     const scoped = await db.Item.findAll({where:{is_active:true,[scopeColumn]:{[Op.in]:ids}}, attributes:['id'], raw:true});
     const now = new Date();
     const [imageIds,campaigns] = await Promise.all([
-        getProductsWithValidImages(scoped.map(row=>row.id)),getActiveCampaigns(now)
+        getProductsWithValidImages(scoped.map(row=>row.id)),getActiveCampaigns(now, undefined, { pricingOnly: true })
     ]);
     const rows = await getLandingFacetRows({sequelize:db.sequelize,now,campaigns,
         imageItemIds:[...imageIds],kind:entity.kind,ids});

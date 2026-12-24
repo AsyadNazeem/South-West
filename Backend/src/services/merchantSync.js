@@ -49,7 +49,7 @@ async function synchronize({apply=false,config=configuration(),api=client({confi
                 )
             }
         ), summary={...summarize(rows),submitted:0,failed:0,issues:0,deferred:0};
-        const [previous]=await sql.query('SELECT *, submitted_at > UTC_TIMESTAMP()-INTERVAL 25 DAY fresh FROM merchant_offer_sync');
+        const [previous]=await sql.query('SELECT offer_id, result, payload_hash, submitted_at > UTC_TIMESTAMP()-INTERVAL 25 DAY fresh FROM merchant_offer_sync');
         const state=new Map(previous.map(r=>[r.offer_id,r]));
         const pending=rows.filter(r=>{
             if (!r.payload) return false;

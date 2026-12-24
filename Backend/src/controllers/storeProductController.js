@@ -858,7 +858,7 @@ async function getStoreProductFilters(req, res) {
         const now = new Date();
         const [eligibleBrandIds, warranties, itemColors, specificationColors] =
             await Promise.all([
-                getEligibleBrandIds({ sequelize: db.sequelize, now, imageItemIds: [...await getAllProductsWithValidImages()], campaigns: await getActiveCampaigns(now) }),
+                getEligibleBrandIds({ sequelize: db.sequelize, now, imageItemIds: [...await getAllProductsWithValidImages()], campaigns: await getActiveCampaigns(now, undefined, { pricingOnly: true }) }),
                 Warranty.findAll({
                     where: { is_active: true },
                     attributes: ['id', 'name'],

@@ -90,6 +90,11 @@ function buildListingExpressions(campaigns, replacements, variantRestriction = '
 }
 
 async function getEligibleProductPage(options) {
+    // Stock schema detection is only needed for stock-filtered listings.
+    if (!options.filters?.inStock) {
+        return queryEligibleProductPage(options, false);
+    }
+
     return withStockAvailabilitySql(includeAllocations => queryEligibleProductPage(options, includeAllocations), options.sequelize);
 }
 
@@ -379,6 +384,12 @@ async function queryEligibleProductPage({
     `;
 
     if (catalogOffset !== null) replacements.catalogOffset = catalogOffset;
+
+    // Preserve query validation but avoid executing an empty listing.
+    if (Array.isArray(imageItemIds) && imageItemIds.length === 0) {
+        return [];
+    }
+
     return sequelize.query(sql, {
         replacements,
         type: QueryTypes.SELECT,
@@ -386,7 +397,11 @@ async function queryEligibleProductPage({
 }
 
 async function getEligibleBrandIds({ sequelize, now = new Date(), imageItemIds, campaigns }) {
-    if (campaigns === undefined) campaigns = await require('../services/discountCampaignService').getActiveCampaigns(now);
+    if (Array.isArray(imageItemIds) && imageItemIds.length === 0) {
+        return [];
+    }
+
+    if (campaigns === undefined) campaigns = await require('../services/discountCampaignService').getActiveCampaigns(now, undefined, { pricingOnly: true });
     const replacements = { pricingEpoch: Math.floor(now.getTime()/1000) };
     if (Array.isArray(imageItemIds) && imageItemIds.length) {
         replacements.imageItemIds = imageItemIds;
@@ -423,7 +438,6 @@ async function getLandingFacetRows({ sequelize, now = new Date(), campaigns, ima
           AND items.${scopeColumn} IN (:scopeIds)
           ${imageIdsCondition(imageItemIds)}
           AND (${basePrice}) IS NOT NULL
-          AND (${discountedPrice}) > 0
         ORDER BY items.id ASC
     `, { replacements, type: QueryTypes.SELECT });
 }
