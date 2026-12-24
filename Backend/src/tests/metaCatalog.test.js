@@ -122,14 +122,33 @@ test('excludes products without valid images', () => {
     assert.ok(result.reasons.includes('MISSING_VALID_IMAGE'));
 });
 
-test('excludes products without a brand', () => {
+test('includes valid products without a brand', () => {
+    for (const brand of [null, undefined, '', '   ']) {
+        const row = createRow();
+        row.brand = brand;
+
+        const result = evaluateMetaProduct(row, confirmation);
+
+        assert.deepEqual(result.reasons, []);
+        assert.ok(result.product);
+        assert.equal(result.product.brand, '');
+    }
+});
+
+test('missing brand does not bypass other eligibility checks', () => {
     const row = createRow();
     row.brand = null;
+    row.images = [];
+    row.price = undefined;
+    row.item.is_active = false;
 
     const result = evaluateMetaProduct(row, confirmation);
 
     assert.equal(result.product, null);
-    assert.ok(result.reasons.includes('MISSING_BRAND'));
+    assert.ok(result.reasons.includes('INACTIVE_PRODUCT'));
+    assert.ok(result.reasons.includes('INVALID_PRICE'));
+    assert.ok(result.reasons.includes('MISSING_VALID_IMAGE'));
+    assert.ok(!result.reasons.includes('MISSING_BRAND'));
 });
 
 test('excludes products without descriptions', () => {

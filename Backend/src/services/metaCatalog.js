@@ -130,10 +130,6 @@ function evaluateMetaProduct(row) {
         reasons.push('MISSING_PRODUCT_CONTENT');
     }
 
-    if (!brandName) {
-        reasons.push('MISSING_BRAND');
-    }
-
     if (!Number.isFinite(stock) || stock < 0) {
         reasons.push('INVALID_STOCK');
     }

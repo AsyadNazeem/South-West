@@ -32,7 +32,16 @@ parser.add_argument("--media-feed", action="store_true")
 parser.add_argument("--emit-rows", action="store_true")
 options = parser.parse_args()
 
-REQUIRED_FIELDS = EXPECTED_HEADERS[:9]
+REQUIRED_FIELDS = [
+    "id",
+    "title",
+    "description",
+    "availability",
+    "condition",
+    "price",
+    "link",
+    "image_link",
+]
 
 errors = []
 ids = set()
