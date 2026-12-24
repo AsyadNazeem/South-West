@@ -78,8 +78,19 @@ async function getStoreProducts(req, res, { topRatedMode = false, landing = null
         )) return res.status(400).json({success:false,message:'Invalid numbered catalog page.'});
 
         const scopeColumn = landing?.entity.kind === 'brand' ? 'brand_id' : 'category_id';
-        const scopedItems = landing ? await Item.findAll({where:{is_active:true, [scopeColumn]:landing.ids}, attributes:['id'], raw:true}) : null;
-        const imageItemIds = [...(landing ? await getProductsWithValidImages(scopedItems.map(item => item.id)) : await getAllProductsWithValidImages())];
+        const scopedItems = paginationEnabled && landing
+            ? await Item.findAll({
+                where: { is_active: true, [scopeColumn]: landing.ids },
+                attributes: ['id'],
+                raw: true,
+            })
+            : null;
+
+        const imageItemIds = paginationEnabled
+            ? [...(landing
+                ? await getProductsWithValidImages(scopedItems.map(item => item.id))
+                : await getAllProductsWithValidImages())]
+            : [];
 
         const campaigns = await getActiveCampaigns(now);
 
@@ -294,6 +305,7 @@ async function getStoreProducts(req, res, { topRatedMode = false, landing = null
                 {
                     model: ItemImage,
                     as: 'images',
+                    separate: true,
                     attributes: [
                         'id',
                         'file_name',
@@ -309,6 +321,7 @@ async function getStoreProducts(req, res, { topRatedMode = false, landing = null
                 {
                     model: ItemSpecificationValue,
                     as: 'specificationValues',
+                    separate: true,
                     attributes: ['id', 'value'],
                     required: false,
                     include: [
@@ -338,8 +351,46 @@ async function getStoreProducts(req, res, { topRatedMode = false, landing = null
             );
         }
 
-        const validImageIds = await getProductsWithValidImages(items.map(item => item.id));
-        items = items.filter(item => validImageIds.has(String(item.id)));
+        const imageValidationCache = new Map();
+        const validImagesByItem = new Map();
+
+        async function validateListingImage(filePath) {
+            if (!imageValidationCache.has(filePath)) {
+                imageValidationCache.set(
+                    filePath,
+                    isValidUploadedImagePath(filePath)
+                );
+            }
+            return imageValidationCache.get(filePath);
+        }
+
+        await Promise.all(items.map(async item => {
+            const images = item.toJSON().images || [];
+            const validImages = (await Promise.all(
+                images.map(async image =>
+                    await validateListingImage(image.file_path)
+                        ? image
+                        : null
+                )
+            )).filter(Boolean);
+
+            validImagesByItem.set(String(item.id), validImages);
+        }));
+
+        if (paginationEnabled) {
+            const validImageIds = await getProductsWithValidImages(
+                items.map(item => item.id)
+            );
+
+            items = items.filter(item =>
+                validImageIds.has(String(item.id)) &&
+                validImagesByItem.get(String(item.id))?.length > 0
+            );
+        } else {
+            items = items.filter(item =>
+                validImagesByItem.get(String(item.id))?.length > 0
+            );
+        }
         const ids = items.map(item => item.id);
 
         // Catalog eligibility can change between page selection and association loading.
@@ -514,9 +565,7 @@ const rating = ratingByItem.get(key);
                     );
                 });
 
-                const validImages = (await Promise.all((product.images || []).map(async image =>
-                    await isValidUploadedImagePath(image.file_path) ? image : null
-                ))).filter(Boolean);
+                const validImages = validImagesByItem.get(key) || [];
                 const images = await Promise.all(validImages.sort(
                     (a, b) =>
                         Number(b.is_primary) - Number(a.is_primary) ||

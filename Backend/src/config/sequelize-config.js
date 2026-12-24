@@ -37,6 +37,14 @@ module.exports = {
     },
 
     production: {
+        logging: false,
+        pool: {
+            max: 1,
+            min: 0,
+            acquire: 15000,
+            idle: 1000,
+            evict: 1000
+        },
         username: process.env.DB_USER,
         password: process.env.DB_PASSWORD,
         database: process.env.DB_NAME,

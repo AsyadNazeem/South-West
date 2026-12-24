@@ -216,7 +216,12 @@ app.use(express.json({
 }));
 
 app.use((req, res, next) => {
-    console.log(`[REQUEST] ${req.method} ${req.path}`);
+    if (
+        process.env.NODE_ENV !== 'production' ||
+        process.env.REQUEST_LOGGING_ENABLED === 'true'
+    ) {
+        console.log(`[REQUEST] ${req.method} ${req.path}`);
+    }
     next();
 });
 
@@ -407,15 +412,23 @@ async function startServer() {
 
         await sequelize.authenticate();
 
-        // Synchronize developer-managed storefront themes.
-        const themeSync = await syncWebsiteThemes();
+        // Preserve startup synchronization unless explicitly disabled.
+        if (
+            process.env.NODE_ENV !== 'production' ||
+            stagingStartupRequired ||
+            process.env.WEBSITE_THEME_SYNC_ON_STARTUP !== 'false'
+        ) {
+            const themeSync = await syncWebsiteThemes();
 
-        console.log(
-            `[Website Themes] Created: ${themeSync.created}, ` +
-            `Updated: ${themeSync.updated}, ` +
-            `Unchanged: ${themeSync.unchanged}, ` +
-            `Disabled: ${themeSync.disabled}`
-        );
+            console.log(
+                `[Website Themes] Created: ${themeSync.created}, ` +
+                `Updated: ${themeSync.updated}, ` +
+                `Unchanged: ${themeSync.unchanged}, ` +
+                `Disabled: ${themeSync.disabled}`
+            );
+        } else {
+            console.log('[Website Themes] Startup sync disabled');
+        }
 
 
         console.log("✅ MySQL database connected successfully");
@@ -489,6 +502,15 @@ async function startServer() {
         }
 
         console.error(error.message);
+        if (process.env.NODE_ENV === 'production') {
+            try {
+                await sequelize.close();
+            } catch {
+                console.error('[DATABASE] Cleanup failed');
+            }
+            process.exit(1);
+        }
+
     }
 }
 

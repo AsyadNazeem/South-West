@@ -38,6 +38,8 @@ let request = null
 let disposed = false
 let lastRefresh = 0
 
+const REFRESH_INTERVAL_MS = 5 * 60 * 1000
+
 function updateClock() {
     now.value = Date.now() + clockOffset
 }
@@ -181,7 +183,10 @@ function tick() {
         previous < selected.end &&
         now.value >= selected.end
 
-    if (crossedStart || crossedEnd) {
+    if (
+        (crossedStart || crossedEnd) &&
+        document.visibilityState === 'visible'
+    ) {
         loadCountdown()
     }
 }
@@ -190,7 +195,7 @@ function handleVisibility() {
     if (document.visibilityState === 'visible') {
         tick()
 
-        if (Date.now() - lastRefresh > 5000) {
+        if (Date.now() - lastRefresh >= REFRESH_INTERVAL_MS) {
             loadCountdown()
         }
     }
@@ -215,10 +220,15 @@ onMounted(() => {
 
     clockTimer = setInterval(tick, 1000)
 
-    refreshTimer = setInterval(
-        loadCountdown,
-        30000
-    )
+    refreshTimer = setInterval(() => {
+        if (document.visibilityState !== 'visible') {
+            return
+        }
+
+        if (Date.now() - lastRefresh >= REFRESH_INTERVAL_MS) {
+            loadCountdown()
+        }
+    }, 15000)
 
     document.addEventListener(
         'visibilitychange',

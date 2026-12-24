@@ -2,7 +2,7 @@
 
 require('dotenv').config();
 
-const { Sequelize, QueryTypes } = require('sequelize');
+const { QueryTypes } = require('sequelize');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -87,23 +87,8 @@ const {
     verifyPayableLiveDatabaseIdentity
 } = require('../src/config/payableLiveDatabaseIdentity');
 
-const db = new Sequelize(
-    process.env.DB_NAME,
-    process.env.DB_USER,
-    process.env.DB_PASSWORD,
-    {
-        host: process.env.DB_HOST,
-        port: Number(process.env.DB_PORT),
-        dialect: 'mysql',
-        logging: false,
-        pool: {
-            max: 1,
-            min: 0,
-            idle: 1000,
-            acquire: 10000
-        }
-    }
-);
+const applicationDatabaseModels = require('../src/models');
+const db = applicationDatabaseModels.sequelize;
 
 let applicationModels;
 
@@ -122,7 +107,7 @@ async function main() {
     });
 
     if (settlementEnabled) {
-        applicationModels = require('../src/models');
+        applicationModels = applicationDatabaseModels;
 
         await verifyPayableLiveDatabaseIdentity(
             applicationModels.sequelize, process.env
@@ -299,7 +284,7 @@ main()
     })
     .finally(async () => {
         try {
-            if (applicationModels) {
+            if (applicationModels && applicationModels.sequelize !== db) {
                 await applicationModels.sequelize.close();
             }
         } finally {
