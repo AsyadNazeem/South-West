@@ -32,6 +32,7 @@ const {
     Category,
     Warranty,
     ItemImage,
+    ItemVideo,
     ItemSpecificationValue,
     ItemSpecification,
     InventoryStock,
@@ -639,6 +640,25 @@ available_quantity: availableQuantity,
         if (catalogPage !== undefined && data.length !== selectedIds.length) {
             return res.status(503).json({success:false, message:'The catalog changed. Please retry.'});
         }
+        if (typeof req.query.publicId === 'string' &&
+            req.query.publicId.trim() &&
+            data.length === 1) {
+            const video = await ItemVideo.findOne({
+                where: {
+                    item_id: data[0].id,
+                    is_active: true
+                },
+                attributes: ['id', 'file_path', 'storage_driver', 'mime_type']
+            });
+
+            if (video) {
+                data[0].video = {
+                    url: video.url,
+                    mime_type: video.mime_type
+                };
+            }
+        }
+
         if (req.query.publicId && data.length) {
             // Optional navigation must not make a valid product unavailable.
             const entities = await require('../services/storeLandings').inventory(db.sequelize).catch(error => {

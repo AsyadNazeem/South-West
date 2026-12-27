@@ -17,7 +17,8 @@ const calls = {
     rollback: 0,
     commit: 0,
     create: 0,
-    audit: 0
+    audit: 0,
+    cleanupThrows: false
 };
 
 const transaction = {
@@ -64,6 +65,25 @@ const controller = proxyquire(
         '../services/auditLogService': {
             async recordAuditLog() {
                 calls.audit++;
+            }
+        },
+        '../utils/fileStorage': {
+            async removeStoredFile(filePath) {
+                if (calls.cleanupThrows) {
+                    throw new Error('Simulated cleanup failure');
+                }
+
+                const absolutePath = path.join(uploadRoot, filePath);
+
+                try {
+                    await fs.promises.unlink(absolutePath);
+                    return { status: 'deleted' };
+                } catch (error) {
+                    if (error.code === 'ENOENT') {
+                        return { status: 'missing' };
+                    }
+                    throw error;
+                }
             }
         }
     }
@@ -132,6 +152,52 @@ test('removes converted WebM when database insert fails', async () => {
     console.log('PASS: Database insert failure returned HTTP 500.');
     console.log('PASS: Database transaction rolled back.');
     console.log('PASS: Converted WebM file was deleted.');
+});
+
+test('returns the original upload error when temporary-file cleanup throws', async () => {
+    transaction.finished = false;
+    calls.cleanupThrows = true;
+
+    const relativePath = 'items/videos/cleanup-failure-test.webm';
+    const absolutePath = path.join(uploadRoot, relativePath);
+
+    fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
+    fs.writeFileSync(absolutePath, 'temporary converted WebM');
+
+    const req = {
+        file: {
+            filename: 'cleanup-failure-test.webm',
+            relativePath,
+            mimetype: 'video/webm',
+            size: fs.statSync(absolutePath).size
+        },
+        body: {
+            item_id: '12',
+            is_active: 'true'
+        },
+        user: { id: 1 },
+        ip: '127.0.0.1',
+        id: 'video-cleanup-failure-test',
+        get() {
+            return 'video-cleanup-failure-test';
+        }
+    };
+
+    const res = responseMock();
+
+    try {
+        await controller.createItemVideo(req, res);
+
+        assert.equal(res.statusCode, 500);
+        assert.equal(res.body.message, 'Failed to create item video');
+        assert.equal(transaction.finished, 'rollback');
+        assert.equal(fs.existsSync(absolutePath), true);
+    } finally {
+        calls.cleanupThrows = false;
+        fs.rmSync(absolutePath, { force: true });
+    }
+
+    console.log('PASS: Cleanup exception did not interrupt the original HTTP 500 response.');
 });
 
 test('cleans up temporary test files', () => {

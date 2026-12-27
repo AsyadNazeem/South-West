@@ -13,7 +13,7 @@ function response() {
     };
 }
 
-function loadController(withSecondVariant = false, visibleAfterSelection = true, pricing = {}) {
+function loadController(withSecondVariant = false, visibleAfterSelection = true, pricing = {}, videoOptions = {}) {
     const variant = {
         id: 15,
         item_id: 9,
@@ -98,6 +98,13 @@ ItemPrice: {
                 },
             },
             ItemImage: {},
+            ItemVideo: {
+                async findOne(options) {
+                    videoOptions.calls = (videoOptions.calls || 0) + 1;
+                    videoOptions.lastQuery = options;
+                    return videoOptions.video || null;
+                },
+            },
             ItemSpecificationValue: {},
             ItemSpecification: {},
             ItemTypeSpecification: {
@@ -285,4 +292,50 @@ test('bulk listing excludes all invalid offers and rejects unexpected query fail
     const res = response();
     await loadController(false, true, { queryError: true }).getStoreProducts({ query: {} }, res);
     assert.equal(res.statusCode, 500);
+});
+
+
+test('product detail response includes its active product video', async () => {
+    const videoOptions = {
+        video: {
+            url: 'https://cdn.example.test/items/videos/test-video.webm',
+            mime_type: 'video/webm',
+        },
+    };
+    const controller = loadController(false, true, {}, videoOptions);
+    const res = response();
+
+    await controller.getStoreProducts({
+        query: { publicId: 'test-public-id' },
+    }, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.success, true);
+    assert.equal(res.body.data.length, 1);
+    assert.deepEqual(res.body.data[0].video, {
+        url: videoOptions.video.url,
+        mime_type: 'video/webm',
+    });
+    assert.equal(videoOptions.calls, 1);
+    assert.deepEqual(videoOptions.lastQuery.where, {
+        item_id: 9,
+        is_active: true,
+    });
+    assert.deepEqual(videoOptions.lastQuery.attributes, [
+        'id', 'file_path', 'storage_driver', 'mime_type',
+    ]);
+});
+
+test('normal product listings do not query or include product videos', async () => {
+    const videoOptions = {};
+    const controller = loadController(false, true, {}, videoOptions);
+    const res = response();
+
+    await controller.getStoreProducts({ query: {} }, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.success, true);
+    assert.equal(videoOptions.calls || 0, 0);
+    assert.equal(res.body.data.length, 1);
+    assert.equal(res.body.data[0].video, undefined);
 });

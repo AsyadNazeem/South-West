@@ -987,8 +987,23 @@ const images = computed(() => {
   return galleryImages
 })
 
+const mediaItems = computed(() => [
+  ...images.value.map(image => ({ ...image, type: 'image' })),
+  ...(!comboMode.value && product.value?.video?.url
+    ? [{
+        type: 'video',
+        url: product.value.video.url,
+        mime_type: product.value.video.mime_type || 'video/webm'
+      }]
+    : [])
+])
+
+const currentMedia = computed(() =>
+  mediaItems.value[selectedImage.value] || mediaItems.value[0] || null
+)
+
 const currentImage = computed(() =>
-  images.value[selectedImage.value] || images.value[0] || null
+  currentMedia.value?.type === 'image' ? currentMedia.value : null
 )
 
 function formatPrice(value) {
@@ -1003,15 +1018,15 @@ function selectImage(index) {
 }
 
 function previousImage() {
-  if (images.value.length < 2) return
+  if (mediaItems.value.length < 2) return
   resetImageZoom()
-  selectImage((selectedImage.value - 1 + images.value.length) % images.value.length)
+  selectImage((selectedImage.value - 1 + mediaItems.value.length) % mediaItems.value.length)
 }
 
 function nextImage() {
-  if (images.value.length < 2) return
+  if (mediaItems.value.length < 2) return
   resetImageZoom()
-  selectImage((selectedImage.value + 1) % images.value.length)
+  selectImage((selectedImage.value + 1) % mediaItems.value.length)
 }
 
 function isInsideMainImage(event) {
@@ -1701,6 +1716,19 @@ onMounted(() => { if (!comboMode.value) loadProduct() })
               decoding="async"
             />
 
+            <video
+              v-else-if="currentMedia?.type === 'video'"
+              :key="currentMedia.url"
+              class="product-video-player"
+              controls
+              playsinline
+              preload="metadata"
+              :aria-label="`${productName} product video`"
+            >
+              <source :src="currentMedia.url" :type="currentMedia.mime_type">
+              Your browser does not support HTML video.
+            </video>
+
 <div
   v-if="imageZoomActive && currentImage?.resolvedUrl"
   class="zoom-lens"
@@ -1708,7 +1736,7 @@ onMounted(() => { if (!comboMode.value) loadProduct() })
   aria-hidden="true"
 />
 
-<div v-if="!currentImage?.resolvedUrl" class="image-placeholder">
+<div v-if="!currentImage?.resolvedUrl && currentMedia?.type !== 'video'" class="image-placeholder">
   <span>SW</span>
   <p>Product image unavailable</p>
 </div>
@@ -1727,7 +1755,7 @@ onMounted(() => { if (!comboMode.value) loadProduct() })
 
 
            <button
-  v-if="images.length > 1"
+  v-if="mediaItems.length > 1"
   type="button"
   class="gallery-nav gallery-nav-previous"
   aria-label="Previous product image"
@@ -1737,7 +1765,7 @@ onMounted(() => { if (!comboMode.value) loadProduct() })
 </button>
 
 <button
-  v-if="images.length > 1"
+  v-if="mediaItems.length > 1"
   type="button"
   class="gallery-nav gallery-nav-next"
   aria-label="Next product image"
@@ -1767,24 +1795,29 @@ onMounted(() => { if (!comboMode.value) loadProduct() })
             />
           </div>
 
-          <div v-if="images.length > 1" class="thumbnails">
+          <div v-if="mediaItems.length > 1" class="thumbnails">
             <button
-              v-for="(image, index) in images"
-              :key="image.resolvedUrl || `${image.originalUrl}-${index}`"
+              v-for="(media, index) in mediaItems"
+              :key="media.type === 'video' ? `video-${media.url}` : (media.resolvedUrl || `${media.originalUrl}-${index}`)"
               type="button"
               class="thumbnail"
-              :class="{ selected: selectedImage === index }"
-              :aria-label="`View image ${index + 1}`"
+              :class="{ selected: selectedImage === index, 'video-thumbnail': media.type === 'video' }"
+              :aria-label="media.type === 'video' ? 'Play product video' : `View product image ${index + 1}`"
               @click="selectImage(index)"
             >
               <img
-                :src="image.resolvedUrl"
-                :srcset="image.srcset || undefined"
+                v-if="media.type === 'image'"
+                :src="media.resolvedUrl"
+                :srcset="media.srcset || undefined"
                 sizes="64px"
                 :alt="`${productName} ${index + 1}`"
                 loading="lazy"
                 decoding="async"
               />
+              <span v-else class="video-thumbnail-content" aria-hidden="true">
+                <span class="video-thumbnail-icon">▶</span>
+                <span class="video-thumbnail-label">VIDEO</span>
+              </span>
             </button>
           </div>
         </div>
@@ -2946,6 +2979,37 @@ onMounted(() => { if (!comboMode.value) loadProduct() })
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+.product-video-player {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  background: #111;
+}
+
+.video-thumbnail-content {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: var(--color-primary, #1f4a8a);
+}
+
+.video-thumbnail-icon {
+  font-size: 21px;
+  line-height: 1;
+}
+
+.video-thumbnail-label {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
 }
 
 /* =========================
