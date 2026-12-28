@@ -69,7 +69,8 @@ function evaluateMetaProduct(row) {
         images,
         stock,
         groupSize,
-        campaign
+        campaign,
+        videoUrl = ''
     } = row;
 
     const id = `sw-v-${variant.id}`;
@@ -165,7 +166,9 @@ function evaluateMetaProduct(row) {
             groupSize > 1 ? `sw-p-${item.public_id}` : '',
 
         additional_image_link:
-            images.slice(1, 11).join(',')
+            images.slice(1, 11).join(','),
+
+        'video[0].url': videoUrl || ''
     };
 
     return {
@@ -193,6 +196,7 @@ async function metaCatalog() {
             variants,
             brands,
             images,
+            videoRecords,
             stockRows
         ] = await Promise.all([
 
@@ -219,6 +223,18 @@ async function metaCatalog() {
                     ['sort_order', 'ASC'],
                     ['id', 'ASC']
                 ]
+            }),
+
+            db.ItemVideo.findAll({
+                transaction,
+                where: { is_active: true },
+                attributes: [
+                    'id',
+                    'item_id',
+                    'file_path',
+                    'storage_driver'
+                ],
+                order: [['id', 'ASC']]
             }),
 
             withStockAvailabilitySql(
@@ -262,7 +278,13 @@ async function metaCatalog() {
         );
 
         const media = new Map();
+        const videosByItem = new Map();
         const groups = new Map();
+
+        for (const video of videoRecords) {
+            const key = String(video.get('item_id'));
+            videosByItem.set(key, video.get('url') || '');
+        }
 
         for (const image of images) {
             if (!await isValidUploadedImagePath(image.file_path)) {
@@ -340,6 +362,7 @@ async function metaCatalog() {
                 campaign,
                 brand: byBrand.get(String(item.brand_id)),
                 images: media.get(key) || [],
+                videoUrl: videosByItem.get(key) || '',
                 stock: stock.get(`${key}:${variantId}`) ?? 0,
                 groupSize: groups.get(key) || 0
             });

@@ -23,7 +23,8 @@ test('exports the expected Meta catalog headers', () => {
         'sale_price',
         'sale_price_effective_date',
         'item_group_id',
-        'additional_image_link'
+        'additional_image_link',
+        'video[0].url'
     ]);
 });
 
@@ -88,6 +89,7 @@ test('generates a valid individual product row', () => {
         '',
         '',
         '',
+        '',
         ''
     ].join(',');
 
@@ -96,6 +98,18 @@ test('generates a valid individual product row', () => {
         META_CATALOG_HEADERS.join(',') +
         '\r\n' + expectedRow + '\r\n'
     );
+});
+
+test('serializes an optional product video URL', () => {
+    const url = 'https://cdn.example.test/items/videos/' +
+        '12345678-1234-1234-1234-123456789012.webm';
+
+    const csv = generateMetaCatalogCsv([{
+        id: 'sw-v-125',
+        'video[0].url': url
+    }]);
+
+    assert.ok(csv.includes(url + '\r\n'));
 });
 
 test('includes discounted prices and campaign dates', () => {

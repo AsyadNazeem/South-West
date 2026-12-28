@@ -13,7 +13,8 @@ const META_CATALOG_HEADERS = Object.freeze([
     'sale_price',
     'sale_price_effective_date',
     'item_group_id',
-    'additional_image_link'
+    'additional_image_link',
+    'video[0].url'
 ]);
 
 function escapeCsvValue(value) {

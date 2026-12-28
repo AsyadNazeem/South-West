@@ -25,6 +25,7 @@ EXPECTED_HEADERS = [
     "sale_price_effective_date",
     "item_group_id",
     "additional_image_link",
+    "video[0].url",
 ]
 
 parser = argparse.ArgumentParser()
@@ -129,6 +130,45 @@ def valid_url(value, hostname, prefix):
         )
     except ValueError:
         return False
+
+
+def valid_meta_video_url(value):
+    if not isinstance(value, str) or not value:
+        return False
+
+    candidates = []
+
+    for env_name, suffix in (
+        ("FILE_BASE_URL", "/uploads/items/videos/"),
+        ("R2_PUBLIC_BASE_URL", "/items/videos/"),
+    ):
+        base = os.environ.get(env_name, "").strip().rstrip("/")
+        if not base:
+            continue
+
+        try:
+            parsed_base = urlsplit(base)
+            if (
+                parsed_base.scheme != "https"
+                or not parsed_base.hostname
+                or parsed_base.username
+                or parsed_base.password
+                or parsed_base.query
+                or parsed_base.fragment
+            ):
+                continue
+
+            candidates.append(
+                re.escape(base + suffix)
+                + r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
+                + r"[0-9a-f]{4}-[0-9a-f]{12}"
+                + r"\.(?:webm|mp4|mov)"
+            )
+        except ValueError:
+            continue
+
+    return any(re.fullmatch(pattern, value, re.IGNORECASE)
+               for pattern in candidates)
 
 
 def valid_sale_period(value):
@@ -247,6 +287,13 @@ for row in reader:
         product_id,
         "Invalid primary image URL"
     )
+
+    if row["video[0].url"]:
+        check(
+            valid_meta_video_url(row["video[0].url"]),
+            product_id,
+            "Invalid product video URL"
+        )
 
     if row["sale_price"]:
         discounted += 1

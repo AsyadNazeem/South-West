@@ -111,6 +111,59 @@ test('publishes a valid CSV', async t => {
     assert.match(csv, /sw-v-125/);
 });
 
+test('publishes a valid optional local product video URL', async t => {
+    const f = await fixture(t);
+    const previous = process.env.FILE_BASE_URL;
+
+    process.env.FILE_BASE_URL = 'https://api.southwest.lk';
+
+    try {
+        const videoUrl =
+            'https://api.southwest.lk/uploads/items/videos/' +
+            '12345678-1234-1234-1234-123456789012.webm';
+
+        await publishMetaCatalogFeed(
+            rowsFor({ 'video[0].url': videoUrl }),
+            f
+        );
+
+        const csv = await fs.readFile(f.filename, 'utf8');
+        assert.ok(csv.includes(videoUrl));
+    } finally {
+        if (previous === undefined) {
+            delete process.env.FILE_BASE_URL;
+        } else {
+            process.env.FILE_BASE_URL = previous;
+        }
+    }
+});
+
+test('rejects an unapproved product video URL', async t => {
+    const f = await fixture(t);
+    const previous = process.env.FILE_BASE_URL;
+
+    process.env.FILE_BASE_URL = 'https://api.southwest.lk';
+
+    try {
+        await assert.rejects(
+            publishMetaCatalogFeed(
+                rowsFor({
+                    'video[0].url':
+                        'https://unapproved.invalid/video.webm'
+                }),
+                f
+            ),
+            /CSV validation failed/
+        );
+    } finally {
+        if (previous === undefined) {
+            delete process.env.FILE_BASE_URL;
+        } else {
+            process.env.FILE_BASE_URL = previous;
+        }
+    }
+});
+
 test('updates the published price', async t => {
     const f = await fixture(t);
 

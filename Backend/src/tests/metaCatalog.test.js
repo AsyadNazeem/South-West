@@ -287,6 +287,25 @@ test('does not group single-variant products', () => {
     assert.equal(result.product.item_group_id, '');
 });
 
+test('exports an optional product video URL', () => {
+    const row = createRow();
+    row.videoUrl = 'https://cdn.example.test/items/videos/' +
+        '12345678-1234-1234-1234-123456789012.webm';
+
+    const result = evaluateMetaProduct(row, confirmation);
+
+    assert.equal(
+        result.product['video[0].url'],
+        row.videoUrl
+    );
+});
+
+test('leaves the product video URL empty when no video exists', () => {
+    const result = evaluateMetaProduct(createRow(), confirmation);
+
+    assert.equal(result.product['video[0].url'], '');
+});
+
 test('maps additional product images', () => {
     const row = createRow();
 
