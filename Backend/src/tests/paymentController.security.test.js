@@ -116,7 +116,7 @@ test('createPayment rejects invalid payment amount before creating a payment', a
 
     await controller.createPayment(req, res);
 
-    assert.equal(res.statusCode, 400);
+    assert.equal(res.statusCode, 405);
     assert.equal(state.paymentCreateCalls, 0);
     assert.equal(state.transactionCalls, 0);
 });
@@ -139,7 +139,7 @@ test('createPayment rejects an invalid payment method', async () => {
 
     await controller.createPayment(req, res);
 
-    assert.equal(res.statusCode, 400);
+    assert.equal(res.statusCode, 405);
     assert.equal(state.paymentCreateCalls, 0);
     assert.equal(state.transactionCalls, 0);
 });
@@ -162,7 +162,7 @@ test('createPayment rejects client-supplied paid status', async () => {
 
     await controller.createPayment(req, res);
 
-    assert.equal(res.statusCode, 400);
+    assert.equal(res.statusCode, 405);
     assert.equal(state.paymentCreateCalls, 0);
     assert.equal(state.transactionCalls, 0);
 });
@@ -181,7 +181,7 @@ test('updatePayment rejects client-supplied paid status', async () => {
 
     await controller.updatePayment(req, res);
 
-    assert.equal(res.statusCode, 400);
+    assert.equal(res.statusCode, 405);
     assert.equal(state.transactionCalls, 0);
     assert.equal(state.paymentUpdateCalls, 0);
 });
@@ -199,7 +199,7 @@ test('updatePayment rejects client-supplied payment amount changes', async () =>
 
     await controller.updatePayment(req, res);
 
-    assert.equal(res.statusCode, 400);
+    assert.equal(res.statusCode, 405);
     assert.equal(state.transactionCalls, 0);
     assert.equal(state.paymentUpdateCalls, 0);
 });

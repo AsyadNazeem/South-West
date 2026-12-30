@@ -1,7 +1,11 @@
-
 'use strict';
 
+const { orderHasCombos } = require('../services/comboCheckout');
+
 const { Op } = require('sequelize');
+const {
+    createGatewayFinancialGuard
+} = require('../services/gatewayFinancialGuard');
 const {
     sequelize,
     Delivery,
@@ -230,10 +234,37 @@ exports.updateDelivery = async (req, res) => {
     try {
         transaction = await sequelize.transaction();
 
-        const delivery = await Delivery.findByPk(id, {
-            transaction,
-            lock: transaction.LOCK.UPDATE
+        // Discover the parent before taking any delivery row lock.
+        const deliveryIdentity = await Delivery.findByPk(id, {
+            attributes: ['id', 'order_id'],
+            transaction
         });
+
+        const lockedOrder = deliveryIdentity
+            ? await Order.findByPk(deliveryIdentity.order_id, {
+                transaction,
+                lock: transaction.LOCK.UPDATE
+            })
+            : null;
+
+        const delivery = lockedOrder
+            ? await Delivery.findByPk(id, {
+                transaction,
+                lock: transaction.LOCK.UPDATE
+            })
+            : null;
+
+        // Revalidate the association after acquiring both locks.
+        if (delivery &&
+            String(delivery.order_id) !== String(lockedOrder.id)) {
+            await transaction.rollback();
+            transaction = null;
+
+            return res.status(409).json({
+                message: 'Delivery association requires review.',
+                code: 'DELIVERY_ASSOCIATION_CHANGED'
+            });
+        }
 
         if (!delivery) {
             await transaction.rollback();
@@ -391,6 +422,13 @@ exports.updateDelivery = async (req, res) => {
                 ? updates.delivery_status
                 : previousStatus;
 
+        const comboOrder = await orderHasCombos(require('../models'), delivery.order_id, transaction);
+        if (comboOrder && ['cancelled', 'returned'].includes(nextStatus)) {
+            await transaction.rollback();
+            transaction = null;
+            return res.status(409).json({ message: 'Combo delivery cancellation and returns require the approved restoration workflow.' });
+        }
+
         const isNewDispatch =
             nextStatus === 'dispatched' &&
             previousStatus !== 'dispatched';
@@ -438,6 +476,30 @@ exports.updateDelivery = async (req, res) => {
         if (nextStatus === 'delivered' && !delivery.delivered_at &&
             !updates.delivered_at) {
             updates.delivered_at = new Date();
+        }
+
+        // Never allow delivery mutations to bypass gateway verification.
+        const financialGuard = createGatewayFinancialGuard({
+            models: require('../models')
+        });
+
+        const financialDecision = await financialGuard.inspect({
+            order: lockedOrder,
+            operation: ['cancelled', 'returned'].includes(nextStatus)
+                ? 'cancel'
+                : 'fulfill',
+            transaction
+        });
+
+        if (!financialDecision.allowed) {
+            await transaction.rollback();
+            transaction = null;
+
+            return res.status(409).json({
+                message: 'Delivery update requires financial review.',
+                code: 'DELIVERY_FINANCIAL_REVIEW_REQUIRED',
+                reason: financialDecision.reason
+            });
         }
 
         await delivery.update(updates, { transaction });
@@ -631,6 +693,25 @@ exports.updateDelivery = async (req, res) => {
                         { transaction, fields: ['status'] }
                     );
 
+                    if (process.env.REVIEW_EMAIL_ENABLED === 'true') {
+                        const reviewOrderId = order.id;
+
+                        transaction.afterCommit(async () => {
+                            try {
+                                const { scheduleReviewInvitation } = require(
+                                    '../services/reviewInvitationService'
+                                );
+
+                                await scheduleReviewInvitation(reviewOrderId);
+                            } catch {
+                                console.error(
+                                    '[REVIEW EMAIL] Scheduling failed for order:',
+                                    reviewOrderId
+                                );
+                            }
+                        });
+                    }
+
                     if (order.customer) {
                         await Notification.create({
                             customer_id: order.customer.id,
@@ -741,7 +822,7 @@ exports.updateDelivery = async (req, res) => {
         let emailStatus = 'not_required';
         let orderEmailStatus = 'not_required';
 
-        if (completionEmailPayload) {
+        if (completionEmailPayload && !comboOrder) {
             try {
                 const invoiceOrder = await loadOrderInvoiceData(completionEmailPayload.orderId);
                 const payment = invoiceOrder?.payments?.find(record => record.payment_status === 'paid') || invoiceOrder?.payments?.[0];
@@ -756,6 +837,7 @@ exports.updateDelivery = async (req, res) => {
                         paymentStatus: invoiceOrder.payment_status,
                         totalAmount: `LKR ${Number(invoiceOrder.total_amount || 0).toFixed(2)}`,
                         items: (invoiceOrder.items || []).map(item => ({
+                            itemId: item.item_id,
                             name: item.item?.item_name || 'Product',
                             variantName: item.variant?.variant_name || '',
                             quantity: item.quantity,
@@ -781,10 +863,11 @@ exports.updateDelivery = async (req, res) => {
                 });
             }
         } else if (completedOrderSnapshot) {
-            orderEmailStatus = 'skipped_missing_customer_email';
+            orderEmailStatus = comboOrder ? 'suppressed_combo_order' : 'skipped_missing_customer_email';
         }
 
-        if (isNewDispatch && emailPayload) {
+        if (isNewDispatch && comboOrder) emailStatus = 'suppressed_combo_order';
+        if (isNewDispatch && emailPayload && !comboOrder) {
             try {
                 const trackingOrder = await loadOrderInvoiceData(emailPayload.orderId);
                 const trackingPayment = trackingOrder?.payments?.find(record => record.payment_status === 'paid') || trackingOrder?.payments?.[0];
@@ -795,6 +878,7 @@ exports.updateDelivery = async (req, res) => {
                         paymentStatus: trackingOrder.payment_status,
                         totalAmount: `LKR ${Number(trackingOrder.total_amount || 0).toFixed(2)}`,
                         items: (trackingOrder.items || []).map(item => ({
+                            itemId: item.item_id,
                             name: item.item?.item_name || 'Product',
                             variantName: item.variant?.variant_name || '',
                             quantity: item.quantity,
@@ -879,11 +963,34 @@ exports.updateDelivery = async (req, res) => {
 // Delete delivery
 exports.deleteDelivery = async (req, res) => {
     const { id } = req.params;
+    let transaction;
 
     try {
-        const delivery = await Delivery.findByPk(id);
+        transaction = await sequelize.transaction();
+
+        const deliveryIdentity = await Delivery.findByPk(id, {
+            attributes: ['id', 'order_id'],
+            transaction
+        });
+
+        const lockedOrder = deliveryIdentity
+            ? await Order.findByPk(deliveryIdentity.order_id, {
+                transaction,
+                lock: transaction.LOCK.UPDATE
+            })
+            : null;
+
+        const delivery = lockedOrder
+            ? await Delivery.findByPk(id, {
+                transaction,
+                lock: transaction.LOCK.UPDATE
+            })
+            : null;
 
         if (!delivery) {
+            await transaction.rollback();
+            transaction = null;
+
             await auditDeliveryAction(req, {
                 action: 'DELIVERY_DELETE_REJECTED',
                 entityId: id,
@@ -895,9 +1002,43 @@ exports.deleteDelivery = async (req, res) => {
             });
         }
 
+        if (String(delivery.order_id) !== String(lockedOrder.id)) {
+            await transaction.rollback();
+            transaction = null;
+
+            return res.status(409).json({
+                message: 'Delivery association requires review.',
+                code: 'DELIVERY_ASSOCIATION_CHANGED'
+            });
+        }
+
+        const financialGuard = createGatewayFinancialGuard({
+            models: require('../models')
+        });
+
+        const financialDecision = await financialGuard.inspect({
+            order: lockedOrder,
+            operation: 'delete',
+            transaction
+        });
+
+        if (!financialDecision.allowed) {
+            await transaction.rollback();
+            transaction = null;
+
+            return res.status(409).json({
+                message: 'Delivery deletion requires financial review.',
+                code: 'DELIVERY_FINANCIAL_REVIEW_REQUIRED',
+                reason: financialDecision.reason
+            });
+        }
+
         const oldValues = getDeliverySnapshot(delivery);
 
-        await delivery.destroy();
+        await delivery.destroy({ transaction });
+
+        await transaction.commit();
+        transaction = null;
 
         await auditDeliveryAction(req, {
             action: 'DELIVERY_DELETED',
@@ -915,6 +1056,14 @@ exports.deleteDelivery = async (req, res) => {
             message: 'Delivery deleted successfully'
         });
     } catch (error) {
+        if (transaction && !transaction.finished) {
+            try {
+                await transaction.rollback();
+            } catch {
+                console.error('Delivery deletion rollback failed.');
+            }
+        }
+
         console.error('Delete delivery error:', error);
 
         await auditDeliveryAction(req, {

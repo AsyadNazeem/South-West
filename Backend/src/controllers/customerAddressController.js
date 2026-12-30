@@ -1,3 +1,4 @@
+const { addressError, phoneError, postalError, validSriLankanPhone } = require('../utils/sriLankanAddress');
 const { Op } = require('sequelize');
 const {
     Customer,
@@ -151,6 +152,15 @@ function validatePayload(body, partial = false) {
         ) {
             return `${field} must be a string.`;
         }
+    }
+
+    if ((!partial || body.phone !== undefined) && !validSriLankanPhone(body.phone)) {
+        return phoneError;
+    }
+
+    if (!partial || body.postal_code !== undefined) {
+        const message = postalError(body.postal_code);
+        if (message) return message;
     }
 
     const limits = {
@@ -427,7 +437,10 @@ async function getAddresses(req, res) {
 
         return res.status(200).json({
             message: 'Customer addresses retrieved successfully.',
-            data: addresses
+            data: addresses.map(address => ({
+                ...address.toJSON(),
+                validation_error: addressError(address) || null
+            }))
         });
     } catch (error) {
         return handleError(res, 'Get addresses error', error);
@@ -485,6 +498,14 @@ async function updateAddress(req, res) {
                 const error = new Error('Customer address not found.');
                 error.statusCode = 404;
                 throw error;
+            }
+
+            const message = addressError({
+                phone: payload.phone ?? address.phone,
+                postal_code: payload.postal_code ?? address.postal_code
+            });
+            if (message) {
+                throw Object.assign(new Error(message), { statusCode: 400 });
             }
 
             const districtId =

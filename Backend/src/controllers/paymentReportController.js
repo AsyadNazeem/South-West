@@ -43,7 +43,11 @@ async function exportReport(req, res, service, name, columns) {
             fgColor: { argb: 'FF17365D' }
         };
 
-        for (const row of report.rows || []) {
+        const exportRows = Array.isArray(report.rows)
+            ? report.rows
+            : report.totals ? [report.totals] : [];
+
+        for (const row of exportRows) {
             sheet.addRow(columns.map(column => row[column.key] ?? ''));
         }
 
@@ -60,6 +64,56 @@ async function exportReport(req, res, service, name, columns) {
 
         if (report.note) {
             sheet.addRow(['Note', report.note]);
+        }
+
+        if (report.verifiedGatewayCollections) {
+            const gateway = report.verifiedGatewayCollections;
+            const financial = workbook.addWorksheet(
+                'Gateway Financials'
+            );
+
+            financial.columns = [
+                { width: 38 },
+                { width: 85 }
+            ];
+
+            financial.addRow(['Metric', 'Value']);
+            financial.getRow(1).font = { bold: true };
+            financial.views = [
+                { state: 'frozen', ySplit: 1 }
+            ];
+
+            financial.addRow([
+                'Reporting scope',
+                gateway.reportingScope
+            ]);
+
+            financial.addRow([
+                'Available',
+                gateway.available ? 'Yes' : 'No'
+            ]);
+
+            if (gateway.available) {
+                for (const [label, key] of [
+                    ['Consistent payment records', 'verifiedPaymentCount'],
+                    ['Inconsistent scoped records', 'reconciliationCount'],
+                    ['Gross collections (LKR)', 'grossCollectedAmount'],
+                    ['Completed refunds (LKR)', 'completedRefundAmount'],
+                    ['Reserved refunds (LKR)', 'reservedRefundAmount'],
+                    ['Net collections (LKR)', 'netCollectedAmount'],
+                    ['Date basis', 'dateBasis'],
+                    ['Refund basis', 'refundBasis'],
+                    ['Verification basis', 'verificationBasis'],
+                    ['Note', 'note']
+                ]) {
+                    financial.addRow([label, gateway[key]]);
+                }
+            } else {
+                financial.addRow([
+                    'Unavailable reason',
+                    gateway.reason
+                ]);
+            }
         }
 
         res.setHeader(

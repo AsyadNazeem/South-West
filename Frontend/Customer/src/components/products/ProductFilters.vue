@@ -16,6 +16,8 @@ const filters = defineModel('filters', {
 const props = defineProps({
   minAvailablePrice: { type: Number, default: 0 },
   maxAvailablePrice: { type: Number, default: 100000 },
+  priceStep: { type: Number, default: 100 },
+  showApply: { type: Boolean, default: false },
   brands: { type: Array, default: () => [] },
   warrantyOptions: { type: Array, default: () => [] },
   colors: { type: Array, default: () => [] },
@@ -33,16 +35,16 @@ const panelOpen = ref(false)
 const ratings = [5, 4, 3, 2, 1]
 
 const priceMin = computed(() => Number(props.minAvailablePrice))
-const priceMax = computed(() => Math.max(Number(props.maxAvailablePrice), priceMin.value + 1))
+const priceMax = computed(() => Math.max(Number(props.maxAvailablePrice), priceMin.value))
 
 const minPrice = computed(() => Number(filters.value.minPrice ?? priceMin.value))
 const maxPrice = computed(() => Number(filters.value.maxPrice ?? priceMax.value))
 
 const lowerPercent = computed(() =>
-    ((minPrice.value - priceMin.value) / (priceMax.value - priceMin.value)) * 100,
+    ((minPrice.value - priceMin.value) / (priceMax.value - priceMin.value || 1)) * 100,
 )
 const upperPercent = computed(() =>
-    ((maxPrice.value - priceMin.value) / (priceMax.value - priceMin.value)) * 100,
+    ((maxPrice.value - priceMin.value) / (priceMax.value - priceMin.value || 1)) * 100,
 )
 
 // Number of active filters, shown as a badge on the mobile toggle bar.
@@ -162,7 +164,8 @@ function formatPrice(value) {
               type="range"
               :min="priceMin"
               :max="priceMax"
-              :step="100"
+              :step="priceStep"
+              :disabled="priceMin === priceMax"
               :value="minPrice"
               aria-label="Minimum price"
               @input="updateMinPrice($event.target.value)"
@@ -172,7 +175,8 @@ function formatPrice(value) {
               type="range"
               :min="priceMin"
               :max="priceMax"
-              :step="100"
+              :step="priceStep"
+              :disabled="priceMin === priceMax"
               :value="maxPrice"
               aria-label="Maximum price"
               @input="updateMaxPrice($event.target.value)"
@@ -182,27 +186,6 @@ function formatPrice(value) {
         <button type="button" class="text-link apply" @click="emit('apply')">
           Apply price
         </button>
-      </section>
-
-      <!-- Rating -->
-      <section class="group">
-        <h3>Customer rating</h3>
-        <ul class="options">
-          <li v-for="rating in ratings" :key="rating">
-            <label class="option" :class="{ selected: Number(filters.minRating) === rating }">
-              <input
-                  type="radio"
-                  name="minimum-rating"
-                  :checked="Number(filters.minRating) === rating"
-                  @click="selectRating(rating)"
-              />
-              <span class="stars" aria-hidden="true">
-                {{ '★'.repeat(rating) }}{{ '☆'.repeat(5 - rating) }}
-              </span>
-              <span>& up</span>
-            </label>
-          </li>
-        </ul>
       </section>
 
       <!-- Brand -->
@@ -297,6 +280,12 @@ function formatPrice(value) {
           </li>
         </ul>
       </section>
+      <button
+        v-if="showApply"
+        type="button"
+        class="apply-all-filters"
+        @click="emit('apply')"
+      >Apply filters</button>
     </div>
   </aside>
 </template>
@@ -657,4 +646,26 @@ function formatPrice(value) {
     transition: none;
   }
 }
+
+/* Final storefront polish */
+.apply-all-filters {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  margin-top: 12px;
+  border: 1px solid var(--color-primary);
+  border-radius: 8px;
+  background: var(--color-primary);
+  color: var(--color-on-primary, #fff);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+.apply-all-filters:hover { background: var(--color-primary-hover, var(--color-primary)); }
+.apply-all-filters:focus-visible {
+  outline: 2px solid var(--color-focus-outline, var(--color-primary));
+  outline-offset: 3px;
+}
+
 </style>

@@ -1,13 +1,16 @@
 <script setup>
-import { isPaymentMethodEnabled } from '../config/paymentAvailability.js'
+import { getColorHex, getColorSwatchStyle } from '@/utils/colorSwatch'
+
+import { codOffer, priceCents } from '../utils/codOffer.js'
+import { addGuestCartItem } from '../utils/guestCartSession.js'
 
 import { buildVariantChoices, choiceColors, chooseOption, isColorKey, normalizeAttributes, variantColors } from '@/utils/variantSelection.js'
-import { selectDefaultVariant } from '@/utils/productOffer.js'
+import { resolveVariantSelection, isActiveVariant } from '@/utils/variantUrl.js'
 import {
   getResponsiveImageSrcSet,
   getResponsiveImageUrl,
 } from '@/utils/mediaUrl'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/services/api'
 import DOMPurify from 'dompurify'
@@ -15,12 +18,14 @@ import { formatMeasure, formatAttributeLabel } from '@/utils/measure.js'
 import VariantSelector from '@/components/VariantSelector.vue'
 import SimilarProducts from '@/components/products/SimilarProducts.vue'
 import { setPageMeta } from '@/composables/usePageMeta'
-import { trackAddToCart, trackProductView } from '@/services/analytics'
+import { metaProductItem, trackAddToCart, trackMetaCommerce, trackProductView } from '@/services/analytics'
 import { breadcrumbSchema, productSchema, setStructuredData } from '@/utils/structuredData'
 import { productMetadata, productPathFor, productPublicId, isDefinitiveProductAbsence, isProductRouteIndexable } from '@/utils/productSeo'
 import { readStaticProductData } from '@/utils/staticProductData'
 import { getWhatsAppLink } from '@/utils/whatsapp'
 
+const props = defineProps({ comboProduct: Object, comboVariantId: String, comboQuantity: Number })
+const comboMode = computed(() => Boolean(props.comboProduct))
 const route = useRoute()
 const router = useRouter()
 
@@ -58,6 +63,8 @@ const ZOOM_PANE_RATIO = 1.5 // pane width / height (landscape)
 const zoomPoint = ref({ x: 0.5, y: 0.5 })
 const mainImageRef = ref(null)
 const selectedVariantId = ref('')
+const invalidVariantRequest = ref(false)
+const variantNavigationPending = ref(false)
 const selectedColor = ref('')
 const quantity = ref(1)
 const addingToCart = ref(false)
@@ -204,17 +211,165 @@ const reviewRatingFilter = ref('all')
 
 const isGuestReviewer = ref(!sessionStorage.getItem('customerToken'))
 
+const reviewInvitationToken = ref('')
+const reviewInvitationError = ref('')
+let reviewInvitationPath = ''
+
+function handleReviewInvitationHashChange() {
+  const fragment = new URLSearchParams(
+    window.location.hash.slice(1)
+  )
+
+  if (!fragment.has('review-token')) return
+
+  captureReviewInvitation()
+  loadReviewEligibility()
+}
+
+function captureReviewInvitation() {
+  const fragment = new URLSearchParams(
+    window.location.hash.slice(1)
+  )
+
+  if (!fragment.has('review-token')) return
+
+  reviewInvitationToken.value =
+    fragment.get('review-token') || 'invalid'
+
+  reviewInvitationPath = route.path
+
+  window.history.replaceState(
+    window.history.state,
+    '',
+    window.location.pathname + window.location.search
+  )
+}
+
+const reviewEligibility = ref('loading')
+let reviewEligibilityRequest = 0
+
+const canSubmitProductReview = computed(
+  () => [
+    'verified_purchase',
+    'verified_invitation'
+  ].includes(reviewEligibility.value)
+)
+
+async function loadReviewEligibility() {
+  const requestId = ++reviewEligibilityRequest
+  const itemId = product.value?.id
+
+  reviewEligibility.value = 'loading'
+
+  if (!itemId) return
+
+  captureReviewInvitation()
+
+  if (reviewInvitationToken.value) {
+    reviewInvitationError.value = ''
+
+    try {
+      const response = await api.post(
+        '/customer-reviews/invitation/validate',
+        { token: reviewInvitationToken.value }
+      )
+
+      if (requestId !== reviewEligibilityRequest) return
+      if (String(product.value?.id) !== String(itemId)) return
+
+      const result = response.data?.data
+
+      if (
+        result?.is_verified_purchase !== true ||
+        String(result?.item_id) !== String(itemId)
+      ) {
+        reviewEligibility.value = 'invalid_invitation'
+        reviewInvitationError.value =
+          'This invitation does not belong to this product.'
+        return
+      }
+
+      isGuestReviewer.value =
+        result.is_guest_purchase === true
+
+      reviewEligibility.value = 'verified_invitation'
+
+    } catch (err) {
+      if (requestId !== reviewEligibilityRequest) return
+
+      reviewEligibility.value = 'invalid_invitation'
+      reviewInvitationError.value =
+        err.response?.data?.message ||
+        'Unable to validate your review invitation.'
+    } finally {
+      if (requestId === reviewEligibilityRequest) {
+        requestAnimationFrame(scrollToReviewForm)
+      }
+    }
+
+    return
+  }
+
+  if (!sessionStorage.getItem('customerToken')) {
+    reviewEligibility.value = 'authentication_required'
+    return
+  }
+
+  try {
+    const response = await api.get(
+      `/customer-reviews/products/${itemId}/eligibility`
+    )
+
+    if (requestId !== reviewEligibilityRequest) return
+    if (String(product.value?.id) !== String(itemId)) return
+
+    const result = response.data?.data
+
+    if (
+      result?.eligible === true &&
+      result?.reason === 'verified_purchase'
+    ) {
+      reviewEligibility.value = 'verified_purchase'
+    } else if (
+      ['authentication_required',
+       'already_reviewed',
+       'purchase_required'].includes(result?.reason)
+    ) {
+      reviewEligibility.value = result.reason
+    } else {
+      reviewEligibility.value = 'error'
+    }
+  } catch {
+    if (requestId === reviewEligibilityRequest) {
+      reviewEligibility.value = 'error'
+    }
+  }
+}
+
 function refreshReviewAuthState() {
   isGuestReviewer.value = !sessionStorage.getItem('customerToken')
+  reviewSubmitted.value = false
+  reviewMessage.value = ''
+  reviewSubmitError.value = ''
+  reviewTitle.value = ''
+  reviewText.value = ''
+  guestReviewName.value = ''
+  clearReviewImages()
+  loadReviewEligibility()
 }
 
 onMounted(() => {
   window.addEventListener('customer-auth-changed', refreshReviewAuthState)
+  window.addEventListener('hashchange', handleReviewInvitationHashChange)
+  handleReviewInvitationHashChange()
   window.addEventListener('keydown', handleReviewLightboxKeydown)
 })
 
 onUnmounted(() => {
   window.removeEventListener('customer-auth-changed', refreshReviewAuthState)
+  window.removeEventListener('hashchange', handleReviewInvitationHashChange)
+  reviewEligibilityRequest++
+  reviewInvitationToken.value = ''
   window.removeEventListener('keydown', handleReviewLightboxKeydown)
   clearReviewImages()
 })
@@ -310,7 +465,7 @@ const variants = computed(() => {
   const list = product.value?.variants
   if (!Array.isArray(list)) return []
 
-  return list.filter(variant => variant.is_active !== false)
+  return list.filter(isActiveVariant)
 })
 
 const selectedVariant = computed(() =>
@@ -406,6 +561,7 @@ async function toggleWishlist() {
         item_id: product.value.id
       })
 
+      trackMetaCommerce('AddToWishlist', [metaProductItem(product.value, 1, price.value, selectedVariant.value)])
       wishlisted.value = true
       wishlistMessage.value = 'Added to your wishlist.'
     }
@@ -428,6 +584,14 @@ async function toggleWishlist() {
 }
 
 async function submitProductReview() {
+  if (submittingReview.value) return
+
+  if (!canSubmitProductReview.value) {
+    reviewSubmitError.value =
+      'Only verified purchasers can submit reviews.'
+    return
+  }
+
   reviewMessage.value = ''
   reviewSubmitError.value = ''
 
@@ -462,7 +626,7 @@ async function submitProductReview() {
 
     payload.append('display_name', String(displayReviewName.value))
 
-    if (!customerToken && displayReviewName.value) {
+    if (isGuestReviewer.value && displayReviewName.value) {
       payload.append('guest_name', guestReviewName.value.trim())
     }
 
@@ -470,7 +634,18 @@ async function submitProductReview() {
       payload.append('images', image.file)
     })
 
-    const response = await api.post('/customer-reviews', payload, {
+    const invitationMode =
+      reviewEligibility.value === 'verified_invitation'
+
+    if (invitationMode) {
+      payload.append('token', reviewInvitationToken.value)
+    }
+
+    const endpoint = invitationMode
+      ? '/customer-reviews/invitation/submit'
+      : '/customer-reviews'
+
+    const response = await api.post(endpoint, payload, {
       headers: {
         'Content-Type': 'multipart/form-data'
       }
@@ -481,13 +656,20 @@ async function submitProductReview() {
       'Your review was submitted for approval.'
 
     reviewSubmitted.value = true
+    reviewInvitationToken.value = ''
+    reviewInvitationError.value = ''
+    reviewEligibilityRequest++
+    reviewEligibility.value = 'already_reviewed'
     reviewTitle.value = ''
     reviewText.value = ''
     displayReviewName.value = true
     guestReviewName.value = ''
     clearReviewImages()
   } catch (err) {
-    console.error('[REVIEW] Submission failed:', err)
+    console.error(
+      '[REVIEW] Submission failed:',
+      err.response?.status || 'network error'
+    )
     reviewSubmitError.value =
       err.response?.data?.message ||
       'Unable to submit your review. Please try again.'
@@ -512,34 +694,7 @@ function formatReviewDate(value) {
 
 
 
-function getColorHex(name, suppliedHex = '') {
-  if (suppliedHex) {
-    const hex = String(suppliedHex).startsWith('#')
-      ? String(suppliedHex)
-      : `#${suppliedHex}`
 
-    if (/^#[0-9a-f]{3,8}$/i.test(hex)) return hex
-  }
-
-  const colors = {
-    black: '#171717',
-    white: '#ffffff',
-    red: '#e53935',
-    blue: '#2563eb',
-    green: '#16a34a',
-    yellow: '#facc15',
-    orange: '#f97316',
-    purple: '#9333ea',
-    pink: '#ec4899',
-    grey: '#9ca3af',
-    gray: '#9ca3af',
-    silver: '#c0c0c0',
-    gold: '#d4af37',
-    brown: '#854d0e'
-  }
-
-  return colors[String(name || '').trim().toLowerCase()] || '#e5e7eb'
-}
 
 const picker = computed(() => buildVariantChoices(variants.value, product.value?.preferred_attributes))
 const selectedVariantChoice = computed(() => picker.value.choices.find(choice =>
@@ -575,43 +730,15 @@ function selectVariantChoice(key) {
   const choice = picker.value.choices.find(group => group.key === key)
   const option = chooseOption(choice, selectedColor.value)
   if (!option) return
-  selectedVariantId.value = option.id
-  const matching = option.colors.find(color => color.name.toLowerCase() === selectedColor.value.toLowerCase())
-  selectedColor.value = (matching || option.colors[0]).name
+  return navigateToVariant(option.id)
 }
 
 function selectAvailableColor(color) {
   if (!color.available) return
-  selectedColor.value = color.name
-  selectedVariantId.value = color.id
+  return navigateToVariant(color.id)
 }
 
-function getColorSwatchStyle(color) {
-  const parts = Array.isArray(color.parts) && color.parts.length
-    ? color.parts
-    : String(color.name || '')
-        .split(/\s*[+,/]\s*/)
-        .filter(Boolean)
-        .map(name => ({ name, hex: '' }))
 
-  if (parts.length > 1) {
-    const stops = parts.map((part, index) => {
-      const hex = getColorHex(part.name, part.hex)
-      const start = index * 100 / parts.length
-      const end = (index + 1) * 100 / parts.length
-
-      return `${hex} ${start}% ${end}%`
-    })
-
-    return {
-      background: `linear-gradient(90deg, ${stops.join(', ')})`
-    }
-  }
-
-  return {
-    backgroundColor: getColorHex(color.name, color.hex)
-  }
-}
 
 const selectedColour = computed(() => {
   if (selectedVariant.value) {
@@ -647,39 +774,31 @@ const displayedSku = computed(() =>
 // Payment method prices
 // --------------------------------------------------
 
+const selectedOffer = computed(() => invalidVariantRequest.value ? null : codOffer(selectedVariant.value))
 const paymentPrices = computed(() => {
-  const data =
-    (selectedVariant.value
-      ? selectedVariant.value.payment_prices || selectedVariant.value.paymentPrices
-      : product.value?.payment_prices) || {}
+  if (!selectedOffer.value) return []
 
-  const getPrice = (...keys) => {
-    for (const key of keys) {
-      const value = data[key]
+  const options = [{
+    id: 'cash',
+    label: 'CASH PRICE',
+    price: selectedOffer.value.price,
+    type: 'cash'
+  }]
 
-      if (value !== null && value !== undefined && value !== '') {
-        const parsed = Number(value)
-        if (Number.isFinite(parsed) && parsed > 0) return parsed
-      }
-    }
+  const cardCents = priceCents(
+    selectedVariant.value?.payment_prices?.card
+  )
 
-    return null
+  if (cardCents !== null && cardCents > 0) {
+    options.push({
+      id: 'card',
+      label: 'CARD PRICE',
+      price: cardCents / 100,
+      type: 'card'
+    })
   }
 
-  const cash = getPrice('cash', 'cash_price', 'cashPrice')
-  const card = getPrice('card', 'card_price', 'cardPrice')
-  const koko = getPrice('koko', 'koko_price', 'kokoPrice')
-  const mintpay = getPrice('mintpay', 'mintpay_price', 'mintPayPrice')
-
-  return [
-    { id: 'cash', label: 'CASH PRICE', price: cash, type: 'cash' },
-    { id: 'card', label: 'CARD PAYMENTS', price: card, type: 'card' },
-    { id: 'koko', label: 'KOKO', price: koko, type: 'koko' },
-    { id: 'mintpay', label: 'MINTPAY', price: mintpay, type: 'mintpay' }
-  ].filter(option =>
-    isPaymentMethodEnabled(option.id) &&
-    option.price !== null
-  )
+  return options
 })
 
 // --------------------------------------------------
@@ -702,33 +821,8 @@ function numberFrom(object, keys, fallback = 0) {
   return fallback
 }
 
-const price = computed(() => {
-  const variant = selectedVariant.value
-
-  if (variant) {
-    return numberFrom(
-      variant,
-      ['selling_price', 'price', 'unit_price', 'sale_price'],
-      0
-    )
-  }
-
-  return numberFrom(
-    product.value,
-    ['price', 'selling_price'],
-    0
-  )
-})
-
-const comparePrice = computed(() => {
-  const source = selectedVariant.value || product.value
-
-  return numberFrom(
-    source,
-    ['compare_at_price', 'original_price', 'mrp'],
-    0
-  )
-})
+const price = computed(() => selectedOffer.value?.price ?? null)
+const comparePrice = computed(() => selectedOffer.value?.original ?? null)
 
 const discount = computed(() =>
   comparePrice.value > price.value && price.value > 0
@@ -737,6 +831,7 @@ const discount = computed(() =>
 )
 
 const availableQuantity = computed(() => {
+  if (comboMode.value) return props.comboQuantity || 0
   const source = selectedVariant.value || product.value
 
   const stock = numberFrom(
@@ -754,6 +849,7 @@ const availableQuantity = computed(() => {
 })
 
 const inStock = computed(() => {
+  if (comboMode.value) return availableQuantity.value > 0
   if (usingStaticProductData.value) return false
 
   const source = selectedVariant.value || product.value
@@ -786,8 +882,21 @@ const rating = computed(() => averageReviewRating.value)
 const reviewCount = computed(() => approvedReviewCount.value)
 
 
+const manufacturerBrandUnknown = computed(() =>
+  !comboMode.value &&
+  selectedVariant.value?.manufacturer_brand_unknown === true
+)
+
+const displayedDescription = computed(() =>
+  (!comboMode.value
+    ? selectedVariant.value?.variant_description
+    : null) ||
+  product.value?.description ||
+  ''
+)
+
 const safeDescription = computed(() =>
-  DOMPurify.sanitize(product.value?.description || '', {
+  DOMPurify.sanitize(displayedDescription.value, {
     ALLOWED_TAGS: [
       'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's',
       'h1', 'h2', 'h3', 'h4',
@@ -878,9 +987,58 @@ const images = computed(() => {
   return galleryImages
 })
 
-const currentImage = computed(() =>
-  images.value[selectedImage.value] || images.value[0] || null
+const mediaItems = computed(() => [
+  ...images.value.map(image => ({ ...image, type: 'image' })),
+  ...(!comboMode.value && product.value?.video?.url
+    ? [{
+        type: 'video',
+        url: product.value.video.url,
+        mime_type: product.value.video.mime_type || 'video/webm'
+      }]
+    : [])
+])
+
+const currentMedia = computed(() =>
+  mediaItems.value[selectedImage.value] || mediaItems.value[0] || null
 )
+
+const currentImage = computed(() =>
+  currentMedia.value?.type === 'image' ? currentMedia.value : null
+)
+
+const videoThumbnailUrls = ref({})
+const mainVideoRef = ref(null)
+
+function prepareVideoThumbnail(event, url) {
+  const video = event.currentTarget
+  if (!video || videoThumbnailUrls.value[url]) return
+  if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return
+
+  // Capture one decoded frame only. Never play the thumbnail video.
+  captureVideoThumbnail(event, url)
+}
+
+function captureVideoThumbnail(event, url) {
+  const video = event.currentTarget
+  if (!video || videoThumbnailUrls.value[url]) return
+  if (!video.videoWidth || !video.videoHeight) return
+
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = video.videoWidth
+    canvas.height = video.videoHeight
+    const context = canvas.getContext('2d')
+    if (!context) return
+
+    context.drawImage(video, 0, 0, canvas.width, canvas.height)
+    videoThumbnailUrls.value = {
+      ...videoThumbnailUrls.value,
+      [url]: canvas.toDataURL('image/jpeg', 0.82)
+    }
+  } catch (error) {
+    console.warn('Could not generate product video thumbnail:', error)
+  }
+}
 
 function formatPrice(value) {
   return `Rs. ${Number(value).toLocaleString('en-LK', {
@@ -891,18 +1049,37 @@ function formatPrice(value) {
 function selectImage(index) {
   selectedImage.value = index
   imageZoomActive.value = false
+
+  const selectedMedia = mediaItems.value[index]
+  if (selectedMedia?.type === 'video') {
+    nextTick(() => {
+      const player = mainVideoRef.value
+      if (!player) return
+
+      player.muted = true
+      player.defaultMuted = true
+      player.playsInline = true
+
+      const playback = player.play()
+      if (playback && typeof playback.catch === 'function') {
+        playback.catch(error => {
+          console.warn('Product video autoplay was blocked:', error)
+        })
+      }
+    })
+  }
 }
 
 function previousImage() {
-  if (images.value.length < 2) return
+  if (mediaItems.value.length < 2) return
   resetImageZoom()
-  selectImage((selectedImage.value - 1 + images.value.length) % images.value.length)
+  selectImage((selectedImage.value - 1 + mediaItems.value.length) % mediaItems.value.length)
 }
 
 function nextImage() {
-  if (images.value.length < 2) return
+  if (mediaItems.value.length < 2) return
   resetImageZoom()
-  selectImage((selectedImage.value + 1) % images.value.length)
+  selectImage((selectedImage.value + 1) % mediaItems.value.length)
 }
 
 function isInsideMainImage(event) {
@@ -984,10 +1161,74 @@ function getProductList(payload) {
   return null
 }
 
-function chooseDefaultVariant(item) {
-  const variant = selectDefaultVariant(item?.variants)
+function applyRouteVariant(item) {
+  const { variant, invalid } = resolveVariantSelection(item?.variants, route.query.variant)
+  invalidVariantRequest.value = invalid
   selectedVariantId.value = variant ? String(variant.id) : ''
   selectedColor.value = variantColors(variant)[0]?.name || ''
+}
+
+async function navigateToVariant(id) {
+  if (variantNavigationPending.value || addingToCart.value || buyNowLoading.value ||
+      !product.value || productPathFor(product.value) !== route.path) return
+  if (route.query.variant === id) return
+  variantNavigationPending.value = true
+  try {
+    await router.push({ path: route.path, query: { ...route.query, variant: id }, hash: route.hash })
+  } catch {
+    cartError.value = 'Unable to change the selected variant. Please try again.'
+  } finally {
+    variantNavigationPending.value = false
+  }
+}
+
+const verifiedVariantImage = computed(() => {
+  if (comboMode.value || usingStaticProductData.value ||
+      invalidVariantRequest.value) return null
+
+  const imageId = selectedVariant.value?.verified_image_id
+
+  if (imageId == null) return null
+
+  return images.value.find(image =>
+    image.id != null &&
+    String(image.id) === String(imageId)
+  ) || null
+})
+
+function selectVerifiedVariantImage() {
+  if (comboMode.value) return
+
+  const verified = verifiedVariantImage.value
+
+  const index = verified
+    ? images.value.findIndex(image =>
+        image.resolvedUrl === verified.resolvedUrl
+      )
+    : 0
+
+  selectImage(Math.max(0, index))
+  resetImageZoom()
+}
+
+function refreshSelectedProductSchema() {
+  if (!product.value || productPathFor(product.value) !== route.path) return
+  if (invalidVariantRequest.value) {
+    setStructuredData('product', null)
+    return
+  }
+  // A static fallback cannot confirm live variant price or stock.
+  if (usingStaticProductData.value) {
+    if (route.query.variant !== undefined) setStructuredData('product', null)
+    return
+  }
+  const image = verifiedVariantImage.value?.resolvedUrl ||
+    getResponsiveImageUrl(
+      product.value.image ||
+      product.value.image_url ||
+      product.value.images?.[0]
+    )
+  setStructuredData('product', productSchema(product.value, route.path, image, selectedVariant.value))
 }
 
 function onVariantChange() {
@@ -1015,6 +1256,9 @@ function markProductUnavailable() {
 
 async function loadProduct() {
   const requestId = ++latestProductLoadId
+  let allowSnapshot = true
+  let loadingVariants = false
+  let verifiedParent = null
   const productSlug = String(route.params.productSlug || '')
   const publicId = productPublicId(productSlug)
 
@@ -1031,6 +1275,7 @@ async function loadProduct() {
   selectedImage.value = 0
   selectedVariantId.value = ''
   selectedColor.value = ''
+  invalidVariantRequest.value = false
   quantity.value = 1
 
   try {
@@ -1056,23 +1301,28 @@ const found = publicId
     )
   : null
 
-    if (isDefinitiveProductAbsence({ productFound: Boolean(found) })) {
+    const productPath = found && productPathFor(found)
+    if (!productPath || route.path !== productPath) {
+      allowSnapshot = false
+      const { data } = await api.get('/store/products/resolve/' + encodeURIComponent(productSlug))
+      if (requestId !== latestProductLoadId) return
+      if (data?.status === 301 && typeof data.path === 'string' &&
+          /^\/product\/[a-z0-9-]+$/i.test(data.path) && productPublicId(data.path) && data.path !== route.path) {
+        const query = { ...route.query }
+        if (productPublicId(data.path)?.toLowerCase() !== publicId?.toLowerCase()) delete query.variant
+        await router.replace({path:data.path, query, hash:route.hash})
+        return
+      }
+      if (data?.status !== 404 && data?.status !== 410) throw new Error('The product URL is temporarily unavailable.')
       markProductUnavailable()
-      error.value =
+      error.value = data?.status === 410 ? 'This product has been permanently retired.' :
         'This product could not be found or is no longer available.'
       return
     }
-    
-
-    const productPath = productPathFor(found)
-    if (!productPath) throw new Error('The product URL is temporarily unavailable.')
-    if (route.path !== productPath) {
-      await router.replace({ path: productPath, query: route.query, hash: route.hash })
-      // A changed slug starts a fresh load via the route watcher.
-      if (String(route.params.productSlug) !== productSlug) return
-    }
 
     // Load variants. Their colour is already included in this response.
+    verifiedParent = found
+    loadingVariants = true
     const variantsResponse = await api.get(
       `/store/products/${found.id}/variants`
     )
@@ -1085,6 +1335,7 @@ const found = publicId
       throw new Error('Unexpected response when loading product variants.')
     }
 
+    loadingVariants = false
     // IMPORTANT:
     // Do not request the colour endpoint again here.
     // Doing so can overwrite a valid colour with null.
@@ -1097,24 +1348,14 @@ const found = publicId
     }
 
 const seoName = product.value.item_name || product.value.name || product.value.product_name || 'Product'
-const productImage = getResponsiveImageUrl(product.value.image || product.value.image_url || product.value.images?.[0])
 setPageMeta({
   ...productMetadata(product.value),
   index: isProductRouteIndexable(route.query),
 })
 
-// Select the default variant before generating Product structured data.
-chooseDefaultVariant(product.value)
-
-setStructuredData(
-  'product',
-  productSchema(
-    product.value,
-    productPath,
-    productImage,
-    selectedVariant.value
-  )
-)
+// Resolve the current URL after the asynchronous variant request.
+applyRouteVariant(product.value)
+refreshSelectedProductSchema()
 
 setStructuredData(
   'breadcrumb',
@@ -1125,7 +1366,7 @@ setStructuredData(
   ])
 )
 
-trackProductView(product.value, price.value)
+if (selectedOffer.value) trackProductView(product.value, price.value, selectedVariant.value)
 
 reviews.value = []
 averageReviewRating.value = null
@@ -1140,6 +1381,7 @@ closeReviewImage()
 await Promise.all([
   loadWishlistStatus(),
   loadProductReviews(),
+  loadReviewEligibility(),
 ])
   } catch (err) {
     if (requestId !== latestProductLoadId) return
@@ -1148,10 +1390,12 @@ await Promise.all([
     // A 404 is authoritative absence. Network errors, timeouts, rate limits,
     // forbidden responses and server failures are transient and must not turn
     // an otherwise valid, statically generated product page into noindex.
-    if (isDefinitiveProductAbsence({ responseStatus: err.response?.status })) {
+    if (!loadingVariants && isDefinitiveProductAbsence({ responseStatus: err.response?.status })) {
       markProductUnavailable()
     } else {
-      const staticProduct = readStaticProductData(publicId)
+      const saved = allowSnapshot && readStaticProductData(publicId)
+      const staticProduct = (saved && productPathFor(saved) === route.path && saved) ||
+        (loadingVariants && { ...verifiedParent, variants: [] })
 
       if (staticProduct) {
         // Static fallback data cannot guarantee a current NEW label status.
@@ -1161,7 +1405,8 @@ await Promise.all([
           is_new: false,
         }
         usingStaticProductData.value = true
-        chooseDefaultVariant(staticProduct)
+        applyRouteVariant(staticProduct)
+        refreshSelectedProductSchema()
         const fallbackPath = productPathFor(staticProduct)
         if (fallbackPath && !document.head.querySelector('link[rel="canonical"]')) {
           setPageMeta({
@@ -1204,6 +1449,7 @@ function increaseQuantity() {
 }
 
 async function addToCart() {
+  if (variantNavigationPending.value) return
   cartMessage.value = ''
   cartError.value = ''
 
@@ -1212,7 +1458,7 @@ async function addToCart() {
     return
   }
 
-  if (selectedVariant.value && !(price.value > 0)) {
+  if (!(price.value > 0)) {
     cartError.value = 'This variant does not have a valid price yet.'
     return
   }
@@ -1244,30 +1490,10 @@ async function addToCart() {
     if (customerToken) {
       await api.post('/customer-cart/items', payload)
     } else {
-      let guestToken = sessionStorage.getItem('guestCheckoutToken')
-
-      const headers = guestToken
-        ? { 'x-guest-checkout-token': guestToken }
-        : {}
-
-      if (guestToken) {
-        await api.post('/guest-checkout/session/items', payload, {
-          headers
-        })
-      } else {
-        const response = await api.post('/guest-checkout/session', payload)
-
-        guestToken = response?.data?.token
-
-        if (!/^[a-f0-9]{64}$/i.test(guestToken || '')) {
-          throw new Error('Unable to start your guest cart. Please try again.')
-        }
-
-        sessionStorage.setItem('guestCheckoutToken', guestToken)
-      }
+      await addGuestCartItem(api, payload, sessionStorage)
     }
 
-    trackAddToCart(product.value, quantity.value, price.value)
+    trackAddToCart(product.value, quantity.value, price.value, selectedVariant.value)
 
     const variantDescription = selectedVariant.value
       ? ` (${selectedVariant.value.variant_name || displayedSku.value})`
@@ -1289,7 +1515,7 @@ async function addToCart() {
 
 
 async function buyNow() {
-  if (buyNowLoading.value || addingToCart.value) return
+  if (buyNowLoading.value || addingToCart.value || variantNavigationPending.value) return
   cartMessage.value = ''
   cartError.value = ''
 
@@ -1430,7 +1656,46 @@ onUnmounted(unlockPageScroll)
 
 watch(selectedVariantId, onVariantChange)
 
-watch(() => route.params.productSlug, loadProduct)
+watch(
+  () => [
+    product.value?.public_id,
+    selectedVariantId.value,
+    verifiedVariantImage.value?.resolvedUrl
+  ],
+  selectVerifiedVariantImage
+)
+watch(() => [product.value?.public_id, selectedVariant.value?.id, price.value], ([id, variant, amount], [priorId, priorVariant]) => {
+  if (!props.comboProduct && !usingStaticProductData.value && id === priorId && variant && variant !== priorVariant && amount !== null) {
+    trackMetaCommerce('ViewContent', [metaProductItem(product.value, 1, amount, selectedVariant.value)])
+  }
+})
+
+watch(() => route.params.productSlug, () => {
+  if (comboMode.value) return
+  if (reviewInvitationPath !== route.path) {
+    reviewInvitationToken.value = ''
+    reviewInvitationError.value = ''
+    reviewInvitationPath = ''
+  }
+
+  reviewSubmitted.value = false
+  reviewMessage.value = ''
+  reviewSubmitError.value = ''
+  reviewTitle.value = ''
+  reviewText.value = ''
+  guestReviewName.value = ''
+  clearReviewImages()
+
+  reviewEligibilityRequest++
+  reviewEligibility.value = 'loading'
+  loadProduct()
+})
+
+watch(() => route.query.variant, () => {
+  if (!product.value || productPathFor(product.value) !== route.path) return
+  applyRouteVariant(product.value)
+  refreshSelectedProductSchema()
+})
 
 onMounted(() => {
   window.addEventListener('pointermove', handleWindowPointerMove, { passive: true })
@@ -1442,19 +1707,36 @@ onUnmounted(() => {
   window.removeEventListener('blur', resetImageZoom)
 })
 
-onMounted(loadProduct)
+watch(() => [props.comboProduct, props.comboVariantId], () => {
+  if (!comboMode.value) return
+  const item = props.comboProduct
+  const variant = item.variants.find(v => v.id === props.comboVariantId)
+  const warranty = item.warranty
+  const warrantyDuration = [warranty?.duration_value, warranty?.duration_unit].filter(Boolean).join(' ')
+  product.value = { ...item, warranty: [warranty?.name, warrantyDuration].filter(Boolean).join(' · '),
+    image: variant?.image || item.image,
+    variants: item.variants.map(v => ({ ...v, is_active: true })) }
+  selectedVariantId.value = props.comboVariantId || ''
+  selectedImage.value = 0
+  resetImageZoom()
+  loading.value = false
+}, { immediate: true })
+onMounted(() => { if (!comboMode.value) loadProduct() })
 </script>
 
 
 <template>
-  <main class="product-page">
-    <nav class="breadcrumbs" aria-label="Breadcrumb">
+  <component :is="comboMode ? 'div' : 'main'" class="product-page">
+    <slot name="progress" />
+    <template v-if="!comboMode">
+      <nav class="breadcrumbs" aria-label="Breadcrumb">
       <RouterLink to="/">Home</RouterLink>
       <span aria-hidden="true">/</span>
       <RouterLink to="/shop">Shop</RouterLink>
       <span aria-hidden="true">/</span>
       <span aria-current="page">{{ productName }}</span>
-    </nav>
+      </nav>
+    </template>
 
     <div v-if="loading" class="state-message">
       <h1 v-if="initialProductName">{{ initialProductName }}</h1>
@@ -1487,6 +1769,23 @@ onMounted(loadProduct)
               decoding="async"
             />
 
+            <video
+              v-else-if="currentMedia?.type === 'video'"
+              ref="mainVideoRef"
+              :key="currentMedia.url"
+              class="product-video-player"
+              autoplay
+              muted
+              controls
+              playsinline
+              preload="metadata"
+              :poster="videoThumbnailUrls[currentMedia.url] || undefined"
+              :aria-label="`${productName} product video`"
+            >
+              <source :src="currentMedia.url" :type="currentMedia.mime_type">
+              Your browser does not support HTML video.
+            </video>
+
 <div
   v-if="imageZoomActive && currentImage?.resolvedUrl"
   class="zoom-lens"
@@ -1494,7 +1793,7 @@ onMounted(loadProduct)
   aria-hidden="true"
 />
 
-<div v-if="!currentImage?.resolvedUrl" class="image-placeholder">
+<div v-if="!currentImage?.resolvedUrl && currentMedia?.type !== 'video'" class="image-placeholder">
   <span>SW</span>
   <p>Product image unavailable</p>
 </div>
@@ -1513,7 +1812,7 @@ onMounted(loadProduct)
 
 
            <button
-  v-if="images.length > 1"
+  v-if="mediaItems.length > 1"
   type="button"
   class="gallery-nav gallery-nav-previous"
   aria-label="Previous product image"
@@ -1523,7 +1822,7 @@ onMounted(loadProduct)
 </button>
 
 <button
-  v-if="images.length > 1"
+  v-if="mediaItems.length > 1"
   type="button"
   class="gallery-nav gallery-nav-next"
   aria-label="Next product image"
@@ -1532,7 +1831,7 @@ onMounted(loadProduct)
   &#8250;
 </button>
 
-            <span v-if="discount" class="discount-badge">
+            <span v-if="!comboMode && discount" class="discount-badge">
               -{{ discount }}%
             </span>
             <span v-if="product.is_new" class="new-product-badge">NEW</span>
@@ -1553,38 +1852,57 @@ onMounted(loadProduct)
             />
           </div>
 
-          <div v-if="images.length > 1" class="thumbnails">
+          <div v-if="mediaItems.length > 1" class="thumbnails">
             <button
-              v-for="(image, index) in images"
-              :key="image.resolvedUrl || `${image.originalUrl}-${index}`"
+              v-for="(media, index) in mediaItems"
+              :key="media.type === 'video' ? `video-${media.url}` : (media.resolvedUrl || `${media.originalUrl}-${index}`)"
               type="button"
               class="thumbnail"
-              :class="{ selected: selectedImage === index }"
-              :aria-label="`View image ${index + 1}`"
+              :class="{ selected: selectedImage === index, 'video-thumbnail': media.type === 'video' }"
+              :aria-label="media.type === 'video' ? 'Play product video' : `View product image ${index + 1}`"
               @click="selectImage(index)"
             >
               <img
-                :src="image.resolvedUrl"
-                :srcset="image.srcset || undefined"
+                v-if="media.type === 'image'"
+                :src="media.resolvedUrl"
+                :srcset="media.srcset || undefined"
                 sizes="64px"
                 :alt="`${productName} ${index + 1}`"
                 loading="lazy"
                 decoding="async"
               />
+              <span v-else class="video-thumbnail-content" aria-hidden="true">
+                <video
+                  class="video-thumbnail-source"
+                  muted
+                  playsinline
+                  preload="auto"
+                  crossorigin="anonymous"
+                  aria-hidden="true"
+                  tabindex="-1"
+                  :poster="videoThumbnailUrls[media.url] || undefined"
+                  @loadedmetadata="prepareVideoThumbnail($event, media.url)"
+                  @loadeddata="prepareVideoThumbnail($event, media.url)"
+                  @seeked="captureVideoThumbnail($event, media.url)"
+                >
+                  <source :src="media.url" :type="media.mime_type">
+                </video>
+                <span class="video-thumbnail-play">▶</span>
+              </span>
             </button>
           </div>
         </div>
 
         <div class="product-info">
 
-<p class="eyebrow">{{ product.brand || 'South West' }}</p>
+<p class="eyebrow">{{ manufacturerBrandUnknown ? 'Third-party accessory' : (product.brand || 'South West') }}</p>
 
 <div class="product-title-row">
   <h1>{{ productName }}</h1>
 
   <button
     type="button"
-    class="wishlist-heart"
+    v-if="!comboMode" class="wishlist-heart"
     :class="{ 'is-wishlisted': wishlisted }"
     :disabled="wishlistBusy"
     :aria-pressed="wishlisted"
@@ -1610,6 +1928,7 @@ onMounted(loadProduct)
       />
     </svg>
   </button>
+  <slot v-else name="combo-wishlist" />
 </div>
 
 <p
@@ -1621,7 +1940,7 @@ onMounted(loadProduct)
 </p>
 
 
-         <div class="rating-row">
+         <div v-if="!comboMode" class="rating-row">
   <span
     class="star-rating"
     :style="{ '--rating': rating || 0 }"
@@ -1643,7 +1962,7 @@ onMounted(loadProduct)
 
 
 <VariantSelector
-  v-if="variants.length > 1 && (picker.choices.length > 1 || colorsForSelectedVariant.length > 1)"
+  v-if="!comboMode && variants.length > 1 && (picker.choices.length > 1 || colorsForSelectedVariant.length > 1)"
   :label="variantSelectorLabel"
   :choices="picker.choices"
   :show-choices="picker.choices.length > 1"
@@ -1656,7 +1975,13 @@ onMounted(loadProduct)
   @select-color="selectAvailableColor"
 />
 
-<div class="payment-prices">
+<p v-if="invalidVariantRequest" class="variant-notice" role="status">
+  The requested variant is unavailable. The displayed option is selected instead.
+</p>
+
+<slot v-if="comboMode" name="combo-price" />
+<div v-else-if="!usingStaticProductData" class="payment-prices">
+    <p v-if="!selectedOffer">Pricing unavailable for this option.</p>
   <div class="payment-grid">
     <div v-if="selectedVariant && price > 0 && !paymentPrices.some(option => option.id === 'cash' && option.price === price)" class="payment-card">
       <span class="payment-label">SELLING PRICE</span>
@@ -1719,14 +2044,15 @@ onMounted(loadProduct)
   </div>
 </div>
 
-          <p class="tax-note">
+          <p v-if="!usingStaticProductData" class="tax-note">
             Price shown in Sri Lankan Rupees (LKR).
           </p>
 
           <div class="feature-list">
             <div>
               <span>Brand</span>
-              <strong>{{ product.brand || 'Not specified' }}</strong>
+              <RouterLink v-if="product.brand_path && !manufacturerBrandUnknown" :to="product.brand_path">{{ product.brand }}</RouterLink>
+              <strong v-else>{{ manufacturerBrandUnknown ? 'Not specified (third-party)' : (product.brand || 'Not specified') }}</strong>
             </div>
             <div>
               <span>Warranty</span>
@@ -1760,12 +2086,12 @@ onMounted(loadProduct)
               usingStaticProductData
                 ? 'Live price and availability are temporarily unavailable'
                 : inStock
-                ? `${availableQuantity} available online`
+                ? `${availableQuantity} ${comboMode ? 'combos remaining' : 'available online'}`
                 : 'Currently unavailable'
             }}
           </div>
 
-          <div class="purchase-row">
+          <div v-if="!comboMode" class="purchase-row">
             <span class="quantity-label">Quantity</span>
 
             <div class="quantity-control">
@@ -1787,7 +2113,7 @@ onMounted(loadProduct)
             </div>
           </div>
 
-<div class="bulk-card">
+<div v-if="!comboMode" class="bulk-card">
   <span class="bulk-icon" aria-hidden="true">
     <svg viewBox="0 0 24 24" fill="none">
       <path
@@ -1828,11 +2154,12 @@ onMounted(loadProduct)
             {{ cartError }}
           </p>
 
-          <div class="action-buttons">
+          <slot v-if="comboMode" name="combo-actions" />
+<div v-else class="action-buttons">
             <button
               type="button"
               class="buy-button"
-              :disabled="usingStaticProductData || !inStock || buyNowLoading || addingToCart"
+              :disabled="usingStaticProductData || !selectedOffer || !inStock || buyNowLoading || addingToCart || variantNavigationPending"
               @click="buyNow"
             >
               {{ buyNowLoading ? 'Starting checkout…' : 'Buy Now' }}
@@ -1841,7 +2168,7 @@ onMounted(loadProduct)
             <button
               type="button"
               class="cart-button"
-              :disabled="usingStaticProductData || !inStock || addingToCart || buyNowLoading"
+              :disabled="usingStaticProductData || !selectedOffer || !inStock || addingToCart || buyNowLoading || variantNavigationPending"
               @click="addToCart"
             >
               {{ addingToCart ? 'Adding...' : 'Add to Cart' }}
@@ -1898,7 +2225,7 @@ onMounted(loadProduct)
         <h2>Product details</h2>
 
         <div
-          v-if="product.description"
+          v-if="displayedDescription"
           class="product-description"
           v-html="safeDescription"
         ></div>
@@ -1920,11 +2247,13 @@ onMounted(loadProduct)
         <div v-else class="spec-table">
           <div class="spec-row">
             <span>Brand</span>
-            <strong>{{ product.brand || 'Not specified' }}</strong>
+            <RouterLink v-if="product.brand_path && !manufacturerBrandUnknown" :to="product.brand_path">{{ product.brand }}</RouterLink>
+              <strong v-else>{{ manufacturerBrandUnknown ? 'Not specified (third-party)' : (product.brand || 'Not specified') }}</strong>
           </div>
           <div class="spec-row">
             <span>Category</span>
-            <strong>{{ product.category || 'Not specified' }}</strong>
+            <RouterLink v-if="product.category_path" :to="product.category_path">{{ product.category }}</RouterLink>
+            <strong v-else>{{ product.category || 'Not specified' }}</strong>
           </div>
           <div class="spec-row">
             <span>Warranty</span>
@@ -1937,7 +2266,7 @@ onMounted(loadProduct)
         </div>
 
        
-<div id="reviews" class="customer-reviews">
+<div v-if="!comboMode" id="reviews" class="customer-reviews">
   <div class="reviews-header">
     <h3>Customer reviews</h3>
     <button type="button" class="btn-outline" @click="scrollToReviewForm">
@@ -2102,7 +2431,11 @@ onMounted(loadProduct)
     <p v-if="reviewMessage" class="review-alert success">{{ reviewMessage }}</p>
     <p v-if="reviewSubmitError" class="review-alert error">{{ reviewSubmitError }}</p>
 
-    <form v-if="!reviewSubmitted" @submit.prevent="submitProductReview">
+    <form
+      v-if="!reviewSubmitted && canSubmitProductReview"
+      @submit.prevent="submitProductReview"
+    >
+      <p class="muted"><strong>Verified purchase</strong></p>
       <div class="form-field review-name-preference">
         <label class="checkbox-label">
           <input
@@ -2250,7 +2583,71 @@ onMounted(loadProduct)
       </button>
     </form>
 
-    <p v-else class="muted">Thank you. Your review is awaiting approval.</p>
+    <p v-else-if="reviewSubmitted" class="muted">
+      Thank you. Your review is awaiting approval.
+    </p>
+
+    <div v-else aria-live="polite">
+      <p v-if="reviewEligibility === 'loading'" class="muted">
+        Checking review eligibility...
+      </p>
+
+      <template v-else-if="reviewEligibility === 'invalid_invitation'">
+        <p><strong>Review invitation unavailable</strong></p>
+        <p class="muted">{{ reviewInvitationError }}</p>
+
+        <button
+          type="button"
+          class="link-button"
+          @click="reviewInvitationToken = ''; loadReviewEligibility()"
+        >
+          Continue without invitation
+        </button>
+      </template>
+
+      <template v-else-if="reviewEligibility === 'authentication_required'">
+        <p><strong>Have you purchased this product?</strong></p>
+        <p class="muted">
+          Only verified purchasers can submit reviews.
+          Sign in to verify your purchase, or use your
+          purchase review invitation.
+        </p>
+        <RouterLink
+          :to="{ path: '/login', query: { redirect: route.fullPath } }"
+          class="link-button"
+        >
+          Sign in
+        </RouterLink>
+      </template>
+
+      <template v-else-if="reviewEligibility === 'purchase_required'">
+        <p><strong>Reviews from verified buyers</strong></p>
+        <p class="muted">
+          Only customers who have purchased and received
+          this product can submit a review.
+        </p>
+      </template>
+
+      <template v-else-if="reviewEligibility === 'already_reviewed'">
+        <p><strong>You've already reviewed this product.</strong></p>
+        <p class="muted">
+          Thank you for sharing your experience with South West.
+        </p>
+      </template>
+
+      <template v-else>
+        <p class="muted">
+          Unable to check review eligibility.
+        </p>
+        <button
+          type="button"
+          class="link-button"
+          @click="loadReviewEligibility"
+        >
+          Try again
+        </button>
+      </template>
+    </div>
   </div>
     </div>
 </div>
@@ -2258,7 +2655,7 @@ onMounted(loadProduct)
       </section>
 
       <SimilarProducts
-        v-if="product"
+        v-if="product && !comboMode"
         :product-id="product.id"
       />
     </template>
@@ -2344,7 +2741,7 @@ onMounted(loadProduct)
         </div>
       </div>
     </div>
-  </main>
+  </component>
 </template>
 
 <style scoped>
@@ -2359,7 +2756,7 @@ onMounted(loadProduct)
 .product-layout,
 .details-section,
 .state-message {
-  width: min(1280px, 94%);
+  width: min(var(--container-store, 1440px), 94%);
   margin-inline: auto;
 }
 
@@ -2653,6 +3050,50 @@ onMounted(loadProduct)
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+.product-video-player {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  background: #111;
+}
+
+.video-thumbnail-content {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #111;
+}
+
+.video-thumbnail-image,
+.video-thumbnail-source {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.video-thumbnail-source {
+  position: absolute;
+  inset: 0;
+  opacity: 1;
+  pointer-events: none;
+}
+
+.video-thumbnail-play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-size: 21px;
+  text-shadow: 0 1px 5px #000;
+  pointer-events: none;
 }
 
 /* =========================
@@ -4900,7 +5341,14 @@ onMounted(loadProduct)
   }
 
   .main-image {
+    width: 100%;
+    max-width: 380px;
     max-height: 380px;
+    margin-inline: auto;
+  }
+
+  .thumbnails {
+    justify-content: center;
   }
 
   .delivery-panel {
@@ -5372,4 +5820,22 @@ onMounted(loadProduct)
   }
 }
 
+</style>
+
+<style scoped>
+/* Product brand link appearance */
+a[href^="/brand/"],
+a[href^="/brand/"]:link,
+a[href^="/brand/"]:visited,
+a[href^="/brand/"]:hover,
+a[href^="/brand/"]:active {
+    text-decoration: none !important;
+    color: var(--primary, #a52232);
+    font-weight: 600;
+}
+
+a[href^="/brand/"]:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 3px;
+}
 </style>

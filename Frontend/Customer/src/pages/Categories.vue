@@ -1,4 +1,8 @@
 <script setup>
+import DiscoveryFallback from '@/components/products/DiscoveryFallback.vue'
+import { discoveryFor, rememberDiscovery } from '@/utils/discoverySnapshot'
+import { useRoute } from 'vue-router'
+import { directoryTarget } from '@/utils/landingPage'
 import { onMounted, ref } from 'vue'
 import api from '@/services/api'
 import { listingContent } from '@/router/listingContent.js'
@@ -7,6 +11,8 @@ import {
   getResponsiveImageUrl,
 } from '@/utils/mediaUrl'
 
+const route = useRoute()
+const snapshot = ref(discoveryFor(route))
 const content = listingContent['/categories']
 const categories = ref([])
 const loading = ref(true)
@@ -19,8 +25,13 @@ async function loadCategories() {
   try {
     const response = await api.get('/store/categories')
     const payload = response.data
-    categories.value = Array.isArray(payload?.data) ? payload.data
-      : Array.isArray(payload) ? payload : []
+    const rows = Array.isArray(payload?.data) ? payload.data : payload
+    if (!Array.isArray(rows) || rows.some(row => !row || !row.id || typeof row.name !== 'string' || !row.name.trim() ||
+      (row.slug && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(row.slug)))) throw new Error('Invalid directory response')
+    categories.value = rows
+    if (route.path === '/categories') rememberDiscovery(route, content.heading,
+      rows.filter(row => row.slug).map(row => ({href:directoryTarget('category', row), label:row.name, group:'Explore'})))
+    snapshot.value = null
   } catch (err) {
     error.value = err.response?.data?.message ||
       'We could not load categories. Please try again.'
@@ -52,7 +63,8 @@ onMounted(loadCategories)
         <p>{{ content.description }}</p>
       </header>
 
-      <div v-if="loading" class="directory-state">Loading categories...</div>
+      <DiscoveryFallback v-if="snapshot" :snapshot="snapshot" :retry="Boolean(error)" @retry="loadCategories" />
+      <div v-else-if="loading" class="directory-state">Loading categories...</div>
       <div v-else-if="error" class="directory-state error">{{ error }}</div>
       <div v-else-if="!categories.length" class="directory-state">
         No categories are available at the moment.
@@ -60,7 +72,7 @@ onMounted(loadCategories)
 
       <section v-else class="directory-grid">
         <article v-for="category in categories" :key="category.id" class="directory-card">
-          <RouterLink :to="{ path: '/shop', query: { category: String(category.id) } }">
+          <RouterLink :to="directoryTarget('category', category)">
             <div class="directory-image">
               <img
                 v-if="categoryImage(category).src"
@@ -84,7 +96,7 @@ onMounted(loadCategories)
             <RouterLink
               v-for="child in category.children"
               :key="child.id"
-              :to="{ path: '/shop', query: { category: String(child.id) } }"
+              :to="directoryTarget('category', child)"
             >{{ child.name }}</RouterLink>
           </div>
         </article>
@@ -98,10 +110,6 @@ onMounted(loadCategories)
   min-height: 55vh;
   padding: 28px 0 68px;
   background: var(--color-background, #f8f9fb);
-}
-.directory-container {
-  width: min(100% - 40px, 1320px);
-  margin: 0 auto;
 }
 .directory-breadcrumb {
   display: flex;
@@ -177,7 +185,4 @@ onMounted(loadCategories)
   text-align: center;
 }
 .error { color: #b42318; }
-@media (max-width: 600px) {
-  .directory-container { width: min(100% - 28px, 1320px); }
-}
 </style>

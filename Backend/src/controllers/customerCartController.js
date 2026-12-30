@@ -1,17 +1,21 @@
+const { comboCheckoutAdmitted, comboCardCheckoutAdmitted } = require('../services/comboCheckoutGate');
+const { registeredCartHasCombos } = require('../services/comboCartProtection');
+const { catalogId } = require('../utils/catalogId');
 
 'use strict';
 
 const { Op } = require('sequelize');
+const { readOnlineAvailability, sumAvailable } = require('../services/stockAvailability');
+const inventoryModels = require('../models');
 const {
     Cart,
     CartItem,
     Item,
     ItemVariant,
     ItemPrice,
-    ItemImage,
-    InventoryStock,
-    InventoryLocation
-} = require('../models');
+    ItemPaymentPrice,
+    ItemImage
+} = inventoryModels;
 
 const {
     getActiveCampaigns,
@@ -22,8 +26,18 @@ const {
 const { recordAuditLog } = require('../services/auditLogService');
 const { getResponsiveImageMetadata } = require('../utils/fileStorage');
 
-const CURRENCY = 'LKR';
-const PRICE_TYPE = 'selling';
+const { createCustomerPricingService } = require('../services/customerPricingService');
+const { isPaymentMethodEnabled } = require('../config/paymentAvailability');
+const customerPricing = createCustomerPricingService({
+    ItemPrice, ItemPaymentPrice, Op, getActiveCampaigns,
+    campaignTargetsItem, calculateDiscount, methodEnabled: isPaymentMethodEnabled
+});
+const unavailablePriceCodes = new Set([
+    'INVALID_VARIANT', 'INVALID_SELLING_PRICE', 'INVALID_PAYMENT_PRICE',
+    'INVALID_CAMPAIGN_PRICE', 'INVALID_FINAL_PRICE', 'PAYMENT_DISABLED',
+    'INVALID_CAMPAIGN'
+]);
+const money = value => Number(value.toFixed(2));
 const AUDIT_MODULE = 'CUSTOMER_CART';
 
 // Best-effort audit logging: audit failures must not break cart operations.
@@ -75,83 +89,8 @@ function getCartItemSnapshot(cartItem) {
     };
 }
 
-async function getCurrentSellingPrice(itemId, variantId, transaction) {
-    const now = new Date();
-
-    const effectiveWhere = {
-        price_type: PRICE_TYPE,
-        currency: CURRENCY,
-        is_active: true,
-        [Op.and]: [
-            {
-                [Op.or]: [
-                    { effective_from: null },
-                    { effective_from: { [Op.lte]: now } }
-                ]
-            },
-            {
-                [Op.or]: [
-                    { effective_to: null },
-                    { effective_to: { [Op.gte]: now } }
-                ]
-            }
-        ]
-    };
-
-    const variantPrice = await ItemPrice.findOne({
-        where: {
-            ...effectiveWhere,
-            item_id: itemId,
-            variant_id: variantId
-        },
-        order: [
-            ['effective_from', 'DESC'],
-            ['id', 'DESC']
-        ],
-        transaction
-    });
-
-    if (variantPrice) return variantPrice;
-
-    return ItemPrice.findOne({
-        where: {
-            ...effectiveWhere,
-            item_id: itemId,
-            variant_id: null
-        },
-        order: [
-            ['effective_from', 'DESC'],
-            ['id', 'DESC']
-        ],
-        transaction
-    });
-}
-
 async function getOnlineAvailableStock(variantId, transaction) {
-    const stocks = await InventoryStock.findAll({
-        where: {
-            variant_id: variantId,
-            is_active: true
-        },
-        include: [{
-            model: InventoryLocation,
-            as: 'location',
-            required: true,
-            where: {
-                location_type: 'online',
-                is_active: true
-            },
-            attributes: []
-        }],
-        transaction
-    });
-
-    return stocks.reduce((total, stock) => {
-        const onHand = Number(stock.quantity_on_hand);
-        const reserved = Number(stock.quantity_reserved);
-
-        return total + Math.max(0, onHand - reserved);
-    }, 0);
+    return sumAvailable(await readOnlineAvailability(inventoryModels, [variantId], { transaction }));
 }
 
 async function getOrCreateActiveCart(customerId, transaction) {
@@ -235,6 +174,7 @@ async function loadCart(cartId) {
         as: 'variant',
         attributes: [
             'id',
+            'item_id',
             'variant_sku',
             'variant_name',
             'attributes',
@@ -279,99 +219,78 @@ async function serializeCartImages(cart, responsiveImageCache = new Map()) {
     return { ...value, items };
 }
 
+// Read-only cart projection. A stale or unavailable line remains removable.
+// Never save the refreshed response price as a side effect of a cart read.
 async function applyCampaignPricing(cart) {
-    if (!cart || !Array.isArray(cart.items)) {
-        return cart;
-    }
-
-    const campaigns = await getActiveCampaigns();
+    if (!cart) return cart;
+    const value = typeof cart.toJSON === 'function' ? cart.toJSON() : cart;
+    if (!Array.isArray(value.items)) return value;
+    const now = new Date();
+    const campaigns = await getActiveCampaigns(now);
+    let subtotal = 0;
     let totalDiscountAmount = 0;
     let discountedSubtotal = 0;
+    let pricingAvailable = true;
+    const items = [];
 
-    for (const cartItem of cart.items) {
-        const item = cartItem.item;
-        const quantity = Number(cartItem.quantity) || 0;
-        const originalPrice = Number(cartItem.unit_price) || 0;
-
-        let bestDiscount = null;
-
-        if (item && item.is_active) {
-            for (const campaign of campaigns) {
-                if (!campaignTargetsItem(campaign, item)) {
-                    continue;
-                }
-
-                const pricing = calculateDiscount(
-                    campaign,
-                    originalPrice
-                );
-
-                if (
-                    pricing.discount_amount > 0 &&
-                    (
-                        !bestDiscount ||
-                        pricing.discount_amount >
-                            bestDiscount.discount_amount
-                    )
-                ) {
-                    bestDiscount = {
-                        campaign_id: campaign.id,
-                        campaign_name: campaign.campaign_name,
-                        ...pricing
-                    };
-                }
+    for (const line of value.items) {
+        const storedPrice = Number(line.unit_price);
+        const quantity = Number(line.quantity);
+        try {
+            if (!line.item || !line.variant ||
+                String(line.item.id) !== String(line.item_id) ||
+                String(line.variant.id) !== String(line.variant_id)) {
+                throw Object.assign(new Error('Cart item variant must be selected again.'), { code: 'INVALID_VARIANT' });
             }
+            const pricing = await customerPricing.resolveVariantPrice({
+                item: line.item, variant: line.variant, now, campaigns,
+                paymentMethod: 'cash'
+            });
+            const originalPrice = pricing.original_price;
+            const discount = pricing.discount_amount;
+            const finalPrice = pricing.final_price;
+            const campaign = pricing.campaign;
+            const lineTotal = money(originalPrice * quantity);
+            const discountedLineTotal = money(finalPrice * quantity);
+            const totalDiscount = money(discount * quantity);
+            items.push({
+                ...line,
+                stored_unit_price: storedPrice,
+                price_changed: storedPrice !== originalPrice,
+                pricing_available: true,
+                unit_price: originalPrice,
+                original_price: originalPrice,
+                discount_amount: discount,
+                discount_percentage: campaign?.discount_percentage ?? 0,
+                discounted_unit_price: finalPrice,
+                line_total: lineTotal,
+                discounted_line_total: discountedLineTotal,
+                total_discount_amount: totalDiscount,
+                discount_campaign: campaign ? { id: campaign.campaign_id, name: campaign.campaign_name } : null
+            });
+            subtotal += lineTotal;
+            totalDiscountAmount += totalDiscount;
+            discountedSubtotal += discountedLineTotal;
+        } catch (error) {
+            if (!unavailablePriceCodes.has(error.code)) throw error;
+            pricingAvailable = false;
+            items.push({
+                ...line, stored_unit_price: storedPrice,
+                pricing_available: false, pricing_error: error.code,
+                price_changed: null, unit_price: null, original_price: null,
+                discount_amount: null, discount_percentage: null,
+                discounted_unit_price: null, line_total: null,
+                discounted_line_total: null, total_discount_amount: null,
+                discount_campaign: null
+            });
         }
-
-        const discountAmount = bestDiscount
-            ? bestDiscount.discount_amount
-            : 0;
-
-        const discountedPrice = bestDiscount
-            ? bestDiscount.discounted_price
-            : Number(originalPrice.toFixed(2));
-
-        cartItem.setDataValue('original_price', originalPrice);
-        cartItem.setDataValue('discount_amount', discountAmount);
-        cartItem.setDataValue('discount_percentage',
-            bestDiscount ? bestDiscount.discount_percentage : 0);
-        cartItem.setDataValue('discounted_unit_price', discountedPrice);
-        cartItem.setDataValue(
-            'line_total',
-            Number((originalPrice * quantity).toFixed(2))
-        );
-        cartItem.setDataValue(
-            'discounted_line_total',
-            Number((discountedPrice * quantity).toFixed(2))
-        );
-        cartItem.setDataValue(
-            'total_discount_amount',
-            Number((discountAmount * quantity).toFixed(2))
-        );
-        cartItem.setDataValue(
-            'discount_campaign',
-            bestDiscount
-                ? {
-                    id: bestDiscount.campaign_id,
-                    name: bestDiscount.campaign_name
-                }
-                : null
-        );
-
-        totalDiscountAmount += discountAmount * quantity;
-        discountedSubtotal += discountedPrice * quantity;
     }
-
-    cart.setDataValue(
-        'discount_amount',
-        Number(totalDiscountAmount.toFixed(2))
-    );
-    cart.setDataValue(
-        'discounted_subtotal',
-        Number(discountedSubtotal.toFixed(2))
-    );
-
-    return cart;
+    return {
+        ...value, items, pricing_available: pricingAvailable,
+        subtotal: pricingAvailable ? money(subtotal) : null,
+        discount_amount: pricingAvailable ? money(totalDiscountAmount) : null,
+        discounted_subtotal: pricingAvailable ? money(discountedSubtotal) : null
+    };
 }
 
 // GET THE AUTHENTICATED CUSTOMER'S ACTIVE CART
@@ -431,6 +350,7 @@ async function getMyCart(req, res) {
                 as: 'variant',
                 attributes: [
                     'id',
+                    'item_id',
                     'variant_sku',
                     'variant_name',
                     'attributes',
@@ -444,7 +364,7 @@ async function getMyCart(req, res) {
             order: [['id', 'DESC']]
         });
 
-        await applyCampaignPricing(cart);
+        const pricedCart = await applyCampaignPricing(cart);
 
         await auditCartAction(req, {
             action: 'CUSTOMER_CART_VIEWED',
@@ -460,7 +380,8 @@ async function getMyCart(req, res) {
 
         return res.status(200).json({
             message: 'Cart retrieved successfully',
-            data: await serializeCartImages(cart, new Map())
+            data: await serializeCartImages(pricedCart, new Map()),
+            ...(await registeredCartHasCombos(inventoryModels, cart?.id) ? { has_combo_lines: true, combo_checkout_enabled: comboCheckoutAdmitted(req), combo_card_checkout_enabled: comboCardCheckoutAdmitted(req) } : {})
         });
     } catch (error) {
         console.error('Get customer cart error:', error);
@@ -480,12 +401,12 @@ async function getMyCart(req, res) {
 async function addItem(req, res) {
     const { item_id, variant_id, quantity = 1 } = req.body;
 
-    if (!Number.isSafeInteger(Number(item_id)) || Number(item_id) <= 0) {
+    if (!catalogId(item_id)) {
         return res.status(400).json({ message: 'A valid item_id is required' });
     }
 
     if (variant_id !== undefined &&
-        (!Number.isSafeInteger(Number(variant_id)) || Number(variant_id) <= 0)) {
+        (!catalogId(variant_id))) {
         return res.status(400).json({ message: 'A valid variant_id is required' });
     }
 
@@ -518,7 +439,7 @@ async function addItem(req, res) {
 
             if (variant_id !== undefined) {
                 variant = await ItemVariant.findOne({
-                    where: { id: Number(variant_id), item_id: item.id },
+                    where: { id: catalogId(variant_id), item_id: item.id },
                     transaction,
                     lock: transaction.LOCK.UPDATE
                 });
@@ -558,14 +479,9 @@ async function addItem(req, res) {
                 };
             }
 
-            const price = await getCurrentSellingPrice(item.id, variant.id, transaction);
-
-            if (!price || Number(price.price) <= 0) {
-                return {
-                    error: 409,
-                    message: 'No valid selling price is available for this variant'
-                };
-            }
+            const pricing = await customerPricing.resolveVariantPrice({
+                item, variant, paymentMethod: 'cash', transaction
+            });
 
             const cart = await getOrCreateActiveCart(customerId, transaction);
 
@@ -594,7 +510,7 @@ async function addItem(req, res) {
             if (existing) {
                 await existing.update({
                     quantity: requestedQuantity,
-                    unit_price: price.price
+                    unit_price: pricing.original_price
                 }, { transaction });
 
                 cartItem = existing;
@@ -604,7 +520,7 @@ async function addItem(req, res) {
                     item_id: item.id,
                     variant_id: variant.id,
                     quantity: Number(quantity),
-                    unit_price: price.price
+                    unit_price: pricing.original_price
                 }, { transaction });
             }
 
@@ -624,8 +540,8 @@ async function addItem(req, res) {
                 description: 'Adding a product variant to the customer cart was rejected',
                 newValues: {
                     customer_id: customerId,
-                    item_id: Number(item_id),
-                    variant_id: variant_id === undefined ? null : Number(variant_id),
+                    item_id: catalogId(item_id),
+                    variant_id: variant_id === undefined ? null : catalogId(variant_id),
                     requested_quantity: Number(quantity),
                     reason: result.message
                 }
@@ -672,8 +588,8 @@ async function addItem(req, res) {
             description: 'Failed to add a product variant to the customer cart',
             newValues: {
                 customer_id: customerId,
-                item_id: Number(item_id),
-                variant_id: variant_id === undefined ? null : Number(variant_id)
+                item_id: catalogId(item_id),
+                variant_id: variant_id === undefined ? null : catalogId(variant_id)
             }
         });
 
@@ -681,6 +597,10 @@ async function addItem(req, res) {
             return res.status(409).json({
                 message: 'This variant was added concurrently. Refresh the cart and try again.'
             });
+        }
+
+        if (unavailablePriceCodes.has(error.code)) {
+            return res.status(error.statusCode || 409).json({ message: error.message });
         }
 
         return res.status(500).json({ message: 'Failed to add item to cart' });
@@ -755,14 +675,9 @@ async function updateItem(req, res) {
                 return { error: 409, message: 'This variant is no longer available' };
             }
 
-            const price = await getCurrentSellingPrice(item.id, variant.id, transaction);
-
-            if (!price || Number(price.price) <= 0) {
-                return {
-                    error: 409,
-                    message: 'No valid selling price is available for this variant'
-                };
-            }
+            const pricing = await customerPricing.resolveVariantPrice({
+                item, variant, paymentMethod: 'cash', transaction
+            });
 
             const availableStock = await getOnlineAvailableStock(variant.id, transaction);
 
@@ -776,7 +691,7 @@ async function updateItem(req, res) {
 
             await cartItem.update({
                 quantity: Number(quantity),
-                unit_price: price.price
+                unit_price: pricing.original_price
             }, { transaction });
 
             return {
@@ -840,6 +755,10 @@ async function updateItem(req, res) {
                 requested_quantity: Number(quantity)
             }
         });
+
+        if (unavailablePriceCodes.has(error.code)) {
+            return res.status(error.statusCode || 409).json({ message: error.message });
+        }
 
         return res.status(500).json({ message: 'Failed to update cart item' });
     }

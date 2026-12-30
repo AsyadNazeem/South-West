@@ -171,7 +171,11 @@ onMounted(loadInvoice)
           </thead>
           <tbody>
             <tr v-for="item in invoice.items" :key="item.id">
-              <td>{{ item.name }}</td>
+              <td>{{ item.name }}
+                <ul v-if="item.components?.length"><li v-for="(component, index) in item.components" :key="index">
+                  Included · {{ component.name }} · {{ component.variant_name }} × {{ component.quantity }}
+                </li></ul>
+              </td>
               <td>{{ item.sku || '-' }}</td>
               <td>{{ formatVariant(item) }}</td>
               <td>{{ item.quantity }}</td>

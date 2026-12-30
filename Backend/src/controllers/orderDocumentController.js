@@ -1,6 +1,8 @@
 'use strict';
 
 const crypto = require('crypto');
+const { presentOrder } = require('../services/orderPresentation');
+const models = require('../models');
 const {
     Order,
     Invoice,
@@ -42,7 +44,7 @@ async function sendOrderDocument(req, res, order, requestedId) {
     if (!invoice) return res.status(404).json({ message: 'Order document is unavailable.' });
     try {
         const buffer = await generateInvoicePdf({
-            ...order.toJSON(),
+            ...await presentOrder(order, { models, images: false }),
             invoice_number: invoice.invoice_number,
             payment_status: paid ? 'paid' : 'unpaid'
         }, { draft: !paid });
@@ -72,32 +74,24 @@ async function getCustomerOrderDocument(req, res) {
     }
 }
 
+async function findGuestOrder(req) {
+    const token = req.get('x-guest-checkout-token');
+    const orderId = String(req.params.orderId || '');
+    if (typeof token !== 'string' || !/^[a-f0-9]{64}$/i.test(token) || !/^[1-9][0-9]{0,19}$/.test(orderId)) return null;
+    const session = await GuestCheckoutSession.findOne({ where: { token_hash: hashToken(token) } });
+    if (!session) return null;
+    const link = await GuestCheckoutIdempotency.findOne({ where: { guest_checkout_session_id: session.id, order_id: orderId } });
+    if (!link) return null;
+    return Order.findOne({ where: { id: orderId, customer_id: null, order_type: 'online' }, include: orderIncludes() });
+}
+
 async function getGuestOrderDocument(req, res) {
     try {
-        const token = req.get('x-guest-checkout-token');
-        if (typeof token !== 'string' || !/^[a-f0-9]{64}$/i.test(token) || !/^[1-9]\d*$/.test(String(req.params.orderId || ''))) {
-            return res.status(404).json({ message: 'Order not found.' });
-        }
-        const session = await GuestCheckoutSession.findOne({
-            where: { token_hash: hashToken(token) }
-        });
-        if (!session) return res.status(404).json({ message: 'Order not found.' });
-        const link = await GuestCheckoutIdempotency.findOne({
-            where: {
-                guest_checkout_session_id: session.id,
-                order_id: req.params.orderId
-            }
-        });
-        if (!link) return res.status(404).json({ message: 'Order not found.' });
-        const order = await Order.findOne({
-            where: { id: req.params.orderId, customer_id: null, order_type: 'online' },
-            include: orderIncludes()
-        });
-        return await sendOrderDocument(req, res, order, req.params.orderId);
+        return await sendOrderDocument(req, res, await findGuestOrder(req), req.params.orderId);
     } catch (error) {
         console.error('Guest order document lookup failed:', error.message);
         return res.status(500).json({ message: 'Unable to retrieve the order document.' });
     }
 }
 
-module.exports = { getCustomerOrderDocument, getGuestOrderDocument };
+module.exports = { getCustomerOrderDocument, getGuestOrderDocument, findGuestOrder };

@@ -243,16 +243,16 @@ const updateItemImage = async (req, res) => {
             lock: transaction.LOCK.UPDATE
         });
 
+        if (!image) {
+            throw new HttpError(404, 'Item image not found');
+        }
+
         const oldValues = {
             alt_text: image.alt_text,
             sort_order: image.sort_order,
             is_primary: image.is_primary,
             is_active: image.is_active
         };
-
-        if (!image) {
-            throw new HttpError(404, 'Item image not found');
-        }
 
         const { alt_text, sort_order, is_primary, is_active } = req.body;
 
@@ -324,15 +324,6 @@ const updateItemImage = async (req, res) => {
         });
     } catch (error) {
         await rollbackQuietly(transaction);
-
-        const cleanup = await removeStoredImage(file.relativePath);
-
-        if (cleanup.status === 'failed') {
-            console.error(
-                'Image upload cleanup required:',
-                file.relativePath
-            );
-        }
 
         return sendError(
             res, error,

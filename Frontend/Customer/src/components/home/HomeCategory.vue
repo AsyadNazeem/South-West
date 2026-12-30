@@ -1,7 +1,7 @@
 <script setup>
+import { directoryTarget } from '@/utils/landingPage'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
-const emit = defineEmits(['select-category'])
 const props = defineProps({
   loading: Boolean,
   categories: {
@@ -81,12 +81,11 @@ function getCategoryImage(category) {
       </div>
     </div>
     <div v-else id="homepage-category-grid" class="category-grid">
-      <button
+      <RouterLink
         v-for="category in visibleCategories"
         :key="category.id"
-        type="button"
         class="category-card"
-        @click="emit('select-category', category)"
+        :to="directoryTarget('category', category)"
       >
         <div class="category-image-wrap">
           <img
@@ -105,7 +104,7 @@ function getCategoryImage(category) {
         </div>
 
         <span class="category-name">{{ category.name }}</span>
-      </button>
+      </RouterLink>
 
 
     </div>

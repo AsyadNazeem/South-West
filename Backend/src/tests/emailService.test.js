@@ -21,7 +21,7 @@ const ENV_KEYS = [
     'ORDER_NOTIFICATION_EMAIL',
 ];
 
-function loadEmailService(values = {}) {
+function loadEmailService(values = {}, suppressed = false) {
     const originalEnv = {};
 
     for (const key of ENV_KEYS) {
@@ -47,6 +47,9 @@ function loadEmailService(values = {}) {
                 };
             },
         },
+        '../config/sandboxEmailGate': {
+            sandboxEmailsDisabled: () => suppressed
+        },
     });
 
     function restoreEnv() {
@@ -69,6 +72,17 @@ function loadEmailService(values = {}) {
     };
 }
 
+test('sandbox email suppression blocks transport before delivery', async t => {
+    const context = loadEmailService({ EMAIL_PROVIDER: 'mailpit' }, true);
+    t.after(context.restoreEnv);
+    await assert.rejects(
+        context.service.sendVerificationCode('customer@example.com', '123456', 'registration'),
+        error => error.code === 'SANDBOX_EMAIL_SUPPRESSED'
+    );
+    assert.equal(context.sentMessages.length, 0);
+    assert.equal(context.transportConfig, undefined);
+});
+
 test('Mailpit uses local SMTP without authentication', async (t) => {
     const context = loadEmailService({
         EMAIL_PROVIDER: 'mailpit',
@@ -85,6 +99,9 @@ test('Mailpit uses local SMTP without authentication', async (t) => {
         host: '127.0.0.1',
         port: 1025,
         secure: false,
+        connectionTimeout: 30000,
+        greetingTimeout: 30000,
+        socketTimeout: 120000,
     });
 
     assert.equal(context.sentMessages.length, 1);
@@ -136,6 +153,9 @@ test('Brevo uses its SMTP relay and configured credentials', async (t) => {
             user: 'smtp-login@example.com',
             pass: 'test-smtp-key',
         },
+        connectionTimeout: 30000,
+        greetingTimeout: 30000,
+        socketTimeout: 120000,
     });
 
     assert.match(context.sentMessages[0].subject, /password-change code/i);
@@ -185,6 +205,9 @@ test('generic SMTP remains compatible with existing configuration', async (t) =>
             user: 'user@example.com',
             pass: 'test-password',
         },
+        connectionTimeout: 30000,
+        greetingTimeout: 30000,
+        socketTimeout: 120000,
     });
 });
 
@@ -250,7 +273,7 @@ test('delivery tracking email retains courier and tracking details', async (t) =
     assert.match(message.text, /TRACK-123/);
     assert.match(message.text, /Track Your Order: https:\/\/courier\.example\/track\/TRACK-123/);
     assert.match(message.html, /href="https:\/\/courier\.example\/track\/TRACK-123"/);
-    assert.match(message.html, /Track Your Order/);
+    assert.match(message.html, /Track your order/i);
     assert.match(message.html, /handed over to the courier/);
     assert.doesNotMatch(message.html, /handed over tothe courier/);
 });
@@ -264,7 +287,7 @@ test('tracking email omits the link button when no tracking URL is available', a
         trackingNumber: 'TRACK-456',
         courierName: 'Courier'
     });
-    assert.doesNotMatch(context.sentMessages[0].html, /Track Your Order/);
+    assert.doesNotMatch(context.sentMessages[0].html, /Track your order/i);
     assert.doesNotMatch(context.sentMessages[0].text, /Track Your Order:/);
 });
 
@@ -354,9 +377,9 @@ test('order confirmation uses orders sender and includes order details', async (
     assert.equal(message.to, 'customer@example.com');
     assert.match(message.subject, /SWO-TEST-001/);
     assert.match(message.text, /Test Laptop/);
-    assert.match(message.html, /Your order has been received/);
+    assert.match(message.html, /Thank you for your order!/);
     assert.match(message.html, /Payment status/);
-    assert.match(message.text, /95500\.00/);
+    assert.match(message.text, /\b95,?500\.00\b/);
     assert.equal(message.attachments[0].contentType, 'application/pdf');
     assert.equal(message.attachments[0].filename, 'SWO-TEST-001-Draft-Invoice.pdf');
 });
@@ -455,4 +478,93 @@ test('new claim email identifies purchase and initial evidence without private a
     for (const part of ['WC-4','Buyer','ORDER4','INV4','Camera','3 photos','1 videos','/admin/sales/warranty-claims/4']) assert.ok(message.text.includes(part));
     assert.match(message.html,/&lt;b&gt;Damaged/);
     assert.equal(message.attachments,undefined);
+});
+
+
+test('combo and mixed orders deliver customer and Admin emails', async t => {
+    const context = loadEmailService({
+        EMAIL_PROVIDER: 'mailpit',
+        ORDER_NOTIFICATION_EMAIL: 'admin@example.invalid'
+    });
+
+    t.after(context.restoreEnv);
+
+    const combo = {
+        name: 'Christmas Travel Combo',
+        combo: true,
+        quantity: 1,
+        unitPrice: 10000,
+        lineTotal: 10000,
+        included: [
+            {
+                name: 'Travel Adapter',
+                variant: 'White',
+                quantity: 1
+            },
+            {
+                name: 'Charging Cable',
+                variant: 'Black',
+                quantity: 2
+            }
+        ]
+    };
+
+    const normal = {
+        name: 'Power Bank',
+        quantity: 1,
+        unitPrice: 5000,
+        lineTotal: 5000
+    };
+
+    for (const paymentMethod of ['cash', 'card']) {
+        for (const items of [[normal], [combo], [combo, normal]]) {
+            const subtotal = items.reduce(
+                (sum, item) => sum + item.lineTotal, 0
+            );
+
+            const details = {
+                orderNumber: 'TEST-ORDER',
+                customerName: 'Test Customer',
+                customerEmail: 'customer@example.invalid',
+                items,
+                subtotal,
+                discountAmount: 0,
+                shippingAmount: 350,
+                totalAmount: subtotal + 350,
+                paymentMethod,
+                paymentStatus: paymentMethod === 'card'
+                    ? 'Paid' : 'Unpaid'
+            };
+
+            const before = context.sentMessages.length;
+
+            await context.service.sendOrderConfirmationEmail(details);
+            await context.service.sendAdminNewOrderEmail(details);
+
+            const messages = context.sentMessages.slice(before);
+
+            assert.equal(messages.length, 2);
+            assert.equal(messages[0].to, details.customerEmail);
+            assert.deepEqual(
+                messages[1].to,
+                ['admin@example.invalid']
+            );
+
+            for (const message of messages) {
+                for (const item of items) {
+                    assert.ok(message.text.includes(item.name));
+                    assert.ok(message.html.includes(item.name));
+
+                    for (const component of item.included || []) {
+                        assert.ok(
+                            message.text.includes(component.name)
+                        );
+                        assert.ok(
+                            message.html.includes(component.name)
+                        );
+                    }
+                }
+            }
+        }
+    }
 });

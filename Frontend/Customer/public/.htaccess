@@ -5,6 +5,9 @@ ErrorDocument 404 /404.html
     RewriteEngine On
     RewriteBase /
 
+    # Internal variant snapshots are served only through the product gateway.
+    RewriteRule ^product-variants(?:/|$) - [R=404,END,NC]
+
     # This is the customer document root. Separate applications own these paths.
     RewriteCond %{HTTP_HOST} !^(www\.)?southwest\.lk(:[0-9]+)?$ [NC]
     RewriteRule ^ - [L]
@@ -34,9 +37,15 @@ ErrorDocument 404 /404.html
     RewriteRule ^privacy-policy(?:\.html)?/*$ https://southwest.lk/privacy-policy [R=301,END,NC]
     RewriteCond %{REQUEST_URI} !^/terms$
     RewriteRule ^terms(?:\.html)?/*$ https://southwest.lk/terms [R=301,END,NC]
-    RewriteRule ^product/([A-Za-z0-9-]+-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})(?:/index\.html|\.html)/*$ https://southwest.lk/product/$1 [R=301,END,NC]
-    RewriteCond %{REQUEST_URI} !^/product/[^/]+$
-    RewriteRule ^product/([A-Za-z0-9-]+-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})/*$ https://southwest.lk/product/$1 [R=301,END,NC]
+    # The gateway answers canonical and historical URL aliases in one hop.
+    RewriteRule ^product-route\.php$ - [R=404,END]
+    RewriteCond %{HTTP_HOST} ^www\. [NC,OR]
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{ENV:SW_FRONTEND_HTTPS} !=1
+    RewriteRule ^product(?:/|$) - [E=SW_PRODUCT_NORMALIZE:1,NC]
+    RewriteCond %{HTTP_HOST} ^www\. [NC]
+    RewriteRule ^product(?:/|$) - [E=SW_PRODUCT_NORMALIZE:1,NC]
+    RewriteRule ^product(?:/|$) product-route.php [END,NC]
 
     # Preserve original escaping in opaque checkout and claim tokens.
     RewriteCond %{REQUEST_URI} ^(/.+?)/+$
@@ -52,25 +61,60 @@ ErrorDocument 404 /404.html
     RewriteCond %{ENV:SW_FRONTEND_HTTPS} !=1
     RewriteRule ^ https://southwest.lk%{REQUEST_URI} [R=301,END,NE]
 
-    RewriteRule ^app-shell\.html$ - [R=404,END]
+    RewriteRule ^(?:landing-route\.php|landing-inventory\.json|landing-.*\.html)$ - [R=404,END,NC]
+    RewriteRule ^(?:category|brand)(?:/|$) landing-route.php [END,NC]
+    RewriteRule ^shop/page/1/?$ https://southwest.lk/shop [R=301,END]
+    RewriteRule ^shop/page/([1-9][0-9]{0,3})/$ https://southwest.lk/shop/page/$1 [R=301,END]
+    RewriteRule ^shop-page-([1-9][0-9]{0,3})\.html$ https://southwest.lk/shop/page/$1 [R=301,END]
+    RewriteCond %{QUERY_STRING} ^page=1$
+    RewriteRule ^shop$ https://southwest.lk/shop [R=301,END,QSD]
+    RewriteCond %{QUERY_STRING} ^page=([1-9][0-9]{0,3})$
+    RewriteRule ^shop$ https://southwest.lk/shop/page/%1 [R=301,END,QSD]
+    RewriteCond %{QUERY_STRING} (^|&)page(=|&|$) [NC]
+    RewriteRule ^shop(?:/page/[^/]+)?$ - [R=404,END]
+    RewriteCond %{QUERY_STRING} !^$
+    RewriteRule ^(?:|brands|categories)$ browse-filtered.html [END]
+    RewriteRule ^browse-filtered\.html$ - [R=404,END]
+    RewriteCond %{QUERY_STRING} !^$
+    RewriteCond %{QUERY_STRING} !^(?:utm_source|utm_medium|utm_campaign|utm_term|utm_content|gclid|fbclid)(?:=[^&]*)?(?:&(?:utm_source|utm_medium|utm_campaign|utm_term|utm_content|gclid|fbclid)(?:=[^&]*)?)*$
+    RewriteRule ^shop$ shop-filtered.html [END]
+    RewriteCond %{QUERY_STRING} !^$
+    RewriteCond %{QUERY_STRING} !^(?:utm_source|utm_medium|utm_campaign|utm_term|utm_content|gclid|fbclid)(?:=[^&]*)?(?:&(?:utm_source|utm_medium|utm_campaign|utm_term|utm_content|gclid|fbclid)(?:=[^&]*)?)*$
+    RewriteRule ^shop/page/[1-9][0-9]{0,3}$ https://southwest.lk/shop [R=302,END]
+    RewriteCond %{DOCUMENT_ROOT}/shop-page-$1.html -f
+    RewriteRule ^shop/page/([1-9][0-9]{0,3})$ shop-page-$1.html [END]
+    RewriteRule ^shop/page(?:/|$) - [R=404,END]
+    RewriteRule ^shop-filtered\.html$ - [R=404,END]
 
-    RewriteRule ^(contact|faq|shipping|returns|about|privacy-policy|terms|shop|categories|brands|offers)$ $1.html [END]
+    RewriteRule ^(?:(?:app-shell|utility-shell)\.html|storefront-seo-route\.php)$ - [R=404,END]
+
+    RewriteRule ^(contact|faq|shipping|returns|about|privacy-policy|terms|shop|categories|brands)$ $1.html [END]
+    RewriteRule ^offers$ storefront-seo-route.php [END]
     RewriteRule ^$ index.html [END]
 
-    # A build snapshot can establish the presence of HTML only. An absent
-    # snapshot is also normal for newly published products.
-    RewriteCond %{REQUEST_FILENAME}.html -f
-    RewriteRule ^product/([A-Za-z0-9-]+-[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12})$ product/$1.html [END]
-    RewriteRule ^product/[^/]+-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ app-shell.html [END,NC]
-    RewriteRule ^product(/|$) - [R=404,END]
-
-    RewriteRule ^(cart|login|register|set-password|verify-email|forgot-password|reset-password|auth/google/callback)$ app-shell.html [END]
-    RewriteRule ^checkout(/address)?(/[^/]+)?$ app-shell.html [END]
-    RewriteRule ^account(/(personal-information|addresses|change-password|notifications|orders|wishlist|reviews|returns|warranty-claims(/[^/]+)?))?$ app-shell.html [END]
+    RewriteRule ^payment-result/?$ utility-shell.html [END]
+    RewriteRule ^(cart|login|register|set-password|verify-email|forgot-password|reset-password|auth/google/callback)$ utility-shell.html [END]
+    RewriteRule ^combo-offers(?:/.*)?$ storefront-seo-route.php [END]
+    RewriteRule ^checkout(/address)?(/[^/]+)?$ utility-shell.html [END]
+    RewriteRule ^guest-orders/[1-9][0-9]{0,19}/?$ utility-shell.html [END]
+    RewriteRule ^account(/(personal-information|addresses|change-password|notifications|orders|wishlist|reviews|returns|warranty-claims(/[^/]+)?))?$ utility-shell.html [END]
     # Other paths use the server's normal static-file or 404 response.
 </IfModule>
 
+<IfModule mod_setenvif.c>
+    SetEnvIf Request_URI "^/combo-offers(/|$)" SW_COMBO_NOINDEX=1
+</IfModule>
 <IfModule mod_headers.c>
+    Header always set X-Robots-Tag "noindex, follow" env=SW_COMBO_NOINDEX
+    Header always set X-Robots-Tag "noindex, follow" env=REDIRECT_SW_COMBO_NOINDEX
+    <Files "utility-shell.html">
+        Header always set X-Robots-Tag "noindex, nofollow"
+    </Files>
+    <Files "meta-measurement.html">
+        Header always set Content-Security-Policy "sandbox allow-scripts; frame-ancestors 'self'; default-src 'none'; script-src https://connect.facebook.net https://southwest.lk/meta-measurement.js; connect-src https://www.facebook.com https://connect.facebook.net; img-src https://www.facebook.com https://connect.facebook.net; base-uri 'none'; form-action 'none'"
+        Header always set Referrer-Policy "no-referrer"
+        Header always set X-Robots-Tag "noindex, nofollow"
+    </Files>
     <FilesMatch "[.]html$">
         Header set Cache-Control "no-cache"
     </FilesMatch>

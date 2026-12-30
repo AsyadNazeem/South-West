@@ -1,3 +1,4 @@
+const { groupOrders, presentOrder } = require('../services/orderPresentation');
 
 'use strict';
 
@@ -7,10 +8,18 @@ const {
     Item,
     OrderAddress,
     Delivery,
-    Payment
+    Payment,
+    Invoice,
+    GatewayPaymentAttempt,
+    sequelize
 } = require('../models');
 
 const { recordAuditLog } = require('../services/auditLogService');
+const { readPaymentOutcome } = require('../services/gatewayPaymentOutcome');
+const { evaluateContinuation } = require('../services/gatewayContinuation');
+const { readLiveResume } = require('../services/gatewayLiveSessionResume');
+const { payableLiveCheckoutEnabled } = require('../config/payableLiveGate');
+const { Op } = require('sequelize');
 
 const AUDIT_MODULE = 'CUSTOMER_ORDERS';
 
@@ -161,7 +170,7 @@ async function getMyOrders(req, res) {
 
         return res.status(200).json({
             message: 'Customer orders retrieved successfully.',
-            data: rows,
+            data: await groupOrders(rows, { models: require('../models') }),
             pagination: {
                 page,
                 limit,
@@ -216,99 +225,147 @@ async function getMyOrderById(req, res) {
     }
 
     try {
-        const order = await Order.findOne({
-            where: {
-                id: orderId,
-                customer_id: customerId,
-                order_type: 'online'
-            },
-            attributes: [
-                'id',
-                'order_number',
-                'order_date',
-                'status',
-                'payment_status',
-                'fulfillment_status',
-                'subtotal',
-                'discount_amount',
-                'tax_amount',
-                'shipping_amount',
-                'total_amount',
-                'notes'
-            ],
-            include: [
-                {
-                    model: OrderItem,
-                    as: 'items',
-                    attributes: [
-                        'id',
-                        'item_id',
-                        'quantity',
-                        'unit_price',
-                        'discount_amount',
-                        'tax_amount',
-                        'line_total'
-                    ],
-                    include: [
-                        {
-                            model: Item,
-                            as: 'item',
-                            attributes: [
-                                'id',
-                                'item_name',
-                                'item_code'
-                            ],
-                            required: false
-                        }
-                    ],
-                    required: false
+        const order = await sequelize.transaction({ isolationLevel: 'REPEATABLE READ' }, async transaction => {
+            const owned = await Order.findOne({
+                transaction,
+                where: {
+                    id: orderId,
+                    customer_id: customerId,
+                    order_type: 'online'
                 },
-                {
-                    model: OrderAddress,
-                    as: 'addresses',
-                    attributes: [
-                        'address_type',
-                        'recipient_name',
-                        'phone',
-                        'address_line_1',
-                        'address_line_2',
-                        'city',
-                        'state',
-                        'postal_code',
-                        'country'
-                    ],
-                    required: false
-                },
-                {
-                    model: Delivery,
-                    as: 'deliveries',
-                    attributes: [
-                        'delivery_reference',
-                        'delivery_method',
-                        'delivery_status',
-                        'tracking_number',
-                        'courier_name',
-                        'recipient_name',
-                        'recipient_phone',
-                        'expected_delivery_date',
-                        'dispatched_at',
-                        'delivered_at'
-                    ],
-                    required: false
-                },
-                {
-                    model: Payment,
-                    as: 'payments',
-                    attributes: [
-                        'payment_method',
-                        'payment_status',
-                        'amount',
-                        'transaction_reference',
-                        'payment_date'
-                    ],
-                    required: false
+                attributes: [
+                    'id',
+                    'order_number',
+                    'order_date',
+                    'status',
+                    'payment_status',
+                    'fulfillment_status',
+                    'subtotal',
+                    'discount_amount',
+                    'tax_amount',
+                    'shipping_amount',
+                    'total_amount',
+                    'notes',
+                    'invoice_number'
+                ],
+                include: [
+                    {
+                        model: OrderItem,
+                        as: 'items',
+                        attributes: [
+                            'id',
+                            'item_id',
+                            'quantity',
+                            'unit_price',
+                            'discount_amount',
+                            'tax_amount',
+                            'line_total'
+                        ],
+                        include: [
+                            {
+                                model: Item,
+                                as: 'item',
+                                attributes: [
+                                    'id',
+                                    'item_name',
+                                    'item_code'
+                                ],
+                                required: false
+                            }
+                        ],
+                        required: false
+                    },
+                    {
+                        model: OrderAddress,
+                        as: 'addresses',
+                        attributes: [
+                            'address_type',
+                            'recipient_name',
+                            'phone',
+                            'address_line_1',
+                            'address_line_2',
+                            'city',
+                            'state',
+                            'postal_code',
+                            'country'
+                        ],
+                        required: false
+                    },
+                    {
+                        model: Delivery,
+                        as: 'deliveries',
+                        attributes: [
+                            'delivery_reference',
+                            'delivery_method',
+                            'delivery_status',
+                            'tracking_number',
+                            'courier_name',
+                            'recipient_name',
+                            'recipient_phone',
+                            'expected_delivery_date',
+                            'dispatched_at',
+                            'delivered_at'
+                        ],
+                        required: false
+                    },
+                    {
+                        model: Payment,
+                        as: 'payments',
+                        attributes: [
+                            'payment_method',
+                            'payment_status',
+                            'amount',
+                            'transaction_reference',
+                            'payment_date'
+                        ],
+                        required: false
+                    }
+                ]
+            });
+            if (!owned) return null;
+            const data = owned.toJSON();
+            const paymentOrder = { ...data, order_type: 'online', customer_id: customerId };
+            delete data.invoice_number;
+            if (!data.payments?.some(payment => payment.payment_method === 'card')) return presentOrder(data, { models: require('../models'), transaction });
+
+            try {
+                const payments = await Payment.findAll({ where: { order_id: orderId }, limit: 2, transaction });
+                const payment = payments.length === 1 ? payments[0] : null;
+                const attempts = payment ? await GatewayPaymentAttempt.findAll({
+                    where: { [Op.or]: [{ payment_id: payment.id }, { order_id: orderId }] }, limit: 2, transaction
+                }) : [];
+                const environment = process.env.PAYABLE_ENVIRONMENT === 'live' ? 'live' : 'sandbox';
+                const outcome = await readPaymentOutcome({
+                    sequelize, order: paymentOrder, payment, attempts, transaction, environment,
+                    staging: require('../config/stagingEnvironment').requiresStagingProtection()
+                });
+                data.cardPaymentStatus = outcome.gatewayStatus;
+                if (outcome.checkoutActivity) data.cardCheckoutActivity = outcome.checkoutActivity;
+                if (payment) {
+                    const models = require('../models');
+                    data.cardPaymentContinuation = environment === 'live' && !payableLiveCheckoutEnabled()
+                        ? { action: 'none', reason: 'PAYMENT_UNAVAILABLE' }
+                        : await evaluateContinuation({
+                            models, order: paymentOrder, payment,
+                            attempts, transaction, outcome: outcome.gatewayStatus
+                        });
+                    if (environment === 'live' && data.cardPaymentContinuation.action === 'none') {
+                        const resume = await readLiveResume({
+                            models, env: process.env, order: paymentOrder, payment, attempts, outcome, transaction
+                        });
+                        if (resume) data.cardPaymentContinuation = resume.continuation;
+                    }
                 }
-            ]
+                const invoices = await Invoice.findAll({
+                    where: { order_id: orderId, customer_id: customerId }, limit: 2, transaction,
+                    attributes: ['invoice_number', 'status', 'total_amount', 'paid_amount', 'balance_amount']
+                });
+                if (invoices.length === 1) data.cardInvoice = invoices[0];
+            } catch {
+                data.cardPaymentStatus = 'needs_reconciliation';
+                data.cardPaymentContinuation = { action: 'none', reason: 'PAYMENT_REVIEW_REQUIRED' };
+            }
+            return data;
         });
 
         if (!order) {

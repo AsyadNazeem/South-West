@@ -1,4 +1,6 @@
 <script setup>
+import { trackVerifiedCardPurchase } from '@/services/analytics'
+import ComboPurchasedLine from '@/components/combo/ComboPurchasedLine.vue'
 import { productPathFor } from '@/utils/productSeo.js'
 import AccountPageHeader from '@/components/account/AccountPageHeader.vue'
 import { accountFeedback } from '@/utils/accountFeedback'
@@ -6,6 +8,8 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import OrderThumbnail from '@/components/account/OrderThumbnail.vue'
 import { useRouter } from 'vue-router'
 import api from '@/services/api'
+import { GATEWAY_CUSTOMER_ENABLED, PRODUCTION_GATEWAY } from '@/services/gatewayPayment.js'
+import { createPaymentFlow } from '@/services/gatewayPaymentFlow.js'
 
 const router = useRouter()
 
@@ -18,6 +22,7 @@ const activeFilter = ref('all')
 const searchText = ref('')
 const copiedTracking = ref('')
 const visibleCount = ref(10)
+const resumingOrder = ref(null)
 
 const FILTERS = [
   { key: 'all', label: 'All' },
@@ -78,6 +83,57 @@ const statusClass = (status) =>
 const paymentMethodLabel = (method) =>
   PAYMENT_METHOD_LABELS[String(method || '').toLowerCase()] || formatStatus(method)
 
+function orderPaymentLabel(payment, gatewayStatus) {
+  const method = String(payment?.payment_method || '').toLowerCase()
+  const status = String(payment?.payment_status || '').toLowerCase()
+  if (method === 'card') {
+    if (gatewayStatus === 'terminal_failure') return 'Payment failed'
+    if (gatewayStatus === 'terminal_cancellation') return 'Payment cancelled'
+    if (gatewayStatus === 'provider_attempt_failed') return 'Card attempt unsuccessful · payment unconfirmed'
+    if (gatewayStatus === 'pending_verification') return 'Pending verification'
+    if (['unknown', 'needs_reconciliation', 'expired'].includes(gatewayStatus)) return 'Payment under review'
+  }
+  if (method === 'card' && ['pending', 'unpaid'].includes(status)) return 'Awaiting payment'
+  if (method === 'card' && ['failed', 'cancelled'].includes(status)) return 'Check payment status'
+  return formatStatus(status)
+}
+
+function canCheckCardPayment(order) {
+  const payment = firstPayment(order.id)
+  return GATEWAY_CUSTOMER_ENABLED &&
+    ['card', 'online'].includes(String(payment?.payment_method || '').toLowerCase()) &&
+    ['pending', 'unpaid', 'failed', 'cancelled'].includes(String(payment?.payment_status || '').toLowerCase()) &&
+    String(order.status).toLowerCase() === 'pending'
+}
+
+function canResumeCardPayment(order) {
+  return PRODUCTION_GATEWAY && canCheckCardPayment(order) &&
+    orderDetails.value[order.id]?.cardPaymentContinuation?.action === 'resume_existing'
+}
+
+async function resumeCardPayment(order) {
+  if (resumingOrder.value !== null || !canResumeCardPayment(order)) return
+  resumingOrder.value = String(order.id)
+  try {
+    const flow = createPaymentFlow({
+      api,
+      onVerifiedReceipt: trackVerifiedCardPurchase,
+      storage: window.sessionStorage,
+      recoveryStorage: window.localStorage,
+      navigate: url => window.location.assign(url)
+    })
+    const result = await flow.resumeUnstarted(String(order.id), {
+      existingOnly: true, customerOnly: true
+    })
+    if (result.started) return
+  } catch {
+    // An unavailable or changed session is not a signal to create a new one.
+  } finally {
+    resumingOrder.value = null
+  }
+  await router.push({ name: 'payment-result', query: { orderId: String(order.id) } })
+}
+
 function tone(status) {
   const key = statusClass(status)
   if (['delivered', 'completed', 'paid', 'success'].includes(key)) return 'success'
@@ -105,7 +161,13 @@ function stepState(order, index) {
   return 'upcoming'
 }
 
-const statusMessage = (order) => STATUS_MESSAGES[currentStep(order)] || ''
+const statusMessage = (order) => {
+  const payment = firstPayment(order.id)
+  if (order.status === 'pending' && payment?.payment_method === 'card' && payment?.payment_status !== 'paid') {
+    return 'Your order is awaiting confirmed payment. It will not be processed until payment succeeds.'
+  }
+  return STATUS_MESSAGES[currentStep(order)] || ''
+}
 
 // Details helpers (the details come from the second API call)
 const firstPayment = (id) => orderDetails.value[id]?.payments?.[0] || null
@@ -302,7 +364,9 @@ onMounted(async () => {
               <span class="status" :class="`tone-${tone(order.status)}`">{{ formatStatus(order.status) }}</span>
             </header>
 
-            <div v-if="order.items?.length" class="order-preview">
+            <ComboPurchasedLine v-if="order.items?.[0]?.type === 'combo'" :line="order.items[0]" summary />
+            <ComboPurchasedLine v-for="combo in (order.items || []).slice(1).filter(line => line.type === 'combo')" :key="combo.id" :line="combo" summary />
+            <div v-if="order.items?.length && order.items[0].type !== 'combo'" class="order-preview">
               <OrderThumbnail :item="order.items[0].item" />
               <span class="preview-name">
                 {{ order.items[0].item?.item_name || 'Purchased product' }}
@@ -352,6 +416,8 @@ onMounted(async () => {
             <template v-else>
               <ul v-if="(orderDetails[order.id].items || []).length" class="items">
                 <li v-for="item in orderDetails[order.id].items" :key="item.id">
+                  <ComboPurchasedLine v-if="item.type === 'combo'" :line="item" />
+                  <template v-else>
                   <RouterLink
                     v-if="productPathFor(item.item)"
                     :to="productPathFor(item.item)"
@@ -360,15 +426,39 @@ onMounted(async () => {
                   <span v-else class="item-name">{{ item.item?.item_name || 'Product' }}</span>
                   <span class="item-qty">× {{ item.quantity }}</span>
                   <span class="item-price">LKR {{ formatAmount(item.line_total) }}</span>
+                  </template>
                 </li>
               </ul>
 
               <dl class="rows">
                 <div v-if="firstPayment(order.id)">
                   <dt>Payment</dt>
-                  <dd>
+                  <dd class="payment-status">
                     {{ paymentMethodLabel(firstPayment(order.id).payment_method) }}
-                    <span class="dot-status" :class="`tone-${tone(firstPayment(order.id).payment_status)}`">{{ formatStatus(firstPayment(order.id).payment_status) }}</span>
+                    <span class="dot-status" :class="`tone-${tone(firstPayment(order.id).payment_status)}`">{{ orderPaymentLabel(firstPayment(order.id), orderDetails[order.id].cardPaymentStatus) }}</span>
+                    <small v-if="orderDetails[order.id].cardCheckoutActivity === 'inactive'">
+                      Checkout appears inactive. Check payment status before paying again.
+                    </small>
+                    <button
+                      v-if="canResumeCardPayment(order)"
+                      type="button"
+                      class="link-button"
+                      :disabled="resumingOrder !== null"
+                      @click="resumeCardPayment(order)"
+                    >{{ resumingOrder === String(order.id) ? 'Opening payment...' : 'Continue Payment' }}</button>
+                    <RouterLink
+                      v-if="canCheckCardPayment(order)"
+                      :to="{ name: 'payment-result', query: { orderId: String(order.id) } }"
+                      class="link-button"
+                    >{{ orderDetails[order.id].cardPaymentContinuation?.action === 'dispatch_first' ? 'Continue Checkout' : 'Check payment status' }}</RouterLink>
+                  </dd>
+                </div>
+                <div v-if="orderDetails[order.id].cardInvoice">
+                  <dt>Invoice</dt>
+                  <dd>
+                    {{ orderDetails[order.id].cardInvoice.invoice_number }}
+                    · {{ formatStatus(orderDetails[order.id].cardInvoice.status) }}
+                    <small>LKR {{ formatAmount(orderDetails[order.id].cardInvoice.balance_amount) }} outstanding</small>
                   </dd>
                 </div>
                 <div v-else>
@@ -434,6 +524,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .btn.primary:hover { background: var(--color-primary-hover); color: var(--color-on-primary); }
 .link-button { padding: 0; background: none; border: 0; color: var(--color-primary); font: 600 12px var(--font-family-base); cursor: pointer; }
 .link-button:hover { text-decoration: underline; }
+.link-button:disabled { opacity: .6; cursor: wait; }
 .refresh-icon { width: 15px; height: 15px; }
 .refresh-icon.spinning { animation: spin .9s linear infinite; }
 
@@ -511,6 +602,7 @@ a.item-name:hover { color: var(--color-primary); text-decoration: underline; }
 .rows > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px; font-size: 13px; }
 .rows dt { color: var(--color-text-muted); }
 .rows dd { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
+.rows .payment-status { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .rows dd small { display: block; margin-top: 1px; color: var(--color-text-muted); font-size: 12px; font-weight: 400; line-height: 1.4; }
 .rows .muted-dd { color: var(--color-text-muted); font-weight: 400; }
 .dot-status { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; font-size: 12px; font-weight: 600; }

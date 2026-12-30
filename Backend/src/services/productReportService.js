@@ -2,6 +2,7 @@
 
 const { QueryTypes } = require('sequelize');
 const { Item } = require('../models');
+const productSalesScope = require('./salesOrderScope').confirmedSalesSql('o');
 
 const TIMEZONE = 'Asia/Colombo';
 
@@ -133,6 +134,7 @@ const PRODUCT_JOINS = `
         ON o.id = oi.order_id
         AND o.order_type = 'online'
         AND o.status NOT IN ('cancelled', 'returned')
+            AND ${productSalesScope}
         AND o.order_date >= :start
         AND o.order_date < :endExclusive
 `;
@@ -212,6 +214,7 @@ async function getCategorySales(query = {}) {
             ON o.id = oi.order_id
             AND o.order_type = 'online'
             AND o.status NOT IN ('cancelled', 'returned')
+            AND ${productSalesScope}
             AND o.order_date >= :start
             AND o.order_date < :endExclusive
         GROUP BY c.id, c.code, c.name
@@ -264,6 +267,7 @@ async function getBrandSales(query = {}) {
             ON o.id = oi.order_id
             AND o.order_type = 'online'
             AND o.status NOT IN ('cancelled', 'returned')
+            AND ${productSalesScope}
             AND o.order_date >= :start
             AND o.order_date < :endExclusive
         GROUP BY b.id, b.code, b.name
@@ -318,6 +322,7 @@ async function getVariantSales(query = {}) {
         LEFT JOIN item_variants v ON v.id = oi.variant_id
         WHERE o.order_type = 'online'
           AND o.status NOT IN ('cancelled', 'returned')
+            AND ${productSalesScope}
           AND o.order_date >= :start
           AND o.order_date < :endExclusive
         GROUP BY

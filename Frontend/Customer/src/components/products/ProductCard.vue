@@ -4,7 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import api from '@/services/api'
 import { getCustomerWishlistItemIds, updateCustomerWishlistItem } from '@/services/customerWishlist'
-import { analyticsItem, trackAddToCart, trackEvent } from '@/services/analytics'
+import { analyticsItem, metaProductItem, trackAddToCart, trackEvent, trackMetaCommerce } from '@/services/analytics'
 import {
   getMediaUrl,
   getResponsiveImageSrcSet,
@@ -195,7 +195,7 @@ const stockChip = computed(() => {
   return { tone: 'ok', text: 'In stock' }
 })
 
-const link = computed(() => productPathFor(props.product) || '/')
+const link = computed(() => productPathFor(props.product))
 
 function formatPrice(value) {
   return `Rs. ${Number(value).toLocaleString('en-LK', { maximumFractionDigits: 0 })}`
@@ -276,6 +276,7 @@ async function handleWishlist() {
   try {
     if (next) {
       await wishlistApi.add()
+      trackMetaCommerce('AddToWishlist', [metaProductItem(props.product)])
     } else {
       await wishlistApi.remove()
     }
@@ -319,7 +320,7 @@ async function handleAddToCart() {
 
     if (variants.length > 1) {
       cartState.value = 'idle'
-      router.push(link.value)
+      if (link.value) router.push(link.value)
       return
     }
 
@@ -370,7 +371,7 @@ async function handleAddToCart() {
     }
 
     cartState.value = 'added'
-    try { trackAddToCart(props.product, 1) } catch { /* Analytics must not affect cart updates. */ }
+    try { trackAddToCart(props.product, 1, price.value, variant) } catch { /* Analytics must not affect cart updates. */ }
     showToast('Added to cart')
 
     clearTimeout(cartTimer)
@@ -400,8 +401,9 @@ onBeforeUnmount(() => {
 <template>
   <li class="product-card" :class="{ 'is-out': !inStock, 'is-list': layout === 'list' }">
     <div class="image-wrap">
-      <RouterLink
-        :to="link"
+      <component
+        :is="link ? RouterLink : 'span'"
+        :to="link || undefined"
         class="image-link"
         :aria-label="`View ${name}`"
         @click="handleImageLinkClick"
@@ -422,7 +424,7 @@ onBeforeUnmount(() => {
         <span v-else class="image-fallback">
           {{ name.charAt(0).toUpperCase() }}
         </span>
-      </RouterLink>
+      </component>
 
       <template v-if="imageSlides.length > 1">
         <button
@@ -548,7 +550,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <RouterLink :to="link" class="card-link" @click="trackSelectItem">
+    <component :is="link ? RouterLink : 'span'" :to="link || undefined"  class="card-link" @click="trackSelectItem">
       <div class="body">
         <p v-if="product.brand" class="brand">{{ product.brand }}</p>
         <h3 class="name">{{ name }}</h3>
@@ -578,7 +580,7 @@ onBeforeUnmount(() => {
           </span>
         </div>
       </div>
-    </RouterLink>
+    </component>
   </li>
 </template>
 
@@ -866,61 +868,6 @@ onBeforeUnmount(() => {
   gap: var(--space-2);
 }
 
-.product-action-btn {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  border: 1px solid var(--color-border-soft);
-  border-radius: 50%;
-  background: var(--color-surface);
-  color: var(--color-primary);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 14%);
-  cursor: pointer;
-  transition:
-    background var(--transition-fast),
-    color var(--transition-fast),
-    border-color var(--transition-fast),
-    transform var(--transition-fast);
-}
-
-.product-action-btn svg {
-  width: 18px;
-  height: 18px;
-}
-
-.product-action-btn:hover:not(:disabled) {
-  border-color: var(--color-primary);
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-}
-
-.product-action-btn:active:not(:disabled) {
-  transform: scale(0.92);
-}
-
-.product-action-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.product-action-btn:focus-visible {
-  outline: 2px solid var(--color-focus-outline);
-  outline-offset: 2px;
-}
-
-/* Wishlisted: filled red heart */
-.wishlist-btn.active {
-  color: var(--color-danger);
-}
-
-.wishlist-btn.active:hover:not(:disabled) {
-  background: var(--color-danger);
-  border-color: var(--color-danger);
-  color: var(--color-on-primary);
-}
-
 /* Added to cart: green check */
 .cart-btn.added {
   border-color: transparent;
@@ -988,14 +935,6 @@ onBeforeUnmount(() => {
     opacity: 1;
     transform: translateY(0);
     pointer-events: auto;
-  }
-}
-
-/* Touch screens: larger buttons */
-@media (pointer: coarse) {
-  .product-action-btn {
-    width: 40px;
-    height: 40px;
   }
 }
 
@@ -1287,7 +1226,6 @@ onBeforeUnmount(() => {
   .image-link img,
   .image-nav,
   .product-actions,
-  .product-action-btn,
   .toast-enter-active,
   .toast-leave-active {
     transition: none;
@@ -1306,3 +1244,4 @@ onBeforeUnmount(() => {
   }
 }
 </style>
+<style scoped src="@/assets/styles/product-card-actions.css"></style>

@@ -1,6 +1,7 @@
 'use strict';
 
 const { PrepaidDeliverySetting } = require('../models');
+const { billableKilograms } = require('./shippingWeight');
 
 const PREPAID_METHODS = new Set(['card', 'koko', 'mintpay']);
 
@@ -13,15 +14,22 @@ async function calculateDeliveryCharge({
     district,
     area,
     totalWeightKg,
+    totalWeightMilligrams,
     transaction
 }) {
     const weight = Number(totalWeightKg);
 
-    if (!Number.isFinite(weight) || weight < 0) {
-        throw new Error('Invalid total delivery weight.');
-    }
+    let billableKg;
 
-    const billableKg = Math.max(1, Math.ceil(weight));
+    if (totalWeightMilligrams !== undefined) {
+        billableKg = billableKilograms(totalWeightMilligrams);
+    } else {
+        if (!Number.isFinite(weight) || weight < 0) {
+            throw new Error('Invalid total delivery weight.');
+        }
+
+        billableKg = Math.max(1, Math.ceil(weight));
+    }
     const normalizedMethod = String(paymentMethod || 'cash')
         .trim()
         .toLowerCase();

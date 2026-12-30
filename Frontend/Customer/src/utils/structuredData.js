@@ -1,9 +1,13 @@
+import { codOffer } from './codOffer.js'
+import { normalizeAttributes, variantColors } from './variantSelection.js'
+import { isActiveVariant } from './variantUrl.js'
+
 const SITE_URL = 'https://southwest.lk'
 
 export function setStructuredData(key, value) {
   const id = `southwest-jsonld-${key}`
   let script = document.getElementById(id)
-  if (!value) {
+  if (!value || import.meta.env?.MODE === 'staging') {
     script?.remove()
     return
   }
@@ -46,31 +50,66 @@ export function websiteSchema() {
   }
 }
 
-export function productSchema(product, path, image, selectedVariant = null) {
+function catalogText(value) {
+  if (typeof value !== 'string') return ''
+  const text = value.trim()
+  return text.length <= 200 && !/[<>\u0000-\u001f\u007f]/.test(text) &&
+    !/^(?:default|not specified|unknown|n\/a|none|null|undefined|-)$/i.test(text) ? text : ''
+}
+
+function variantId(variant) {
+  const id = variant?.id
+  return (typeof id === 'string' || Number.isSafeInteger(id)) &&
+    /^[1-9][0-9]{0,19}$/.test(String(id)) ? String(id) : ''
+}
+
+function variantDimensions(variant) {
+  const result = {}
+  const attributes = normalizeAttributes(variant?.attributes)
+  const colors = variantColors(variant).map(color => catalogText(color.name)).filter(Boolean)
+  if (colors.length) result.color = colors.join(' and ')
+  for (const key of ['size', 'material', 'pattern']) {
+    const matches = Object.entries(attributes).filter(([name]) => name.trim().toLowerCase() === key)
+    if (matches.length === 1 && catalogText(matches[0][1])) result[key] = catalogText(matches[0][1])
+  }
+  return result
+}
+
+function variantGroup(product, variants, canonicalUrl) {
+  const active = Array.isArray(variants) ? variants.filter(isActiveVariant) : []
+  const id = variantId(product)
+  if (!id || active.length < 2) return null
+  const ids = active.map(variantId)
+  const skus = active.map(v => catalogText(v.variant_sku))
+  if (ids.some(v => !v) || skus.some(v => !v) ||
+      new Set(ids).size !== active.length || new Set(skus).size !== active.length) return null
+  const dimensions = active.map(variantDimensions)
+  const varies = ['color', 'size', 'material', 'pattern'].filter(key =>
+    dimensions.every(d => d[key]) && new Set(dimensions.map(d => d[key].toLowerCase())).size > 1)
+  if (!varies.length || new Set(dimensions.map(d => JSON.stringify(varies.map(k => d[k].toLowerCase())))).size !== active.length) return null
+  return {
+    '@type': 'ProductGroup',
+    '@id': `${canonicalUrl}#product-group`,
+    name: String(product.item_name || product.name || product.product_name).trim(),
+    url: canonicalUrl,
+    productGroupID: `sw-p-${id}`,
+    variesBy: varies.map(key => `https://schema.org/${key}`),
+  }
+}
+
+export function productSchema(product, path, image, selectedVariant = null, variants = product?.variants) {
   const name = String(
     product?.item_name || product?.name || product?.product_name || ''
   ).trim()
 
-  const priceSource = selectedVariant || product
-  const priceKeys = selectedVariant
-    ? ['selling_price', 'price', 'unit_price', 'sale_price']
-    : ['price', 'selling_price']
-
-  let rawPrice = null
-
-  for (const key of priceKeys) {
-    const value = priceSource?.[key]
-
-    if (value === null || value === undefined || value === '') continue
-
-    const numericValue = Number(value)
-
-    if (Number.isFinite(numericValue)) {
-      rawPrice = numericValue
-      break
-    }
+  if (selectedVariant && !isActiveVariant(selectedVariant)) return null
+  const id = variantId(selectedVariant)
+  if (selectedVariant?.id != null && !id) return null
+  if (id && Array.isArray(variants)) {
+    const matches = variants.filter(v => isActiveVariant(v) && variantId(v) === id)
+    if (matches.length !== 1 || matches[0] !== selectedVariant) return null
   }
-
+  const rawPrice = selectedVariant ? codOffer(selectedVariant)?.price : (product?.price ?? product?.selling_price)
   const price = Number(rawPrice)
   const productPath = String(path || '')
 
@@ -144,11 +183,19 @@ export function productSchema(product, path, image, selectedVariant = null) {
     ''
   ).trim()
 
+  const variantUrl = new URL(canonicalUrl.href)
+  if (id) variantUrl.searchParams.set('variant', id)
+  const variantName = id ? catalogText(selectedVariant.variant_name) : ''
+  const sku = id ? catalogText(selectedVariant.variant_sku) : (product.item_code || product.sku)
+  const group = id ? variantGroup(product, variants, canonicalUrl.href) : null
+  const condition = catalogText(product.condition).toLowerCase()
+  const conditionType = { new: 'NewCondition', used: 'UsedCondition', refurbished: 'RefurbishedCondition' }[condition]
   const offer = {
     '@type': 'Offer',
     priceCurrency: 'LKR',
     price: price.toFixed(2),
-    url: canonicalUrl.href,
+    url: variantUrl.href,
+    ...(conditionType ? { itemCondition: `https://schema.org/${conditionType}` } : {}),
     ...(
       Number.isFinite(stockQuantity) ||
       stockSource?.is_active === false ||
@@ -165,14 +212,20 @@ export function productSchema(product, path, image, selectedVariant = null) {
   return {
     '@context': 'https://schema.org',
     '@type': 'Product',
-    name,
-    description: String(product.description || '')
+    name: variantName && !name.toLowerCase().includes(variantName.toLowerCase()) ? `${name} (${variantName})` : name,
+    ...(id ? { url: variantUrl.href, '@id': `${variantUrl.href}#product`, ...variantDimensions(selectedVariant) } : {}),
+    ...(group ? { inProductGroupWithID: group.productGroupID, isVariantOf: group } : {}),
+    description: String(
+      (id ? selectedVariant?.variant_description : null) ||
+      product.description ||
+      ''
+    )
       .replace(/<[^>]*>/g, ' ')
       .trim()
       .slice(0, 5000) || undefined,
     image: imageUrl.href,
-    sku: product.item_code || product.sku || undefined,
-    brand: brandName
+    sku: sku || undefined,
+    brand: selectedVariant?.manufacturer_brand_unknown !== true && brandName
       ? {
           '@type': 'Brand',
           name: brandName

@@ -184,7 +184,7 @@ test('public banner API reports desktop and mobile variants independently', asyn
 test('store product image serialization adds metadata per image and retains base URL', async () => {
     const storedPath = await writeImageSet('items/images', randomUUID(), [320]);
     const models = {
-        Item: { async findAll() { return [{ id: 1, toJSON: () => ({
+        Item: { async findAll() { return [{ id: 1, is_active: true, toJSON: () => ({
             id: 1, item_name: 'Sample', is_new: true,
             new_label_expires_at_ms: Date.now() + 14 * 86_400_000,
             images: [{
@@ -193,13 +193,13 @@ test('store product image serialization adds metadata per image and retains base
             }],
             specificationValues: [],
         }) }]; } },
-        ItemVariant: { async findAll() { return [{ id: 11, item_id: 1 }]; } },
+        ItemVariant: { async findAll() { return [{ id: 11, item_id: 1, is_active: true }]; } },
         ItemPrice: { async findAll() { return [{ item_id: 1, variant_id: 11, price: 10, currency: 'LKR' }]; } },
         InventoryStock: { async findAll() { return []; } },
         ProductReview: { async findAll() { return []; } },
         Brand: {}, Category: {}, Warranty: {}, ItemImage: {},
         ItemSpecificationValue: {}, ItemSpecification: {},
-        InventoryLocation: {}, ItemPaymentPrice: {}, ItemColor: {},
+        InventoryLocation: {}, ItemPaymentPrice: { async findAll() { return []; } }, ItemColor: {},
         sequelize: {},
     };
     const controller = proxyquire('../controllers/storeProductController', {

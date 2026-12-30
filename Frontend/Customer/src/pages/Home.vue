@@ -1,4 +1,8 @@
 <script setup>
+import { homeTitle, homeDescription, homeLinks, homeCatalogueLinks } from '../utils/homeIntroduction.js'
+import { trackSearch } from '@/services/analytics'
+import ComboSearchResults from '@/components/combo/ComboSearchResults.vue'
+
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/services/api'
@@ -12,6 +16,7 @@ import { organizationSchema, setStructuredData, websiteSchema } from '@/utils/st
 
 const ProductGrid = defineAsyncComponent(() => import('@/components/products/ProductGrid.vue'))
 const HomeCategoryRails = defineAsyncComponent(() => import('@/components/home/HomeCategoryRails.vue'))
+const HomeComboOffers = defineAsyncComponent(() => import('@/components/home/HomeComboOffers.vue'))
 const HomeDiscount = defineAsyncComponent(() => import('@/components/home/HomeDiscount.vue'))
 const ProductFilters = defineAsyncComponent(() => import('@/components/products/ProductFilters.vue'))
 const ProductSort = defineAsyncComponent(() => import('@/components/products/ProductSort.vue'))
@@ -27,6 +32,7 @@ const DEFAULT_HOMEPAGE_SECTIONS = [
   'shop_categories',
   'shop_brands',
   'discount_products',
+  'combo_offers',
   'top_rated_products',
   'promo_banner_1',
   'category_product_rows',
@@ -64,8 +70,7 @@ function homepageSectionOrder(sectionKey) {
   return section?.sort_order ?? 999
 }
 
-// Only the sections immediately surrounding Category Product Rows
-// can be inserted between its individual product rows.
+// Configured sections can be inserted after any available category.
 const insertedHomepageSections = computed(() => {
   const ordered = [...homepageSections.value].sort(
     (a, b) => a.sort_order - b.sort_order
@@ -84,11 +89,19 @@ const insertedHomepageSections = computed(() => {
     return []
   }
 
-  return ordered.filter((section, index) => {
+  return ordered.filter(section => {
     if (!section.is_active) return false
-    if (Math.abs(index - categoryIndex) !== 1) return false
+    if (section.section_key === 'category_product_rows') return false
 
-    const row = section.settings?.after_category_row
+    const settings = section.settings || {}
+
+    if (settings.after_category_id != null) {
+      return homepageCategories.value.some(
+        category => String(category.id) === String(settings.after_category_id)
+      )
+    }
+
+    const row = settings.after_category_row
 
     return Number.isSafeInteger(row) && row >= 1
   })
@@ -146,6 +159,8 @@ function isInsertedHomepageSection(sectionKey) {
   )
 }
 
+const comboOffersEnabled = ref(false)
+
 async function loadHomepageSections() {
   try {
     const response = await api.get('/store/homepage-sections')
@@ -155,6 +170,7 @@ async function loadHomepageSections() {
       throw new Error('Invalid homepage configuration')
     }
 
+    comboOffersEnabled.value = response.data.combo_offers_enabled === true
     homepageSections.value = sections
       .sort((a, b) => a.sort_order - b.sort_order)
   } catch (error) {
@@ -466,6 +482,7 @@ const DEFAULT_FILTERS = {
 const filters = ref({ ...DEFAULT_FILTERS })
 const appliedFilters = ref({ ...DEFAULT_FILTERS })
 
+let lastMeasuredSearch = ''
 const searchQuery = computed(() =>
     typeof route.query.search === 'string' ? route.query.search.trim() : '',
 )
@@ -501,12 +518,101 @@ const maxAvailablePrice = computed(() => {
 })
 
 // Product filtering and sorting are handled by the backend.
-const visibleProducts = computed(() => products.value)
+// Keep fetched products separate from displayed products.
+const landingColumns = ref(6)
+const landingRows = ref(3)
+
+const landingTarget = computed(() =>
+  landingColumns.value * landingRows.value
+)
+
+const visibleProducts = computed(() => {
+  if (isProductListing.value) return products.value
+
+  const available = products.value.length
+  const columns = landingColumns.value
+  const target = landingTarget.value
+
+  // Allow a partial final row only when the API is exhausted.
+  if (!hasMore.value && available <= target) {
+    return products.value
+  }
+
+  const completeCount =
+    Math.floor(Math.min(available, target) / columns) * columns
+
+  return products.value.slice(0, completeCount)
+})
+
+const canLoadMore = computed(() =>
+  isProductListing.value
+    ? hasMore.value
+    : hasMore.value ||
+      products.value.length > visibleProducts.value.length
+)
+
+function updateLandingColumns(columns) {
+  if (!isProductListing.value && columns > 0) {
+    landingColumns.value = columns
+  }
+}
+
+async function handleLoadMore() {
+  if (loading.value || loadingMore.value) return
+
+  if (isProductListing.value) {
+    await loadProducts(false)
+    return
+  }
+
+  if (error.value) return
+
+  landingRows.value += 3
+  await fillLandingRows()
+}
+
+async function fillLandingRows() {
+  const requestId = latestProductRequest
+
+  while (
+    requestId === latestProductRequest &&
+    !isProductListing.value &&
+    !loading.value &&
+    !loadingMore.value &&
+    !error.value &&
+    hasMore.value &&
+    products.value.length < landingTarget.value
+  ) {
+    const previousCursor = nextCursor.value
+
+    await loadProducts(false)
+
+    // Prevent repeated requests if the cursor does not advance.
+    if (
+      requestId !== latestProductRequest ||
+      error.value ||
+      (hasMore.value && nextCursor.value === previousCursor)
+    ) {
+      break
+    }
+  }
+}
+
+async function retryProducts() {
+  if (isProductListing.value || !products.value.length) {
+    await loadProducts(products.value.length === 0)
+    return
+  }
+
+  error.value = ''
+  await fillLandingRows()
+}
 
 const hasMore = ref(false)
 const nextCursor = ref(null)
 const shuffleSeed = ref(null)
 const loadingMore = ref(false)
+let latestProductRequest = 0
 
 // The product rails are rendered by HomeDiscount.vue.
 const isProductListing = computed(() =>
@@ -566,7 +672,10 @@ function getFilterId(value) {
 }
 
 async function loadProducts(reset = true) {
+  const requestId = reset ? ++latestProductRequest : latestProductRequest
   if (reset) {
+    landingRows.value = 3
+    loadingMore.value = false
     products.value = []
     nextCursor.value = null
     shuffleSeed.value = null
@@ -576,6 +685,7 @@ async function loadProducts(reset = true) {
   } else {
     if (loading.value || loadingMore.value || !hasMore.value) return
     loadingMore.value = true
+    error.value = ''
   }
 
   try {
@@ -587,6 +697,8 @@ async function loadProducts(reset = true) {
       sort: sortBy.value,
     }
 
+    // Only the unfiltered homepage keeps the existing shuffled order.
+    if (isProductListing.value) params.order = 'stable'
     if (shuffleSeed.value) params.seed = shuffleSeed.value
     if (!reset && nextCursor.value) params.cursor = nextCursor.value
 
@@ -632,6 +744,7 @@ async function loadProducts(reset = true) {
     if (applied.inStock) params.inStock = 1
 
     const response = await api.get('/store/products', { params })
+    if (requestId !== latestProductRequest) return
     const payload = response.data
     const list = Array.isArray(payload?.data) ? payload.data : null
 
@@ -640,6 +753,10 @@ async function loadProducts(reset = true) {
     }
 
     if (reset) {
+      if (lastMeasuredSearch !== searchQuery.value) {
+        lastMeasuredSearch = searchQuery.value
+        trackSearch(lastMeasuredSearch)
+      }
       products.value = list
     } else {
       const existingIds = new Set(
@@ -655,21 +772,33 @@ async function loadProducts(reset = true) {
     nextCursor.value = payload.pagination.nextCursor
     hasMore.value = Boolean(payload.pagination.hasMore)
   } catch (err) {
-    error.value = err.response?.data?.message ||
-      err.message ||
-      'Please try again later.'
+    if (requestId === latestProductRequest) {
+      error.value = err.response?.data?.message || err.message || 'Please try again later.'
+    }
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (requestId === latestProductRequest) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
 watch(
-  [showProducts, searchQuery, selectedCategoryId, selectedBrandId, sortBy, appliedFilters],
+  [showProducts, isProductListing, searchQuery, selectedCategoryId, selectedBrandId, sortBy, appliedFilters],
   () => {
     if (showProducts.value) loadProducts(true)
   },
   { immediate: true, deep: true }
+)
+
+watch(
+  [landingTarget, loading, isProductListing],
+  () => {
+    if (!isProductListing.value && !loading.value) {
+      void fillLandingRows()
+    }
+  },
+  { flush: 'post' }
 )
 
 let filterOptionsLoaded = false
@@ -730,6 +859,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+    latestProductRequest++
     featuredObserver?.disconnect()
     clearTimeout(catalogTimer)
     stopBannerRotation()
@@ -747,14 +877,15 @@ onBeforeUnmount(() => {
       :error="categoryError"
     />
 
+    <div v-if="$route.path === '/'" id="campaign-countdown-inline" />
+
+
     <main
       class="store-container"
       :class="{ 'landing-container': !isProductListing }"
     >
       <!-- Homepage: banner, benefits and featured product rails -->
       <template v-if="!isProductListing">
-        <h1 class="sr-only">South West online store</h1>
-
         <Teleport
           :to="insertionTarget('hero_banner') || 'body'"
           :disabled="!isInsertedHomepageSection('hero_banner') || !insertionTarget('hero_banner')"
@@ -1033,6 +1164,7 @@ onBeforeUnmount(() => {
           :style="{
             order: Math.min(
               homepageSectionOrder('discount_products'),
+              homepageSectionOrder('combo_offers'),
               homepageSectionOrder('top_rated_products'),
               homepageSectionOrder('promo_banner_1'),
               homepageSectionOrder('category_product_rows'),
@@ -1047,8 +1179,19 @@ onBeforeUnmount(() => {
           v-if="catalogReady && homepageSectionKeys.includes('discount_products') && !isInsertedHomepageSection('discount_products') && activeCategory === 'All Products'"
           :style="{ order: homepageSectionOrder('discount_products') }"
         >
-          <HomeDiscount :products="products" mode="discount" />
+          <HomeDiscount mode="discount" />
         </div>
+
+        <HomeComboOffers
+          v-if="
+            comboOffersEnabled &&
+            catalogReady &&
+            homepageSectionKeys.includes('combo_offers') &&
+            !isInsertedHomepageSection('combo_offers') &&
+            activeCategory === 'All Products'
+          "
+          :style="{ order: homepageSectionOrder('combo_offers') }"
+        />
 
         <div
           v-if="catalogReady && homepageSectionKeys.includes('top_rated_products') && !isInsertedHomepageSection('top_rated_products') && activeCategory === 'All Products'"
@@ -1085,8 +1228,17 @@ onBeforeUnmount(() => {
             @vue:beforeUnmount="mountedInsertionTargets = {}"
           >
             <template #inserted-section="{ section }">
-              <HomeInsertedSection
+              <HomeComboOffers
                 v-if="
+                  section.section_key === 'combo_offers' &&
+                  comboOffersEnabled &&
+                  catalogReady &&
+                  activeCategory === 'All Products'
+                "
+              />
+
+              <HomeInsertedSection
+                v-else-if="
                   ['shop_categories', 'shop_brands'].includes(section.section_key) ||
                   (
                     catalogReady &&
@@ -1158,6 +1310,7 @@ onBeforeUnmount(() => {
         <aside v-if="isProductListing" class="sidebar">
           <ProductFilters
             v-model:filters="filters"
+            :show-apply="true"
             :min-available-price="minAvailablePrice"
             :max-available-price="maxAvailablePrice"
             :brands="availableBrands"
@@ -1169,6 +1322,11 @@ onBeforeUnmount(() => {
         </aside>
 
         <section class="shop-main">
+          <ComboSearchResults
+            v-if="searchQuery"
+            :query="searchQuery"
+          />
+
           <div class="shop-heading">
             <div>
             <h1 v-if="searchQuery">
@@ -1232,16 +1390,17 @@ onBeforeUnmount(() => {
           <ProductGrid
             :products="visibleProducts"
             :loading="loading"
-            :error="error"
-            :view="view"
+            :error="!isProductListing && visibleProducts.length ? '' : error"
+            :view="isProductListing ? view : 'grid'"
+            @columns-change="updateLandingColumns"
           />
 
-          <div v-if="hasMore && !loading" class="load-more-container">
+          <div v-if="canLoadMore && !loading && !error" class="load-more-container">
             <button
               class="load-more-button"
               type="button"
               :disabled="loadingMore"
-              @click="loadProducts(false)"
+              @click="handleLoadMore"
             >
               {{ loadingMore ? 'Loading...' : 'Load More' }}
             </button>
@@ -1251,7 +1410,7 @@ onBeforeUnmount(() => {
             v-if="error"
             class="retry-button"
             type="button"
-            @click="loadProducts(products.length === 0)"
+            @click="retryProducts"
           >
             Try again
           </button>
@@ -1299,6 +1458,21 @@ onBeforeUnmount(() => {
           <p>Wishing you and your loved ones a joyful and blessed Eid.</p>
         </div>
       </aside>
+      <section v-if="!isProductListing" class="home-introduction" aria-labelledby="home-store-title">
+        <div class="home-introduction-overview">
+          <h1 id="home-store-title">{{ homeTitle }}</h1>
+          <p>{{ homeDescription }}</p>
+          <nav aria-label="Store navigation">
+            <RouterLink v-for="[path, label] in homeLinks" :key="path" :to="path">{{ label }}</RouterLink>
+          </nav>
+        </div>
+        <section v-if="homeCatalogueLinks.length" data-home-catalogue>
+          <h2>Explore the catalogue</h2>
+          <nav aria-label="Catalogue highlights">
+            <RouterLink v-for="[path, label] in homeCatalogueLinks" :key="path" :to="path">{{ label }}</RouterLink>
+          </nav>
+        </section>
+      </section>
     </main>
   </div>
 </template>
@@ -1980,5 +2154,72 @@ onBeforeUnmount(() => {
   .banner-placeholder {
     animation: none;
   }
+}
+
+/* Six columns for homepage Just For You */
+.landing-products :deep(.product-grid:not(.is-list)) {
+  --max-cols: 6;
+}
+
+
+/* Final storefront polish */
+.load-more-button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  min-width: 156px;
+  min-height: 44px;
+  padding: 10px 20px;
+  box-sizing: border-box;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-primary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.load-more-button:not(:disabled)::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin-top: -3px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+.load-more-button:hover:not(:disabled) {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-on-primary, #fff);
+}
+.load-more-button:focus-visible {
+  outline: 2px solid var(--color-focus-outline, var(--color-primary));
+  outline-offset: 3px;
+}
+.load-more-button:disabled { opacity: .6; cursor: not-allowed; }
+@media (prefers-reduced-motion: reduce) {
+  .load-more-button { transition: none; }
+}
+
+</style>
+
+<style>
+/* Homepage category link appearance */
+#app a[href^="/category/"] {
+    color: inherit;
+    text-decoration: none !important;
+}
+
+#app a[href^="/category/"]:hover {
+    text-decoration: none !important;
+}
+
+#app a[href^="/category/"]:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 3px;
 }
 </style>

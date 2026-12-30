@@ -22,8 +22,11 @@ function resetState(overrides = {}) {
         trackingEmails: [],
         statusItems: [],
         statusPayments: [],
+        attempts: [],
         commitCalls: 0,
         rollbackCalls: 0,
+        reservationReleaseError: null,
+        reservationReleaseCalls: 0,
         emailError: null,
         ...overrides
     });
@@ -54,6 +57,7 @@ const sequelize = {
 
 const order = {
     id: 501,
+    order_type: 'online',
     order_number: 'TEST-ORDER-501',
     total_amount: '1250.00',
     customer_id: null,
@@ -87,6 +91,8 @@ const models = {
     OrderItem: { async findAll() { return state.statusItems; } },
     Item: {},
     ItemVariant: {},
+    GatewayPaymentAttempt: { async findAll() { return state.attempts; } },
+    GatewayRefund: { async findAll() { return []; } },
     Payment: { async findAll() { return state.statusPayments; } },
 
     Customer: {
@@ -163,6 +169,12 @@ const controller = proxyquire(
         '../models': models,
         '../controllers/adminNotificationController': {
             async notifyAdmins() {}
+        },
+        '../services/gatewayStockReservationService': {
+            async releaseReservations() {
+                state.reservationReleaseCalls += 1;
+                return state.reservationReleaseError;
+            }
         },
         '../services/auditLogService': auditService,
         '../services/emailService': emailService,
@@ -353,8 +365,13 @@ test('courier handover requires courier and tracking details', async () => {
 test('courier handover updates delivery, history and tracking email', async () => {
     state.orderStatus = 'processing';
     state.paymentStatus = 'paid';
-    state.statusPayments = [{ payment_method: 'card', payment_status: 'paid' }];
+    state.statusPayments = [{ id: 12, order_id: order.id, payment_method: 'card', payment_status: 'paid',
+        amount: order.total_amount, transaction_reference: 'fixture-tx' }];
+    state.attempts = [{ id: 15, order_id: order.id, payment_id: 12, provider: 'payable', environment: 'sandbox',
+        currency: 'LKR', status: 'confirmed', expected_amount: order.total_amount,
+        provider_transaction_id: 'fixture-tx', provider_order_id: 'fixture-order' }];
     state.statusItems = [{
+        item_id: 42,
         item: { item_name: 'Device' },
         variant: { variant_name: 'Blue' },
         quantity: 2,
@@ -368,6 +385,7 @@ test('courier handover updates delivery, history and tracking email', async () =
     };
 
     order.customer_id = 7;
+    order.order_date = new Date('2026-12-01T08:00:00Z');
     state.deliveries = [makeDelivery()];
 
     const res = makeResponse();
@@ -396,10 +414,11 @@ test('courier handover updates delivery, history and tracking email', async () =
     assert.equal(state.trackingEmails.length, 1);
     assert.equal(state.trackingEmails[0].trackingUrl, 'http://courier.example/track/123');
     assert.deepEqual(state.trackingEmails[0].orderDetails, {
+        orderDate: order.order_date,
         paymentMethod: 'card',
         paymentStatus: 'paid',
         totalAmount: 'LKR 1250.00',
-        items: [{ name: 'Device', variantName: 'Blue', quantity: 2, lineTotal: 'LKR 1250.00' }]
+        items: [{ itemId: 42, name: 'Device', variantName: 'Blue', quantity: 2, lineTotal: 'LKR 1250.00' }]
     });
     assert.equal(state.statusEmails.length, 0);
     assert.equal(state.commitCalls, 1);
@@ -632,4 +651,78 @@ test('cancellation updates a pending delivery and preserves payment status', asy
     assert.equal(state.histories.length, 1);
     assert.equal(state.notifications.length, 0);
     assert.equal(state.commitCalls, 1);
+});
+
+
+test('uninitiated card cancellation rolls back when stock requires reconciliation', async () => {
+    state.statusPayments = [{
+        id: 12,
+        order_id: order.id,
+        payment_method: 'card',
+        payment_status: 'pending',
+        amount: order.total_amount,
+        transaction_reference: null
+    }];
+
+    state.attempts = [];
+    state.deliveries = [makeDelivery()];
+    state.reservationReleaseError =
+        'COMBO_INVENTORY_RECONCILIATION_REQUIRED';
+
+    const res = makeResponse();
+
+    await controller.updateOrderStatus(
+        makeRequest({
+            status: 'cancelled',
+            reason: 'Customer requested cancellation'
+        }),
+        res
+    );
+
+    assert.equal(res.statusCode, 409);
+    assert.equal(
+        res.body.code,
+        'COMBO_INVENTORY_RECONCILIATION_REQUIRED'
+    );
+    assert.equal(state.reservationReleaseCalls, 1);
+    assert.equal(state.orderStatus, 'pending');
+    assert.equal(state.paymentStatus, 'unpaid');
+    assert.equal(state.deliveries[0].delivery_status, 'pending');
+    assert.equal(state.commitCalls, 0);
+    assert.equal(state.rollbackCalls, 1);
+    assert.equal(state.notifications.length, 0);
+    assert.equal(state.statusEmails.length, 0);
+    assert.equal(state.histories.length, 0);
+});
+
+test('uninitiated card cancellation commits after successful reservation release', async () => {
+    state.statusPayments = [{
+        id: 12,
+        order_id: order.id,
+        payment_method: 'card',
+        payment_status: 'pending',
+        amount: order.total_amount,
+        transaction_reference: null
+    }];
+
+    state.attempts = [];
+    state.deliveries = [makeDelivery()];
+
+    const res = makeResponse();
+
+    await controller.updateOrderStatus(
+        makeRequest({
+            status: 'cancelled',
+            reason: 'Customer requested cancellation'
+        }),
+        res
+    );
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(state.reservationReleaseCalls, 1);
+    assert.equal(state.orderStatus, 'cancelled');
+    assert.equal(state.paymentStatus, 'unpaid');
+    assert.equal(state.deliveries[0].delivery_status, 'cancelled');
+    assert.equal(state.commitCalls, 1);
+    assert.equal(state.rollbackCalls, 0);
 });

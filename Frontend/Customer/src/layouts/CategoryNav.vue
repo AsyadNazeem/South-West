@@ -8,6 +8,7 @@ import {
   watch,
 } from 'vue'
 import { useRouter } from 'vue-router'
+import { directoryTarget } from '@/utils/landingPage'
 
 const router = useRouter()
 
@@ -93,18 +94,27 @@ async function positionDropdown(id) {
 
 watch(hoveredCategoryId, positionDropdown)
 
+function categoryDestination(category) {
+  if (category.id == null) return '/'
+
+  if (category.slug) {
+    return directoryTarget('category', category)
+  }
+
+  // Preserve compatibility with older catalog responses.
+  return {
+    path: '/',
+    query: { category: String(category.id) },
+  }
+}
+
 function selectMainCategory(category) {
   activeCategory.value = category.name
   hoveredCategoryId.value = null
 
   emit('category-selected', category)
 
-  router.push({
-    path: '/',
-    query: category.id == null
-        ? {}
-        : { category: String(category.id) },
-  })
+  router.push(categoryDestination(category))
 }
 
 function selectSubcategory(category) {
@@ -113,10 +123,7 @@ function selectSubcategory(category) {
 
   emit('category-selected', category)
 
-  router.push({
-    path: '/',
-    query: { category: String(category.id) },
-  })
+  router.push(categoryDestination(category))
 }
 
 function closeMenu() {

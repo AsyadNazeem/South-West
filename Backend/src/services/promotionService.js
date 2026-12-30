@@ -29,7 +29,8 @@ async function loadValidPromotion({
     code,
     customerId,
     transaction,
-    lock = false
+    lock = false,
+    existingOrderId
 }) {
     if (typeof code !== 'string' || !code.trim()) {
         throw promotionError('Enter a promo code.');
@@ -77,20 +78,19 @@ async function loadValidPromotion({
         );
     }
 
-    if (
-        promotion.usage_limit != null &&
-        Number(promotion.used_count) >= Number(promotion.usage_limit)
-    ) {
-        throw promotionError(
-            'This promo code has reached its usage limit.'
-        );
+    const existingRedemption = existingOrderId == null || customerId == null ? null : await OrderPromotion.findOne({
+        where: { order_id: existingOrderId, promotion_id: promotion.id, customer_id: customerId },
+        transaction
+    });
+    if (existingOrderId != null && (!existingRedemption || Number(promotion.used_count) < 1)) {
+        throw promotionError('This order no longer has a valid promo code redemption.');
     }
-
+    if (promotion.usage_limit != null && Number(promotion.used_count) - Number(Boolean(existingRedemption)) >=
+        Number(promotion.usage_limit)) {
+        throw promotionError('This promo code has reached its usage limit.');
+    }
     if (customerId == null) {
-        throw promotionError(
-            'You must be logged in to use a promo code.',
-            401
-        );
+        throw promotionError('You must be logged in to use a promo code.', 401);
     }
 
     const customerUsageCount = await OrderPromotion.count({
@@ -101,7 +101,7 @@ async function loadValidPromotion({
         transaction
     });
 
-    if (customerUsageCount >= 1) {
+    if (existingRedemption ? customerUsageCount !== 1 : customerUsageCount >= 1) {
         throw promotionError(
             'You have already used this promo code on your account.'
         );

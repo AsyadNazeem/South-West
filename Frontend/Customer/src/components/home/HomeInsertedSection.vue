@@ -31,7 +31,6 @@ defineEmits(['select-category'])
 
     <HomeDiscount
       v-else-if="sectionKey === 'discount_products'"
-      :products="products"
       mode="discount"
     />
 

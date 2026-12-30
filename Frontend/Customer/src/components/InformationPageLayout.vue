@@ -12,7 +12,7 @@ defineProps({
 
 <template>
   <main class="information-page">
-    <div class="information-container">
+    <div class="information-container storefront-container">
       <nav class="information-breadcrumb" aria-label="Breadcrumb">
         <RouterLink to="/">Home</RouterLink>
         <span>/</span>
@@ -81,10 +81,7 @@ defineProps({
   padding: 28px 0 72px;
   background: var(--color-background, #f8f9fb);
 }
-.information-container {
-  width: min(100% - 40px, 1040px);
-  margin: 0 auto;
-}
+.information-container { overflow-wrap: anywhere; }
 .information-breadcrumb {
   display: flex;
   gap: 10px;
@@ -93,7 +90,7 @@ defineProps({
   font-size: 13px;
 }
 .information-breadcrumb a { color: inherit; text-decoration: none; }
-.information-heading { max-width: 760px; margin-bottom: 34px; }
+.information-heading { margin-bottom: 34px; }
 .information-eyebrow {
   margin: 0 0 9px;
   color: var(--color-primary, #263b63);
@@ -234,7 +231,6 @@ defineProps({
 .information-button.primary { background: var(--color-primary, #263b63); color: #fff; }
 .information-button.secondary { background: transparent; color: var(--color-primary, #263b63); }
 @media (max-width: 650px) {
-  .information-container { width: min(100% - 28px, 1040px); }
   .information-card { grid-template-columns: 30px minmax(0, 1fr); padding: 19px 16px; gap: 10px; }
   .faq-item summary { grid-template-columns: 27px minmax(0, 1fr) 18px; padding: 16px; gap: 8px; }
   .faq-answer { padding: 0 16px 18px 51px; }

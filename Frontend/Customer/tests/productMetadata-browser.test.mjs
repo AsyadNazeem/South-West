@@ -23,7 +23,7 @@ async function buildFixtures(t) {
   }))
   const script = new URL('../scripts/generate-sitemap.mjs', import.meta.url)
   const setup = `globalThis.fetch = async input => Response.json(new URL(input).pathname.endsWith('/variants')
-    ? {data: []} : {data: ${JSON.stringify(products)}, pagination: {hasMore: false}})
+    ? {data: []} : new URL(input).pathname.endsWith('/landings') ? {success:true,count:0,data:[]} : {data: ${JSON.stringify(products)}, pagination: {hasMore: false}})
     await import(${JSON.stringify(script.href)})`
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', setup], {
     cwd: directory, encoding: 'utf8', env: { ...process.env, VITE_API_URL: 'https://fixture.test/api' },
@@ -125,6 +125,11 @@ test('built product heads match hydration, related-product navigation and refres
     if (snapshot) return route.fulfill({ contentType: 'text/html', body: snapshot.html })
     if (url.origin === origin && url.pathname !== '/') {
       return route.fulfill({ path: new URL('.' + url.pathname, dist).pathname })
+    }
+    if (url.pathname.includes('/store/products/resolve/')) {
+      const match = fixtures.find(f => url.pathname.endsWith('/' + f.meta.path.split('/').at(-1)))
+      const result = match && catalogMode === 'available' ? {status:200,path:match.meta.path} : {status:404}
+      return route.fulfill({headers:{'access-control-allow-origin':'*'},json:result})
     }
     const byID = fixtures.find(f => String(f.product.id) === url.pathname.split('/').at(-2))
     const id = url.searchParams.get('publicId')

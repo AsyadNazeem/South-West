@@ -1,4 +1,37 @@
 <script setup>
+import { comboImageUrl } from '@/services/comboCatalogue'
+import { comboPrice } from '@/utils/comboCatalogue'
+
+import HomeCampaignCountdown from '@/components/home/HomeCampaignCountdown.vue'
+
+const countdownDocked = ref(false)
+
+function updateHeaderScroll() {
+    const inline = document.getElementById(
+        'campaign-countdown-inline'
+    )
+
+    const navigation = document.querySelector(
+        '.site-header .main-header'
+    )
+
+    if (!inline || !navigation) {
+        countdownDocked.value = false
+        return
+    }
+
+    const bannerBottom =
+        inline.getBoundingClientRect().bottom
+
+    const navBottom =
+        navigation.getBoundingClientRect().bottom
+
+    countdownDocked.value =
+        inline.offsetHeight > 0 &&
+        bannerBottom <= navBottom
+}
+
+import { comboCartCount } from '@/services/comboCart'
 import { productPathFor } from '@/utils/productSeo.js'
 import {computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref} from 'vue'
 import {useRouter} from 'vue-router'
@@ -113,6 +146,15 @@ function getProductList(responseData) {
 
 
 function getSuggestionImage(product) {
+  if (product.isComboSuggestion) {
+    return {
+      src: comboImageUrl(
+        product.cover_image || product.gallery_images?.[0]
+      ),
+      srcset: ''
+    }
+  }
+
   const images = Array.isArray(product.images) ? product.images : []
 
   const primaryImage =
@@ -158,6 +200,10 @@ function getSuggestionImage(product) {
 
 
 function getSuggestionPrice(product) {
+  if (product.isComboSuggestion) {
+    return comboPrice(product)
+  }
+
   const price = Number(product.price ?? product.selling_price)
   return Number.isFinite(price) && price > 0
     ? `Rs. ${price.toLocaleString('en-LK', { maximumFractionDigits: 0 })}`
@@ -165,6 +211,10 @@ function getSuggestionPrice(product) {
 }
 
 function getSuggestionLink(product) {
+  if (product.isComboSuggestion) {
+    return '/combo-offers/' + encodeURIComponent(product.slug)
+  }
+
   return productPathFor(product) || '/'
 }
 
@@ -197,6 +247,30 @@ function scheduleSearch() {
       // Ignore results from an older search.
       if (requestId !== searchRequestId) return
 
+      const comboResponse = await api.get(
+        '/store/combo-offers',
+        {
+          params: {
+            search: query.slice(0, 100),
+            page: 1
+          },
+          quiet: true
+        }
+      ).catch(() => null)
+
+      if (requestId !== searchRequestId) return
+
+      const comboSuggestions = (
+        Array.isArray(comboResponse?.data?.data)
+          ? comboResponse.data.data
+          : []
+      ).slice(0, 3).map(offer => ({
+        ...offer,
+        id: 'combo-' + offer.slug,
+        item_name: offer.name,
+        isComboSuggestion: true
+      }))
+
       const normalizedQuery = query.toLowerCase()
 
       searchSuggestions.value = productCache
@@ -215,7 +289,12 @@ function scheduleSearch() {
 
           return searchableText.includes(normalizedQuery)
         })
-        .slice(0, 7)
+        .slice(0, 7 - comboSuggestions.length)
+
+      searchSuggestions.value = [
+        ...comboSuggestions,
+        ...searchSuggestions.value
+      ]
 
     } catch (error) {
       if (requestId === searchRequestId) {
@@ -310,6 +389,7 @@ async function logout() {
         // Clear the local session even if the server session has expired.
     } finally {
         sessionStorage.removeItem('customerToken')
+    comboCartCount.value = 0
         sessionStorage.removeItem('customerProfile')
 
         token.value = null
@@ -368,6 +448,9 @@ function handleKeydown(event) {
 }
 
 onMounted(() => {
+  window.addEventListener('scroll', updateHeaderScroll, {
+    passive: true
+  })
   loadCustomer()
 
   // Fires after login/logout in the same browser tab.
@@ -382,6 +465,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('scroll', updateHeaderScroll)
   window.removeEventListener('customer-request-logout', confirmLogout)
   window.removeEventListener('customer-auth-changed', handleAuthChanged)
   window.removeEventListener('storage', handleStorageChange)
@@ -392,7 +476,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <header class="site-header">
+  <header
+    class="site-header"
+  >
 
     <!-- Utility strip -->
     <div class="top-strip">
@@ -544,7 +630,7 @@ onUnmounted(() => {
               @keydown="handleSearchKeydown"
               enterkeyhint="search"
               autocomplete="off"
-              placeholder="Search products, brands and accessories"
+              placeholder="Search products, brands and combos"
               aria-label="Search products"
               aria-autocomplete="list"
               :aria-controls="searchOpen ? 'product-search-suggestions' : undefined"
@@ -577,7 +663,7 @@ onUnmounted(() => {
               class="search-suggestions"
           >
             <p v-if="searchLoading" class="search-suggestion-state" role="status">
-              Searching products...
+              Searching products and combos...
             </p>
 
             <p
@@ -585,7 +671,7 @@ onUnmounted(() => {
                 role="status"
                 class="search-suggestion-state"
             >
-              No matching products found.
+              No matching products or combos found.
             </p>
 
             <div id="product-search-suggestions" role="listbox" aria-label="Product suggestions">
@@ -628,6 +714,10 @@ onUnmounted(() => {
                     {{ product.item_name || product.name || 'Unnamed product' }}
                   </span>
                   <span class="search-suggestion-meta">
+                    <span
+                      v-if="product.isComboSuggestion"
+                      class="combo-search-badge"
+                    >Combo Offer</span>
                     <span v-if="product.brand">{{ product.brand }}</span>
                     <span v-if="product.item_code">{{ product.item_code }}</span>
                   </span>
@@ -649,17 +739,20 @@ onUnmounted(() => {
           </div>
         </form>
 
-        <RouterLink to="/cart" class="cart-link" aria-label="Shopping cart">
+        <RouterLink to="/cart" class="cart-link" :aria-label="comboCartCount ? 'Shopping cart, ' + comboCartCount + ' items' : 'Shopping cart'">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M3 4h2l2.1 10.1a2 2 0 0 0 2 1.6h8.7a2 2 0 0 0 2-1.6L21 8H6" stroke="currentColor"
                   stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
             <circle cx="10" cy="20" r="1.4" fill="currentColor"/>
             <circle cx="18" cy="20" r="1.4" fill="currentColor"/>
           </svg>
-          <span>Cart</span>
+          <span>Cart<span v-if="comboCartCount"> ({{ comboCartCount }})</span></span>
         </RouterLink>
       </div>
     </div>
+    <HomeCampaignCountdown
+      :docked="countdownDocked"
+    />
   </header>
 
   <!--
@@ -1550,4 +1643,64 @@ onUnmounted(() => {
   width: min(100%, 165px);
 }
 
+
+/* Keep navigation and campaign countdown together. */
+.site-header {
+    position: sticky;
+    top: calc(var(--strip-height) * -1);
+    transition: transform 220ms ease;
+}
+
+.site-header.header-hidden:not(:focus-within) {
+    transform: translateY(-100%);
+}
+
+@media (max-width: 850px) {
+    .site-header {
+        position: sticky;
+        top: calc(var(--strip-height) * -1);
+    }
+}
+
+@media (max-height: 480px) and (orientation: landscape) {
+    .site-header {
+        position: relative;
+        top: 0;
+    }
+
+    .site-header.header-hidden:not(:focus-within) {
+        transform: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .site-header {
+        transition: none;
+    }
+}
+
+/* Navigation remains visible in both scroll directions. */
+.site-header {
+    position: sticky;
+    top: calc(var(--strip-height) * -1);
+    transform: none;
+}
+
+@media (max-width: 850px) {
+    .site-header {
+        position: sticky;
+        top: calc(var(--strip-height) * -1);
+    }
+}
+
+.combo-search-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-size: 10px;
+  font-weight: 700;
+}
 </style>

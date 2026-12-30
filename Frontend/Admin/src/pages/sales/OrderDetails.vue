@@ -14,6 +14,19 @@ const route = useRoute()
 const router = useRouter()
 
 const order = ref(null)
+const gatewayOutcomeLabels = {
+  not_started: 'Payment session not started',
+  created: 'Payment session not started',
+  session_requested: 'Payment session requested',
+  awaiting_payment: 'Awaiting payment',
+  pending_verification: 'Pending verification',
+  confirmed: 'Settlement verified',
+  terminal_failure: 'Verified failure',
+  terminal_cancellation: 'Verified cancellation',
+  provider_attempt_failed: 'Card attempt unsuccessful · session unconfirmed',
+  unknown: 'Outcome unknown',
+  needs_reconciliation: 'Reconciliation required'
+}
 const loading = ref(true)
 const errorMessage = ref('')
 const savingStatus = ref(false)
@@ -78,7 +91,7 @@ const customerName = computed(() => {
   return [
     customer.first_name,
     customer.last_name
-  ].filter(Boolean).join(' ') || 'Guest Customer'
+  ].filter(Boolean).join(' ') || 'Registered Customer'
 })
 
 const addresses = computed(() => order.value?.addresses || [])
@@ -111,6 +124,7 @@ const shippingFields = computed(() => [
 const summaryRows = computed(() => getOrderSummaryRows(order.value || {}))
 
 const items = computed(() => order.value?.items || [])
+const combos = computed(() => items.value.filter(line => line.type === 'combo'))
 const payments = computed(() => order.value?.payments || [])
 const deliveries = computed(() => order.value?.deliveries || [])
 const promotions = computed(() => order.value?.promotions || [])
@@ -454,6 +468,50 @@ onBeforeUnmount(() => window.clearTimeout(copyStatusTimer))
           <span class="overview-label">Payment Status</span>
           <strong>{{ formatLabel(order.payment_status) }}</strong>
           <small>{{ formatLabel(order.order_type) }} order</small>
+          <small v-if="order.cardPaymentOutcome">
+            {{ gatewayOutcomeLabels[order.cardPaymentOutcome.gatewayStatus] || 'Outcome unconfirmed' }}
+          </small>
+          <small v-if="order.cardPaymentOutcome?.checkoutActivity === 'inactive'">
+            Checkout appears inactive · provider finality unconfirmed
+          </small>
+          <small v-if="order.cardPaymentOutcome?.gatewayStatus === 'confirmed' && order.cardPaymentOutcome.reconciliationRequired">
+            Later evidence requires reconciliation
+          </small>
+          <small v-if="order.cardPaymentContinuation">
+            {{ formatLabel(order.cardPaymentContinuation.reason.toLowerCase()) }}
+          </small>
+          <small v-for="attempt in order.cardPaymentAttempts" :key="attempt.id">
+            Attempt {{ attempt.id }} · {{ formatLabel(attempt.status) }} · {{ attempt.currency }} {{ formatAmount(attempt.amount) }}
+            <template v-if="attempt.createdAt"> · {{ formatDate(attempt.createdAt, true) }}</template>
+          </small>
+        </div>
+
+        <div v-if="order.cardPaymentNotification || order.cardPaymentNotificationUnavailable"
+             class="overview-card">
+          <span class="overview-label">Paid Invoice Delivery</span>
+          <template v-if="order.cardPaymentNotification">
+            <strong>{{ order.cardPaymentNotification.status === 'sent' ? 'Accepted by transport' : formatLabel(order.cardPaymentNotification.status) }}</strong>
+            <small>{{ order.cardPaymentNotification.recipientMasked || 'Recipient unavailable' }} · {{ order.cardPaymentNotification.attempts }} attempts</small>
+            <small v-if="order.cardPaymentNotification.lastAttemptAt">
+              Last attempt {{ formatDate(order.cardPaymentNotification.lastAttemptAt, true) }}
+            </small>
+            <small v-if="order.cardPaymentNotification.nextRetryAt">
+              Eligible after {{ formatDate(order.cardPaymentNotification.nextRetryAt, true) }}
+            </small>
+            <small v-if="order.cardPaymentNotification.leaseExpiresAt">
+              Claim expires {{ formatDate(order.cardPaymentNotification.leaseExpiresAt, true) }}
+            </small>
+            <small v-if="order.cardPaymentNotification.acceptedAt">
+              Accepted {{ formatDate(order.cardPaymentNotification.acceptedAt, true) }}
+            </small>
+            <small v-if="order.cardPaymentNotification.failureCategory">
+              {{ formatLabel(order.cardPaymentNotification.failureCategory) }}
+            </small>
+            <small v-if="order.cardPaymentNotification.acceptanceReferenceSuffix">
+              Acceptance reference {{ order.cardPaymentNotification.acceptanceReferenceSuffix }}
+            </small>
+          </template>
+          <small v-else>Delivery status unavailable</small>
         </div>
 
         <div class="overview-card">
@@ -494,7 +552,7 @@ onBeforeUnmount(() => window.clearTimeout(copyStatusTimer))
                 <tbody>
                   <tr v-for="(item, index) in items" :key="item.id || index">
                     <td>
-                      <strong>{{ itemName(item) }}</strong>
+                      <strong>{{ itemName(item) }}</strong><small v-if="item.type === 'combo'">Combo · {{ item.components.length }} included products</small>
                       <small v-if="variantDescription(item.variant)">
                         {{ variantDescription(item.variant) }}
                       </small>
@@ -513,6 +571,27 @@ onBeforeUnmount(() => window.clearTimeout(copyStatusTimer))
                 </tbody>
               </table>
             </div>
+          </section>
+
+          <section v-if="combos.length" class="card">
+            <div class="card-header"><h2>Combo packing and dispatch</h2><p>Pick the listed quantities. Recorded sourcing locations appear where assigned.</p></div>
+            <details v-for="combo in combos" :key="combo.id" class="combo-packing" open>
+              <summary>{{ combo.item.item_name }} · {{ combo.item.item_code }} · {{ combo.quantity }} combos</summary>
+              <p>Base Rs. {{ formatAmount(combo.base_price) }} · Configured Rs. {{ formatAmount(combo.unit_price) }}
+                · Packaging {{ combo.packaging_weight?.value }} {{ combo.packaging_weight?.unit }} per combo
+                · Shipment {{ combo.shipment_weight_mg / 1000000 }} kg</p>
+              <ul>
+                <li v-for="component in combo.components" :key="component.order_item_id">
+                  <strong>{{ component.name }} · {{ component.variant_sku }} × {{ component.quantity }}</strong>
+                  <p>{{ component.variant_name }} · {{ variantDescription({ attributes: component.attributes }) }}
+                    <template v-if="component.location_id">· {{ component.location_name || ('Location ' + component.location_id) }}</template>
+                    · {{ component.unit_weight_mg / 1000000 }} kg each</p>
+                  <p>Variant addition Rs. {{ formatAmount(component.price_addition) }}
+                    · Allocated purchase value Rs. {{ formatAmount(component.allocated_line_total) }}</p>
+                  <p v-if="component.warranty">Warranty · {{ component.warranty.name }} · {{ component.warranty.duration_value }} {{ component.warranty.duration_unit }}</p>
+                </li>
+              </ul>
+            </details>
           </section>
 
           <section class="card">
@@ -627,6 +706,7 @@ onBeforeUnmount(() => window.clearTimeout(copyStatusTimer))
               </div>
               <div>
                 <strong>{{ customerName }}</strong>
+                <span>{{ order.customer_id ? 'Registered Customer' : 'Guest Customer' }}</span>
                 <span>{{ order.customer?.email || order.customer_email || '-' }}</span>
                 <span>{{ order.customer?.phone || order.customer_phone || '-' }}</span>
               </div>
@@ -925,6 +1005,9 @@ onBeforeUnmount(() => window.clearTimeout(copyStatusTimer))
 </template>
 
 <style scoped>
+.combo-packing { padding: .8rem 1rem; overflow-wrap: anywhere; }
+.combo-packing summary { cursor: pointer; font-weight: 700; }
+.combo-packing li { margin-block: .6rem; }
 .page-container {
   width: 100%;
   font-family: var(--font-family);

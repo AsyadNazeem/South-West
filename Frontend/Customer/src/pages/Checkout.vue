@@ -1,15 +1,40 @@
 <script setup>
+import ComboOfferImage from '@/components/combo/ComboOfferImage.vue'
+import { formatComboAmount } from '@/utils/comboCatalogue'
+import { normalizeAttributes } from '@/utils/variantSelection'
+import { phoneError, postalFormatError, validPostalFormat, validSriLankanPhone } from '@/utils/sriLankanAddress'
 import { isPaymentMethodEnabled } from '../config/paymentAvailability.js'
 
 import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/services/api'
-import { analyticsItem, trackEventOncePerSession, trackPurchaseOnce } from '@/services/analytics'
+import { createPaymentFlow } from '@/services/gatewayPaymentFlow.js'
+import { GATEWAY_CUSTOMER_ENABLED, STAGING_GATEWAY, LOCAL_SANDBOX_GATEWAY, PRODUCTION_GATEWAY, readCardAvailability } from '@/services/gatewayPayment.js'
+import {
+  advertisingConsent, analyticsItem, metaComboItem, metaProductItem, purchaseAdvertisingHeaders, rememberCardPurchase,
+  trackEventOncePerSession, trackMetaOnce, trackPurchaseOnce, trackVerifiedCardPurchase,
+} from '@/services/analytics'
 import CheckoutAddressForm from '@/components/CheckoutAddressForm.vue'
 import StockConfirmationDialog from '@/components/StockConfirmationDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
+
+const gatewayFlow = createPaymentFlow({
+  api,
+  onVerifiedReceipt: trackVerifiedCardPurchase,
+  storage: {
+    getItem: key => window.sessionStorage.getItem(key),
+    setItem: (key, value) => window.sessionStorage.setItem(key, value),
+    removeItem: key => window.sessionStorage.removeItem(key)
+  },
+  recoveryStorage: {
+    getItem: key => window.localStorage.getItem(key),
+    setItem: (key, value) => window.localStorage.setItem(key, value),
+    removeItem: key => window.localStorage.removeItem(key)
+  },
+  navigate: url => window.location.assign(url)
+})
 
 const loading = ref(true)
 const submitting = ref(false)
@@ -87,6 +112,9 @@ const order = ref(null)
 const idempotencyKey = ref('')
 
 // Server-calculated price and delivery estimate
+const quantityBusy = ref(false)
+const quantityError = ref('')
+const directSummary = ref([])
 const quote = ref(null)
 const quoteLoading = ref(false)
 const quoteError = ref('')
@@ -108,7 +136,8 @@ const promoBusy = ref(false)
 // Logos live in public/images/payments/
 // --------------------------------------------------
 
-const PAYMENT_METHODS = [
+const cardAvailable = ref(GATEWAY_CUSTOMER_ENABLED && !STAGING_GATEWAY && !PRODUCTION_GATEWAY)
+const PAYMENT_METHODS = computed(() => [
   {
     id: 'cod',
     value: 'cash',
@@ -124,7 +153,7 @@ const PAYMENT_METHODS = [
     value: 'card',
     group: 'Pay online',
     name: 'Credit / Debit Card',
-    description: 'Select to preview the card price.',
+    description: 'Pay securely using your credit or debit card.',
     note: '',
     logo: '/images/payments/card.svg',
     available: true,
@@ -149,21 +178,26 @@ const PAYMENT_METHODS = [
     logo: '/mintpay-logo.png',
     available: true,
   },
-].filter(method => isPaymentMethodEnabled(method.value))
+].filter(method => isPaymentMethodEnabled(method.value, {
+  cardAvailable: cardAvailable.value
+})))
 
-const paymentGroups = [...new Set(PAYMENT_METHODS.map(method => method.group))]
+const paymentGroups = computed(() => [...new Set(PAYMENT_METHODS.value.map(method => method.group))]
   .map(title => ({
     title,
-    methods: PAYMENT_METHODS.filter(method => method.group === title),
-  }))
+    methods: PAYMENT_METHODS.value.filter(method => method.group === title),
+  })))
 
 const selectedPaymentId = ref('cod')
+const hasCheckoutCombos = ref(false)
+const comboCardCheckoutEnabled = ref(false)
+const allowsComboPayment = id => !hasCheckoutCombos.value || id === 'cod' || (id === 'card' && comboCardCheckoutEnabled.value)
 const failedLogos = reactive({})
 
 // The chosen method, only if it can currently be used.
 const paymentMethod = computed(() =>
-  PAYMENT_METHODS.find(
-    method => method.id === selectedPaymentId.value && method.available
+  PAYMENT_METHODS.value.find(
+    method => method.id === selectedPaymentId.value && method.available && allowsComboPayment(method.id)
   ) || null
 )
 
@@ -219,7 +253,51 @@ const cartItems = computed(() => {
   return Array.isArray(items) ? items : []
 })
 
-const summaryItems = computed(() => quote.value?.items?.length ? quote.value.items : cartItems.value)
+const summaryItems = computed(() => quote.value?.items?.length ? quote.value.items :
+  (!isGuest.value && directPurchase.value ? directSummary.value : cartItems.value))
+
+const quantityLocked = computed(() => quantityBusy.value || quoteLoading.value ||
+  promoBusy.value || submitting.value || showStockConfirmation.value || Boolean(idempotencyKey.value))
+
+function variantKey(line) {
+  return String(line.variant_id ?? line.variant?.id ?? '')
+}
+
+async function changeCheckoutQuantity(line, delta) {
+  const quantity = lineQuantity(line) + delta
+  if (quantityLocked.value || quantity < 1 || quantity > 1000) return
+  quantityBusy.value = true
+  quantityError.value = ''
+  cancelStockConfirmation()
+  try {
+    if (isGuest.value) {
+      const response = await api.patch('/guest-checkout/session/items', {
+        item_id: line.item_id ?? line.item?.id,
+        variant_id: line.variant_id ?? line.variant?.id,
+        quantity
+      }, guestHeaders())
+      const data = getData(response)
+      guestCart.value = { ...guestCart.value, items: data.items }
+      cart.value = guestCart.value
+    } else if (directPurchase.value) {
+      await api.patch('/customer-checkout/session', {
+        checkout_token: checkoutToken.value, quantity
+      })
+      directSummary.value = [{ ...line, quantity, line_total: null }]
+    } else {
+      const source = cartItems.value.find(item => variantKey(item) === variantKey(line))
+      const id = source?.id ?? source?.cart_item_id ?? source?.cartItemId
+      if (id == null) throw new Error('Cart item not found. Return to your cart and try again.')
+      const response = await api.patch(`/customer-cart/items/${encodeURIComponent(id)}`, { quantity })
+      const data = getData(response)
+      cart.value = data?.cart ?? data
+    }
+  } catch (err) {
+    quantityError.value = err.response?.data?.message || err.message || 'Unable to update quantity.'
+  } finally {
+    try { await refreshQuote() } finally { quantityBusy.value = false }
+  }
+}
 
 const stockConfirmationPolicy = computed(() =>
   quote.value?.stock_confirmation || null
@@ -253,6 +331,21 @@ function getCheckoutAnalyticsItems() {
   }).filter(item => item.item_id && item.quantity > 0)
 }
 
+function getMetaCheckoutItems() {
+  if (!quote.value) return []
+  return [
+    ...(quote.value.items ?? []).map(line => metaProductItem(
+      line.item ?? line.product ?? line, line.quantity, line.final_unit_price ?? line.discounted_price ?? line.unit_price,
+      { id: line.variant_id },
+    )),
+    ...(quote.value.combo_lines ?? []).map(line => metaComboItem(line, line.quantity, line.unit_price)),
+  ]
+}
+
+function metaCheckoutIdentity(items) {
+  return JSON.stringify(items.map(item => [item.meta_id ?? item.item_id, item.quantity]).sort())
+}
+
 function checkoutItemsIdentity(items) {
   const identity = items.map(item => ({ item_id: item.item_id, quantity: item.quantity }))
     .sort((left, right) => left.item_id.localeCompare(right.item_id) || left.quantity - right.quantity)
@@ -260,6 +353,11 @@ function checkoutItemsIdentity(items) {
 }
 
 function trackCheckoutStartAndShipping() {
+  const metaItems = getMetaCheckoutItems()
+  if (metaItems.length) {
+    const subtotal = Number(quote.value.subtotal) - Number(quote.value.discount_amount ?? 0)
+    trackMetaOnce('InitiateCheckout', metaCheckoutIdentity(metaItems), metaItems, subtotal)
+  }
   const items = getCheckoutAnalyticsItems()
   if (!items.length) return
 
@@ -289,12 +387,12 @@ const cartReady = computed(() => {
   if (isGuest.value) {
     return Boolean(guestToken.value) &&
       Array.isArray(guestCart.value?.items) &&
-      guestCart.value.items.length > 0
+      (guestCart.value.items.length > 0 || hasCheckoutCombos.value)
   }
 
   return directPurchase.value
     ? validDirectPurchase.value
-    : Boolean(cart.value?.id) && cartItems.value.length > 0
+    : Boolean(cart.value?.id) && (cartItems.value.length > 0 || hasCheckoutCombos.value)
 })
 
 const billingAddressReady = computed(() => {
@@ -304,7 +402,8 @@ const billingAddressReady = computed(() => {
 
   return Boolean(
     details.recipient_name.trim() &&
-    details.phone.trim() &&
+    validSriLankanPhone(details.phone) &&
+    validPostalFormat(details.postal_code) &&
     details.address_line_1.trim() &&
     details.city.trim() &&
     details.country.trim()
@@ -316,7 +415,8 @@ const canPlaceOrder = computed(() => {
     ? Boolean(
         guestDetails.recipient_name.trim() &&
         guestDetails.customer_email.trim() &&
-        guestDetails.phone.trim() &&
+        validSriLankanPhone(guestDetails.phone) &&
+        validPostalFormat(guestDetails.postal_code) &&
         guestDetails.address_line_1.trim() &&
         guestDetails.city.trim() &&
         guestDetails.district_id &&
@@ -326,8 +426,9 @@ const canPlaceOrder = computed(() => {
       Number(quote.value?.address_id) === Number(selectedAddressId.value)
 
   return (
-    selectedPaymentId.value === 'cod' &&
     !submitting.value &&
+    !quantityBusy.value &&
+    !promoBusy.value &&
     !quoteLoading.value &&
     Boolean(quote.value) &&
     !quoteError.value &&
@@ -341,7 +442,14 @@ const canPlaceOrder = computed(() => {
 const steps = computed(() => [
   { label: directPurchase.value ? 'Buy Now' : 'Cart', state: 'done' },
   { label: 'Checkout', state: order.value ? 'done' : 'current' },
-  { label: 'Confirmation', state: order.value ? 'done' : 'upcoming' },
+  {
+    label: order.value?.payment_method === 'card'
+      ? 'Payment verification'
+      : 'Confirmation',
+    state: order.value
+      ? (order.value.payment_method === 'card' ? 'current' : 'done')
+      : 'upcoming'
+  },
 ])
 
 // --------------------------------------------------
@@ -368,7 +476,7 @@ function paymentMethodLabel(method) {
 function formatOrderDate(value) {
   if (!value) return '—'
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString('en-LK', { day: 'numeric', month: 'short', year: 'numeric' })
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('en-GB', { timeZone: 'Asia/Colombo', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true })
 }
 
 function addressBody(address) {
@@ -519,7 +627,11 @@ if (!cartReady.value) return
     }
   }
 
-  payload.payment_method = paymentMethod.value?.value || 'cash'
+  if (!paymentMethod.value) {
+    quoteLoading.value = false
+    return
+  }
+  payload.payment_method = paymentMethod.value.value
   if (appliedPromoCode.value) {
     payload.promo_code = appliedPromoCode.value
   }
@@ -545,6 +657,11 @@ if (!cartReady.value) return
     }
 
     quote.value = result
+    if (!isGuest.value && directPurchase.value) {
+      directSummary.value = result.items || []
+      hasCheckoutCombos.value = Boolean(result.combo_lines?.length)
+      comboCardCheckoutEnabled.value = result.combo_card_checkout_enabled === true
+    }
     try { trackCheckoutStartAndShipping() } catch { /* Analytics must not affect checkout quotes. */ }
   } catch (err) {
     if (requestNumber !== quoteRequestNumber) return
@@ -571,7 +688,7 @@ async function applyPromoCode() {
     return
   }
 
-  if (promoBusy.value || quoteLoading.value) return
+  if (promoBusy.value || quoteLoading.value || quantityBusy.value) return
 
   promoBusy.value = true
 
@@ -634,6 +751,7 @@ async function applyPromoCode() {
 }
 
 async function removePromoCode() {
+    if (quantityBusy.value || submitting.value) return
     appliedPromoCode.value = ''
     promoCodeInput.value = ''
     promoMessage.value = ''
@@ -669,6 +787,12 @@ async function loadCheckout() {
       )
 
       const data = getData(cartResponse)
+      if (data?.has_combo_lines && !data.combo_checkout_enabled) {
+        await router.replace({ path: '/cart', query: sessionStorage.getItem('customerToken') ? { guest: '1' } : {} })
+        return
+      }
+      comboCardCheckoutEnabled.value = data?.combo_card_checkout_enabled === true
+      hasCheckoutCombos.value = Boolean(data?.has_combo_lines && data.combo_checkout_enabled)
       const session =
         data?.session ??
         data?.cart ??
@@ -688,7 +812,7 @@ async function loadCheckout() {
       }
       cart.value = guestCart.value
 
-      if (!guestCart.value.items.length) {
+      if (!guestCart.value.items.length && !hasCheckoutCombos.value) {
         error.value = 'Your cart is empty. Please add products before checkout.'
         return
       }
@@ -746,24 +870,17 @@ async function loadCheckout() {
         ? addressData.addresses
         : []
 
-    const defaultAddress = addresses.value.find(
-      address =>
-        address.address_type === 'shipping' &&
-        address.is_default
-    )
+    const usableAddresses = shippingAddresses.value.filter(address => !address.validation_error)
+    const defaultAddress = usableAddresses.find(address => address.is_default)
 
-    const firstShippingAddress = addresses.value.find(
-      address => address.address_type === 'shipping'
-    )
+    const firstShippingAddress = usableAddresses[0]
 
     const savedAddressId = sessionStorage.getItem(
       checkoutShippingAddressStorageKey
     )
 
-    const savedShippingAddress = addresses.value.find(
-      address =>
-        address.address_type === 'shipping' &&
-        String(address.id) === String(savedAddressId)
+    const savedShippingAddress = usableAddresses.find(
+      address => String(address.id) === String(savedAddressId)
     )
 
     selectedAddressId.value = String(
@@ -785,9 +902,16 @@ async function loadCheckout() {
     if (!directPurchase.value) {
       const cartResponse = await api.get('/customer-cart/')
       const cartData = getData(cartResponse)
+      const hasCombos = cartResponse.data?.has_combo_lines || cartData?.has_combo_lines
+      comboCardCheckoutEnabled.value = (cartResponse.data?.combo_card_checkout_enabled ?? cartData?.combo_card_checkout_enabled) === true
+      hasCheckoutCombos.value = Boolean(hasCombos && (cartResponse.data?.combo_checkout_enabled || cartData?.combo_checkout_enabled))
+      if (hasCombos && !hasCheckoutCombos.value) {
+        await router.replace('/cart')
+        return
+      }
       cart.value = cartData?.cart ?? cartData
 
-      if (!cart.value?.id || !cartItems.value.length) {
+      if (!cart.value?.id || (!cartItems.value.length && !hasCheckoutCombos.value)) {
         await router.replace('/cart')
         return
       }
@@ -806,18 +930,26 @@ async function loadCheckout() {
 
 
 async function placeOrder(confirmedStockKey = '') {
+  if (order.value) return
   error.value = ''
   notice.value = ''
 
-  if (submitting.value) return
+  if (submitting.value || quantityBusy.value || promoBusy.value) return
 
-  // Payment validation
-  if (selectedPaymentId.value !== 'cod') {
-    error.value =
-      'Only Cash on Delivery is currently enabled for placing orders.'
-    return
+  if (selectedPaymentId.value === 'card' && GATEWAY_CUSTOMER_ENABLED) {
+    try {
+      if (!gatewayFlow.canStartCheckout()) {
+        error.value = 'Payment recovery requires review. Please contact support.'
+        return
+      }
+    } catch {
+      error.value = 'Payment recovery is unavailable. Please contact support.'
+      return
+    }
   }
 
+
+  // Payment validation
   if (!paymentMethod.value) {
     error.value = 'Please choose an available payment method.'
     return
@@ -854,6 +986,11 @@ async function placeOrder(confirmedStockKey = '') {
         return
       }
     }
+    if (!validSriLankanPhone(guestDetails.phone)) {
+      error.value = phoneError
+      return
+    }
+
   } else {
     // Registered checkout validation
     if (!selectedAddressId.value) {
@@ -868,21 +1005,31 @@ async function placeOrder(confirmedStockKey = '') {
   }
 
   if (!billingSameAsShipping.value) {
-  const requiredBillingFields = [
-    ['recipient_name', 'Please enter the billing name.'],
-    ['phone', 'Please enter the billing phone number.'],
-    ['address_line_1', 'Please enter the billing address.'],
-    ['city', 'Please enter the billing city.'],
-    ['country', 'Please enter the billing country.'],
-  ]
-
-  for (const [field, message] of requiredBillingFields) {
-    if (!String(billingDetails.value[field] ?? '').trim()) {
-      error.value = message
+    if (!validSriLankanPhone(billingDetails.value.phone)) {
+      error.value = phoneError
       return
     }
+
+    if (!validPostalFormat(billingDetails.value.postal_code)) {
+      error.value = postalFormatError
+      return
+    }
+
+    const requiredBillingFields = [
+      ['recipient_name', 'Please enter the billing name.'],
+      ['phone', 'Please enter the billing phone number.'],
+      ['address_line_1', 'Please enter the billing address.'],
+      ['city', 'Please enter the billing city.'],
+      ['country', 'Please enter the billing country.'],
+    ]
+
+    for (const [field, message] of requiredBillingFields) {
+      if (!String(billingDetails.value[field] ?? '').trim()) {
+        error.value = message
+        return
+      }
+    }
   }
-}
 
   if (
     stockConfirmationPolicy.value?.required &&
@@ -897,6 +1044,8 @@ async function placeOrder(confirmedStockKey = '') {
   }
 
   submitting.value = true
+  const consentAtSubmission = advertisingConsent()
+  let submittedMetaItems = []
 
   try {
     const checkoutItems = getCheckoutAnalyticsItems()
@@ -919,11 +1068,31 @@ async function placeOrder(confirmedStockKey = '') {
   }
 
   try {
+    const isCard = paymentMethod.value.value === 'card'
+    if (isCard && (!GATEWAY_CUSTOMER_ENABLED ||
+        ((LOCAL_SANDBOX_GATEWAY || STAGING_GATEWAY || PRODUCTION_GATEWAY) && !await readCardAvailability(api)))) {
+      error.value = 'Card payment cannot start. The PAYable sandbox is not configured or available.'
+      return
+    }
+
+    const advertisingHeaders = purchaseAdvertisingHeaders(consentAtSubmission)
+
+    // Capture the same quote sent to the order endpoint, after any awaited
+    // availability check. The backend validates that fingerprint on creation.
+    try {
+      submittedMetaItems = getMetaCheckoutItems()
+      if (submittedMetaItems.length) {
+        trackMetaOnce('AddPaymentInfo', `${metaCheckoutIdentity(submittedMetaItems)}:${paymentMethod.value.value}`,
+          submittedMetaItems, quote.value.total_amount)
+      }
+    } catch { /* Analytics must not affect order submission. */ }
+
     let response
 
     if (isGuest.value) {
       // Guest checkout
       const payload = {
+        quotation_fingerprint: quote.value.quotation_fingerprint,
         recipient_name: guestDetails.recipient_name.trim(),
         customer_email: guestDetails.customer_email.trim(),
         phone: guestDetails.phone.trim(),
@@ -963,12 +1132,14 @@ billing_address: billingSameAsShipping.value
         ...guestHeaders(),
         headers: {
           ...guestHeaders().headers,
+          ...advertisingHeaders,
           'Idempotency-Key': idempotencyKey.value
         }
       })
     } else {
       // Registered checkout. Keep the existing request unchanged.
 const payload = {
+        quotation_fingerprint: quote.value.quotation_fingerprint,
   address_id: Number(selectedAddressId.value),
   payment_method: paymentMethod.value.value,
   billing_same_as_shipping: billingSameAsShipping.value,
@@ -1005,6 +1176,7 @@ const payload = {
 
       response = await api.post('/customer-checkout', payload, {
         headers: {
+          ...advertisingHeaders,
           'Idempotency-Key': idempotencyKey.value
         }
       })
@@ -1064,30 +1236,76 @@ const payload = {
         return analyticsItem(product, item.quantity || item.qty || 1)
       }).filter(item => item.item_id && item.quantity > 0)
       const total = Number(order.value.total_amount)
-      trackPurchaseOnce(createdOrder.id || createdOrder.order_number, {
-        currency: 'LKR',
-        value: Number.isFinite(total) ? total : undefined,
-        items: purchaseItems,
-      })
+      const eventId = responseData?.meta_purchase_event_id
+      const confirmedMethod = createdOrder.payment_method ?? responseData?.payment?.method ??
+        responseData?.payment?.payment_method
+      if (response.status === 201 && consentAtSubmission === advertisingConsent()) {
+        if (confirmedMethod === 'card') {
+          rememberCardPurchase(createdOrder.id, submittedMetaItems, consentAtSubmission, eventId)
+        } else if (confirmedMethod === 'cash' && paymentMethod.value?.value === 'cash' &&
+            createdOrder.total_amount != null) {
+          trackMetaOnce('Purchase', createdOrder.id, submittedMetaItems, createdOrder.total_amount, true, eventId)
+        }
+      }
+      // Card purchase analytics must wait for verified settlement.
+      if (order.value.payment_method === 'cash' && paymentMethod.value?.value === 'cash') {
+        trackPurchaseOnce(createdOrder.id || createdOrder.order_number, {
+          currency: 'LKR',
+          value: Number.isFinite(total) ? total : undefined,
+          items: purchaseItems,
+        })
+      }
     } catch { /* Analytics must not affect successful order confirmation. */ }
 
     notice.value =
       responseData?.message || 'Your order was placed successfully.'
 
-    // Clear the idempotency key only after confirmed success.
-    idempotencyKey.value = ''
+    function finishCheckout() {
+      // Clear the idempotency key only after confirmed success.
+      idempotencyKey.value = ''
 
-    if (isGuest.value) {
-      sessionStorage.removeItem(guestAddressStorageKey.value)
+      if (isGuest.value) {
+        sessionStorage.removeItem(guestAddressStorageKey.value)
 
-      // A Buy Now session must not clear the customer's normal guest cart.
-      guestCart.value = { ...guestCart.value, items: [] }
-    } else if (!directPurchase.value) {
-      cart.value = { ...cart.value, items: [] }
+        // A Buy Now session must not clear the customer's normal guest cart.
+        guestCart.value = { ...guestCart.value, items: [] }
+      } else if (!directPurchase.value) {
+        cart.value = { ...cart.value, items: [] }
+      }
+    }
+
+    // The order has already been created.
+    // Hosted payment must not repeat checkout.
+    if (order.value.payment_method === 'card') {
+      notice.value = 'Your order is awaiting payment.'
+
+      if (!GATEWAY_CUSTOMER_ENABLED || paymentMethod.value?.value !== 'card') {
+        error.value = 'Online card payments are currently unavailable.'
+        return
+      }
+
+      const principal = isGuest.value
+        ? { type: 'guest', token: guestToken.value }
+        : { type: 'customer' }
+
+      try {
+        await gatewayFlow.start(createdOrder.id, principal, finishCheckout)
+      } catch (err) {
+        error.value = err?.code === 'INVALID_PAYMENT_URL'
+          ? 'The secure payment link could not be verified. Check payment status before trying again.'
+          : 'Secure payment could not be opened. Check payment status before trying again.'
+      }
+    } else {
+      finishCheckout()
     }
   } catch (err) {
     const responseData = err.response?.data
 
+    if (responseData?.code === 'QUOTE_RECONFIRMATION_REQUIRED') {
+      await refreshQuote()
+      error.value = 'Your quotation has changed or expired. Review the amounts and select Place order to confirm.'
+      return
+    }
     if (
       responseData?.code === 'STOCK_CONFIRMATION_REQUIRED' &&
       responseData.stock_confirmation &&
@@ -1133,6 +1351,10 @@ function returnToShopping() {
 }
 
 function viewOrders() {
+  if (isGuest.value && hasCheckoutCombos.value && order.value?.id) {
+    router.push({ name: 'guest-order-tracking', params: { orderId: order.value.id } })
+    return
+  }
   if (isGuest.value) {
     router.push({
       path: '/login',
@@ -1204,14 +1426,17 @@ onBeforeUnmount(() => {
 })
 
 onMounted(loadCheckout)
+onMounted(async () => {
+  if (STAGING_GATEWAY || PRODUCTION_GATEWAY) cardAvailable.value = await readCardAvailability(api)
+})
 </script>
 
 <template>
-  <main class="checkout-page">
+  <main class="checkout-page" :class="{ 'checkout-confirmed': Boolean(order) }">
     <header class="checkout-hero">
       <div class="checkout-container">
         <p class="eyebrow">SOUTH WEST STORE</p>
-        <h1>{{ order ? 'Order confirmed' : 'Checkout' }}</h1>
+        <h1>{{ !order ? 'Checkout' : order.payment_method === 'card' ? (error ? 'Payment incomplete' : 'Payment pending') : 'Order confirmed' }}</h1>
 
         <ol class="stepper" aria-label="Checkout progress">
           <li
@@ -1256,6 +1481,18 @@ onMounted(loadCheckout)
 
       <!-- Order confirmed -->
 
+<section
+  v-else-if="(submitting && selectedPaymentId === 'card' && GATEWAY_CUSTOMER_ENABLED) || order?.payment_method === 'card'"
+  class="panel"
+>
+  <p v-if="error" role="alert">{{ error }}</p>
+  <p v-else role="status">{{ submitting ? 'Redirecting to secure payment...' : 'Your order is awaiting payment verification.' }}</p>
+  <RouterLink
+    v-if="error && order?.id"
+    :to="{ name: 'payment-result', query: { orderId: String(order.id) } }"
+  >Check payment status</RouterLink>
+</section>
+
 <section v-else-if="order" class="panel confirmation">
   <div class="confirmation-icon" aria-hidden="true">
     <svg viewBox="0 0 24 24" fill="none">
@@ -1276,10 +1513,13 @@ onMounted(loadCheckout)
 
   <div class="cod-banner">
     <strong>{{ paymentMethodLabel(order.payment_method || paymentMethod?.value) }}</strong>
-    <span>{{ order.payment_status === 'paid' ? 'Payment confirmed.' : (order.payment_method === 'cash' ? 'Payment has not yet been collected.' : 'Payment status: ' + (order.payment_status || 'Pending')) }}</span>
+    <span v-if="order.payment_method === 'card'">Awaiting payment verification.</span>
+    <span v-else>{{ order.payment_status === 'paid' ? 'Payment confirmed.' : (order.payment_method === 'cash' ? 'Payment has not yet been collected.' : 'Payment status: ' + (order.payment_status || 'Pending')) }}</span>
   </div>
 
-  <section class="confirmation-section">
+  <div class="confirmation-columns">
+  <div class="confirmation-left">
+<section class="confirmation-section">
     <h3>Order details</h3>
 
     <dl class="confirmation-details">
@@ -1301,12 +1541,25 @@ onMounted(loadCheckout)
       </div>
       <div>
         <dt>Payment status</dt>
-        <dd>Unpaid</dd>
+        <dd>{{ String(order.payment_status || 'Unknown')
+          .replaceAll('_', ' ')
+          .replace(/\b\w/g, char => char.toUpperCase()) }}</dd>
       </div>
     </dl>
   </section>
-
-  <section class="confirmation-section">
+<section class="confirmation-section" v-if="confirmationAddress">
+    <h3>Delivery address</h3>
+    <div class="delivery-address">
+      <strong>{{ confirmationAddress.recipient_name || 'Recipient' }}</strong>
+      <p v-if="confirmationAddress.phone">
+        {{ confirmationAddress.phone }}
+      </p>
+      <p>{{ addressBody(confirmationAddress) }}</p>
+    </div>
+  </section>
+  </div>
+  <div class="confirmation-right">
+<section class="confirmation-section">
     <h3>Items ordered</h3>
 
     <div
@@ -1363,20 +1616,10 @@ onMounted(loadCheckout)
       </div>
     </dl>
   </section>
+  </div>
+</div>
 
-  <section class="confirmation-section" v-if="confirmationAddress">
-    <h3>Delivery address</h3>
-    <div class="delivery-address">
-      <strong>{{ confirmationAddress.recipient_name || 'Recipient' }}</strong>
-      <p v-if="confirmationAddress.phone">
-        {{ confirmationAddress.phone }}
-      </p>
-      <p>{{ addressBody(confirmationAddress) }}</p>
-    </div>
-  </section>
-
-
-  <p v-if="isGuest" class="muted">
+<p v-if="isGuest" class="muted">
     Your order confirmation has been saved. We will send order updates to
     {{ confirmationAddress?.customer_email }}.
     Keep your order number for reference.
@@ -1477,6 +1720,7 @@ onMounted(loadCheckout)
       name="shipping-address"
       class="choice-input"
       :value="String(address.id)"
+      :disabled="Boolean(address.validation_error)"
     />
 
     <span class="choice-body">
@@ -1488,6 +1732,7 @@ onMounted(loadCheckout)
         </span>
         <span v-if="address.phone" class="choice-text">{{ address.phone }}</span>
         <span class="choice-text">{{ addressBody(address) }}</span>
+        <span v-if="address.validation_error" class="choice-text">Edit this address. {{ address.validation_error }}</span>
       </span>
     </span>
   </label>
@@ -1544,6 +1789,7 @@ onMounted(loadCheckout)
               <h2>Payment method</h2>
             </header>
 
+            <p v-if="hasCheckoutCombos && !(comboCardCheckoutEnabled && cardAvailable)" class="muted">Combo checkout is available with Cash on Delivery only.</p>
             <div role="radiogroup" aria-label="Payment method">
               <div
                 v-for="group in paymentGroups"
@@ -1564,7 +1810,7 @@ onMounted(loadCheckout)
                       name="payment-method"
                       class="choice-input"
                       :value="method.id"
-                      :disabled="!method.available"
+                      :disabled="!method.available || submitting || (!allowsComboPayment(method.id))"
                     />
 
                     <span class="choice-body">
@@ -1600,20 +1846,36 @@ onMounted(loadCheckout)
               {{ paymentMethod.note }}
             </p>
 
-            <p
-  v-if="selectedPaymentId !== 'cod'"
-  class="method-note"
-  role="status"
->
-  Price preview only. Online payments are not enabled yet.
-  Select Cash on Delivery to place your order.
-</p>
           </section>
         </div>
 
         <!-- Order summary -->
         <aside class="panel summary">
           <h2>Order summary</h2>
+          <p v-if="quantityError" class="alert" role="alert">{{ quantityError }}</p>
+          <p v-if="quantityBusy" class="muted" role="status">Updating quantity and totals…</p>
+          <p v-if="idempotencyKey && !submitting" class="muted">Quantity changes are locked after an order attempt. Retry the order or check its status before starting a new checkout.</p>
+
+          <ul v-if="quote?.combo_lines?.length" class="summary-items">
+            <li v-for="combo in quote.combo_lines" :key="combo.key" class="summary-item combo-checkout-line">
+              <ComboOfferImage :image="combo.cover_image" :name="combo.name" size="card" />
+              <div class="summary-item-info">
+                <strong>{{ combo.name }}</strong>
+                <span class="combo-summary-meta">
+                  {{ combo.components?.length || 0 }} products
+                  · Qty: {{ combo.quantity }}
+                </span>
+              </div>
+              <strong class="summary-item-total">{{ formatComboAmount(combo.line_total) }}</strong>
+            </li>
+          </ul>
+          <div
+            v-if="quote?.combo_lines?.length"
+            class="combo-shipment-weight"
+          >
+            <span>Shipment weight</span>
+            <strong>{{ quote.total_weight_kg }} kg</strong>
+          </div>
 
           <ul v-if="summaryItems.length" class="summary-items">
             <li
@@ -1623,7 +1885,12 @@ onMounted(loadCheckout)
             >
               <div class="summary-item-info">
                 <strong>{{ lineName(line) }}</strong>
-                <span class="muted">{{ lineMeta(line) }}</span>
+                <span class="muted">{{ line.variant?.variant_name || line.variant_name || '' }}</span>
+                <div class="checkout-quantity" role="group" :aria-label="'Quantity for ' + lineName(line)">
+                  <button type="button" aria-label="Decrease quantity" :disabled="quantityLocked || lineQuantity(line) <= 1" @click="changeCheckoutQuantity(line, -1)">−</button>
+                  <span aria-live="polite">{{ lineQuantity(line) }}</span>
+                  <button type="button" aria-label="Increase quantity" :disabled="quantityLocked || lineQuantity(line) >= 1000" @click="changeCheckoutQuantity(line, 1)">+</button>
+                </div>
               </div>
 
               <span v-if="lineTotal(line) !== null" class="summary-item-total">
@@ -1643,14 +1910,14 @@ onMounted(loadCheckout)
       type="text"
       maxlength="100"
       placeholder="Enter promo code"
-      :disabled="promoBusy || quoteLoading || Boolean(appliedPromoCode)"
+      :disabled="quantityBusy || promoBusy || quoteLoading || Boolean(appliedPromoCode)"
       @keyup.enter="applyPromoCode"
     />
 
     <button
       v-if="!appliedPromoCode"
       type="button"
-      :disabled="promoBusy || quoteLoading"
+      :disabled="quantityBusy || promoBusy || quoteLoading"
       @click="applyPromoCode"
     >
       {{ promoBusy ? 'Checking…' : 'Apply' }}
@@ -1659,7 +1926,7 @@ onMounted(loadCheckout)
     <button
       v-else
       type="button"
-      :disabled="promoBusy"
+      :disabled="quantityBusy || promoBusy"
       @click="removePromoCode"
     >
       Remove
@@ -1724,6 +1991,8 @@ onMounted(loadCheckout)
     <dt>Estimated total</dt>
     <dd>
       <span v-if="quote">{{ formatPrice(quote.total_amount) }}</span>
+      <span v-else-if="quoteLoading">Calculating…</span>
+      <span v-else-if="quoteError">Total unavailable</span>
       <span v-else>Enter delivery details</span>
     </dd>
   </div>
@@ -1737,13 +2006,21 @@ onMounted(loadCheckout)
   calculate the delivery charge and final total.
 </p>
 
+
+
+
+
           <button
             type="button"
             class="primary-button place-order"
             :disabled="!canPlaceOrder"
             @click="placeOrder()"
           >
-            {{ submitting ? 'Placing order...' : 'Place order' }}
+            {{ submitting
+      ? 'Placing order...'
+      : selectedPaymentId === 'card'
+        ? 'Proceed to payment'
+        : 'Place order' }}
           </button>
 
           <button
@@ -2266,6 +2543,91 @@ onMounted(loadCheckout)
   font-size: var(--font-size-md);
   font-weight: var(--font-weight-bold);
 }
+
+
+.summary .combo-checkout-line {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 0;
+}
+
+.combo-checkout-line > :first-child {
+  width: 56px;
+  height: 44px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.combo-checkout-line :deep(img) {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.combo-checkout-line .summary-item-info {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.combo-checkout-line .summary-item-info strong {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.combo-summary-meta {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+}
+
+.combo-checkout-line .summary-item-total {
+  align-self: start;
+  padding-top: 2px;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+  text-align: right;
+}
+
+.combo-shipment-weight {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 0;
+  margin: 4px 0;
+  border-top: 1px solid var(--color-border-soft);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.combo-shipment-weight strong {
+  color: var(--color-text);
+  font-weight: var(--font-weight-medium, 500);
+  white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .summary .combo-checkout-line {
+    grid-template-columns: 48px minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+
+  .combo-checkout-line > :first-child {
+    width: 48px;
+    height: 40px;
+  }
+
+  .combo-checkout-line .summary-item-total {
+    font-size: 12px;
+  }
+}
+
 
 .summary-items {
   display: grid;
@@ -2942,4 +3304,135 @@ button:disabled {
   }
 }
 
+
+/* Compact responsive order confirmation */
+.confirmation {
+  width: 100%;
+  max-width: 1120px;
+  box-sizing: border-box;
+  margin-inline: auto;
+  padding: 24px;
+}
+
+.confirmation .confirmation-icon {
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 10px;
+}
+
+.confirmation > h2 {
+  margin: 0 0 6px;
+}
+
+.confirmation > .muted {
+  margin: 8px 0;
+}
+
+.confirmation .cod-banner {
+  margin: 16px 0;
+  padding: 10px 16px;
+}
+
+.confirmation-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+  text-align: left;
+}
+
+.confirmation-left,
+.confirmation-right {
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+}
+
+.confirmation-columns .confirmation-section {
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.confirmation-columns .confirmation-section h3 {
+  margin: 0 0 12px;
+  text-align: left;
+}
+
+.confirmation-columns .confirmation-details {
+  margin: 0;
+}
+
+.confirmation-columns .confirmation-details > div {
+  padding: 10px 12px;
+  gap: 12px;
+}
+
+.confirmation-columns dd {
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.confirmation-columns .delivery-address {
+  text-align: left;
+}
+
+.confirmation-columns .delivery-address p {
+  margin: 5px 0 0;
+}
+
+.confirmation-columns .confirmation-item {
+  padding: 10px 0;
+  text-align: left;
+}
+
+.confirmation-columns .confirmation-item-info {
+  min-width: 0;
+  text-align: left;
+  justify-items: start;
+}
+
+.confirmation-columns .confirmation-totals {
+  margin-bottom: 0;
+}
+
+.confirmation-columns .confirmation-totals > div {
+  padding-block: 7px;
+}
+
+.confirmation .actions {
+  margin-top: 16px;
+}
+
+@media (max-width: 767px) {
+  .confirmation {
+    padding: 16px;
+  }
+
+  .confirmation-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .confirmation-columns .confirmation-section {
+    padding: 12px;
+  }
+}
+
+/* Checkout quantity and compact progress */
+.checkout-quantity { display: inline-flex; align-items: center; justify-self: start; border: 1px solid var(--color-border); border-radius: 6px; overflow: hidden; margin-top: 5px; }
+.checkout-quantity button { width: 36px; height: 36px; border: 0; background: var(--color-surface-muted); color: var(--color-text); font-size: 18px; cursor: pointer; }
+.checkout-quantity button:disabled { opacity: .45; cursor: not-allowed; }
+.checkout-quantity span { min-width: 34px; text-align: center; font-variant-numeric: tabular-nums; }
+.checkout-hero { padding: 14px 0; position: relative; }
+.checkout-hero h1 { font-size: clamp(22px, 3vw, 28px); }
+.checkout-hero .stepper { margin-top: 10px; flex-wrap: wrap; }
+.checkout-confirmed .checkout-body { padding-top: 12px; }
+.checkout-confirmed { padding-bottom: 24px; }
+@media (min-width: 768px) {
+  .checkout-confirmed .checkout-hero .checkout-container { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+  .checkout-confirmed .checkout-hero h1, .checkout-confirmed .checkout-hero .stepper { margin: 0; }
+  .checkout-confirmed .checkout-hero .stepper { margin-left: auto; }
+}
 </style>

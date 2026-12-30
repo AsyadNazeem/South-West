@@ -1,3 +1,5 @@
+const { parseWeight } = require('./shippingWeight');
+
 'use strict';
 
 const { WorkbookValidationError } =
@@ -26,7 +28,22 @@ async function auditImportedRecord(options) {
 }
 
 const { businessRows: LIMIT_ROWS, capacity, protectTemplate, writeProtectedWorkbook } = require('./standardWorkbookLayout');
-const PRODUCT_HEADERS = ['Product Name','Category','Brand','Item Type','Unit of Measure','Warranty','Condition','Shipping Weight (kg)','Description','Active Status','Mark as New'];
+const LEGACY_PRODUCT_HEADERS = ['Product Name','Category','Brand','Item Type','Unit of Measure','Warranty','Condition','Shipping Weight (kg)','Description','Active Status','Mark as New'];
+
+const PRODUCT_HEADERS = [
+    'Product Name',
+    'Category',
+    'Brand',
+    'Item Type',
+    'Unit of Measure',
+    'Warranty',
+    'Condition',
+    'Shipping Weight',
+    'Description',
+    'Active Status',
+    'Mark as New',
+    'Shipping Weight Unit'
+];
 const LEGACY_VARIANT_HEADERS = ['Product Name','Variant Name','Cost Price','Selling Price','Cash Price','Card Price','Koko Price','Mintpay Price','Stock Quantity','Reorder Quantity','Stock Location','Default Variant','QuickBooks Item Code'];
 const VARIANT_HEADERS = [...LEGACY_VARIANT_HEADERS, ...colors.headers];
 const str = value => String(value ?? '').trim();
@@ -96,7 +113,19 @@ function shippingWeight(value){
 
 async function parseAndValidate(buffer){
   const workbook=new ExcelJS.Workbook();await workbook.xlsx.load(buffer);
-  const productRows=readRows(workbook.getWorksheet('Products'),'Products',PRODUCT_HEADERS);
+  const productSheet=workbook.getWorksheet('Products');
+
+  const weightHeader=key(productSheet?.getCell('H1').value);
+  const unitHeader=key(productSheet?.getCell('L1').value);
+
+  const legacyWeights=weightHeader==='shipping weight (kg)' &&
+      unitHeader==='';
+
+  const productRows=readRows(
+      productSheet,
+      'Products',
+      legacyWeights ? LEGACY_PRODUCT_HEADERS : PRODUCT_HEADERS
+  );
   const variantSheet = workbook.getWorksheet('Variants');
   const colored = variantSheet && colors.hasColumns(variantSheet, LEGACY_VARIANT_HEADERS.length);
   const variantRows = readRows(variantSheet, 'Variants', colored ? VARIANT_HEADERS : LEGACY_VARIANT_HEADERS);
@@ -115,10 +144,29 @@ async function parseAndValidate(buffer){
     const unitName=str(v['Unit of Measure']);const unit=unitName?refs.units.find(x=>key(x.name)===key(unitName)||key(x.code)===key(unitName)):null;if(unitName&&!unit)errors.push('Choose an active Unit of Measure from the Reference Lists sheet.');
     const warrantyName=str(v.Warranty);const warranty=warrantyName?refs.warranties.find(x=>key(x.name)===key(warrantyName)||key(x.code)===key(warrantyName)):null;if(warrantyName&&!warranty)errors.push('Choose an active Warranty from the Reference Lists sheet.');
     const conditionLabel=str(v.Condition);const condition=CONDITION_OPTIONS.find(x=>key(x.label)===key(conditionLabel)||x.value===key(conditionLabel));if(!condition)errors.push('Condition must be New, Used, Refurbished, Open Box, or Damaged.');
-    const weight=shippingWeight(v['Shipping Weight (kg)']);if(weight===null)errors.push('Shipping Weight (kg) must be a positive number with up to 3 decimal places.');
+    const hasExactWeight =
+        Object.prototype.hasOwnProperty.call(v,'Shipping Weight') ||
+        Object.prototype.hasOwnProperty.call(v,'Shipping Weight Unit');
+
+    const parsedWeight = hasExactWeight
+        ? parseWeight(
+            v['Shipping Weight'],
+            v['Shipping Weight Unit']
+        )
+        : parseWeight(v['Shipping Weight (kg)'],'kg');
+
+    const weight = parsedWeight ? parsedWeight.value : null;
+
+    if (!parsedWeight) {
+        errors.push(
+            hasExactWeight
+                ? 'Shipping Weight must be a positive number with up to 3 decimal places and a valid kg or g unit.'
+                : 'Shipping Weight (kg) must be a positive number with up to 3 decimal places.'
+        );
+    }
     const active=bool(v['Active Status']);if(v['Active Status']!==''&&v['Active Status']!==null&&v['Active Status']!==undefined&&active===null)errors.push('Active Status must be Active or Inactive.');
     const newValue=str(v['Mark as New']);const isNew=newValue===''?false:['yes','no'].includes(key(newValue))?key(newValue)==='yes':null;if(isNew===null)errors.push('Mark as New must be Yes or No.');
-    const product={rowNumber:row.rowNumber,name,category,brand,itemType,unit,warranty,condition:condition?.value||null,shippingWeight:weight,description:str(v.Description),active:active??true,isNew:isNew??false,variants:[],errors};
+    const product={rowNumber:row.rowNumber,name,category,brand,itemType,unit,warranty,condition:condition?.value||null,shippingWeight:weight,shippingWeightUnit:parsedWeight?.unit||null,shippingWeightVerified:hasExactWeight&&Boolean(parsedWeight),description:str(v.Description),active:active??true,isNew:isNew??false,variants:[],errors};
     products.push(product);if(name){const normalized=key(name);if(productNames.has(normalized)){errors.push('Product Name is duplicated. Give each product a unique name so its variants can be linked safely.');productNames.get(normalized).errors.push('Product Name is duplicated. Give each product a unique name so its variants can be linked safely.');}else productNames.set(normalized,product);}
   }
   // Variants for the same product may appear in any order on the Variants sheet.
@@ -149,14 +197,15 @@ async function parseAndValidate(buffer){
   const counts={specifications:specificationRows.length,products:products.length,variants:variantRows.length,valid:products.filter(p=>!p.errors.length).length,invalid:products.filter(p=>p.errors.length).length,duplicates:products.filter(p=>p.errors.some(e=>/duplicat/i.test(e))).length,withVariants:products.filter(p=>p.variants.length).length};
   return {products,refs,problems,counts,specificationIssues};
 }
-function columnFor(message,sheet){const colorColumn=colors.headers.find(h=>message.startsWith(h+' '));if(colorColumn)return colorColumn;const text=message.toLowerCase();for(const [column,label] of [['product name','Product Name'],['category','Category'],['brand','Brand'],['item type','Item Type'],['unit of measure','Unit of Measure'],['warranty','Warranty'],['condition','Condition'],['shipping weight','Shipping Weight (kg)'],['active status','Active Status'],['mark as new','Mark as New'],['variant name','Variant Name'],['quickbooks item code','QuickBooks Item Code'],['cost price','Cost Price'],['selling price','Selling Price'],['cash price','Cash Price'],['card price','Card Price'],['koko price','Koko Price'],['mintpay price','Mintpay Price'],['stock quantity','Stock Quantity'],['reorder quantity','Reorder Quantity'],['stock location','Stock Location'],['default variant','Default Variant']])if(text.includes(column))return label;return sheet==='Variant Specifications'?'Specification':sheet==='Variants'?'Variant Name':'Product Name';}
+function columnFor(message,sheet){const colorColumn=colors.headers.find(h=>message.startsWith(h+' '));if(colorColumn)return colorColumn;const text=message.toLowerCase();for(const [column,label] of [['product name','Product Name'],['category','Category'],['brand','Brand'],['item type','Item Type'],['unit of measure','Unit of Measure'],['warranty','Warranty'],['condition','Condition'],['shipping weight (kg)','Shipping Weight (kg)'],
+    ['shipping weight','Shipping Weight'],['active status','Active Status'],['mark as new','Mark as New'],['variant name','Variant Name'],['quickbooks item code','QuickBooks Item Code'],['cost price','Cost Price'],['selling price','Selling Price'],['cash price','Cash Price'],['card price','Card Price'],['koko price','Koko Price'],['mintpay price','Mintpay Price'],['stock quantity','Stock Quantity'],['reorder quantity','Reorder Quantity'],['stock location','Stock Location'],['default variant','Default Variant']])if(text.includes(column))return label;return sheet==='Variant Specifications'?'Specification':sheet==='Variants'?'Variant Name':'Product Name';}
 function validationIssues(data){const issues=[...data.specificationIssues];for(const product of data.products)for(const original of product.errors){if(original.startsWith('Specifications row '))continue;let sheet='Products',rowNumber=product.rowNumber,error=original;const prefix=original.match(/^(Variants|Variant Specifications) row (\d+):\s*/);if(prefix){sheet=prefix[1];rowNumber=Number(prefix[2]);error=original.slice(prefix[0].length);}issues.push({sheet,rowNumber,column:columnFor(error,sheet),error,suggestion:'Check this field and correct the value using the choices or format shown in the workbook.'});}for(const problem of data.problems.filter(p=>p.sheet!=='Specifications'))for(const error of problem.errors)issues.push({sheet:problem.sheet,rowNumber:problem.rowNumber,column:columnFor(error,problem.sheet),error,suggestion:'Check the matching product and variant names, then correct this row.'});const unique=new Map(issues.map(issue=>[`${issue.sheet}:${issue.rowNumber}:${issue.column}:${issue.error}`,issue]));return [...unique.values()];}
-function summary(data){return {counts:data.counts,rows:data.products.map(p=>({rowNumber:p.rowNumber,name:p.name,category:p.category?.name||'',brand:p.brand?.name||'',unitOfMeasure:p.unit?.name||'',warranty:p.warranty?.name||'',condition:p.condition||'',shippingWeight:p.shippingWeight,isNew:p.isNew,specifications:p.specifications||[],variants:p.variants.map(v=>({name:v.name,colors:v.colors,specifications:v.specifications||[],quickbooksItemCode:v.quickbooksItemCode,sellingPrice:v.prices.selling,stock:v.stock,reorderQuantity:v.reorderQuantity,stockLocation:v.locationName})),status:p.errors.length?'Invalid':'Valid',errors:p.errors})),workbookErrors:validationIssues(data)};}
+function summary(data){return {counts:data.counts,rows:data.products.map(p=>({rowNumber:p.rowNumber,name:p.name,category:p.category?.name||'',brand:p.brand?.name||'',unitOfMeasure:p.unit?.name||'',warranty:p.warranty?.name||'',condition:p.condition||'',shippingWeight:p.shippingWeight,shippingWeightUnit:p.shippingWeightUnit,shippingWeightVerified:p.shippingWeightVerified,isNew:p.isNew,specifications:p.specifications||[],variants:p.variants.map(v=>({name:v.name,colors:v.colors,specifications:v.specifications||[],quickbooksItemCode:v.quickbooksItemCode,sellingPrice:v.prices.selling,stock:v.stock,reorderQuantity:v.reorderQuantity,stockLocation:v.locationName})),status:p.errors.length?'Invalid':'Valid',errors:p.errors})),workbookErrors:validationIssues(data)};}
 
 async function template(refsArg, sourceWorkbook){
   const refs=refsArg||await references();const wb=new ExcelJS.Workbook();wb.creator='South West Admin';wb.calcProperties={calcMode:'auto',fullCalcOnLoad:true,forceFullCalc:true};
   const add=(name,headers,rows=[])=>{const sheet=wb.addWorksheet(name);sheet.addRow(headers);sheet.views=[{state:'frozen',ySplit:1}];sheet.autoFilter={from:{row:1,column:1},to:{row:1,column:headers.length}};sheet.columns=headers.map(h=>({header:h,width:Math.max(18,h.length+4)}));const header=sheet.getRow(1);header.font={bold:true,color:{argb:'FFFFFFFF'}};header.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF17365D'}};rows.forEach(r=>sheet.addRow(r));return sheet;};
-  const products=add('Products',PRODUCT_HEADERS,[['Example product',refs.categories[0]?.name||'',refs.brands[0]?.name||'',refs.itemTypes[0]?.name||'',refs.units[0]?.name||'','',CONDITION_OPTIONS[0].label,1,'Replace this example description','Active','No']]);
+  const products=add('Products',PRODUCT_HEADERS,[['Example product',refs.categories[0]?.name||'',refs.brands[0]?.name||'',refs.itemTypes[0]?.name||'',refs.units[0]?.name||'','',CONDITION_OPTIONS[0].label,500,'Replace this example description','Active','No','g']]);
   const variants=add('Variants',VARIANT_HEADERS,[['Example product','Standard',100,150,150,155,160,160,0,0,'','Yes','']]);
   const specifications=add('Specifications',SPEC_HEADERS);
 
@@ -209,7 +258,17 @@ async function template(refsArg, sourceWorkbook){
   for(const [column,name] of productLists) validateColumn(products, column, {type:'list',formulae:[`=${name}`],allowBlank:column===6,showErrorMessage:true});
   validateColumn(products, 10, {type:'list',formulae:['"Active,Inactive"'],allowBlank:false});
   validateColumn(products, 11, {type:'list',formulae:['"Yes,No"'],allowBlank:true,showErrorMessage:true,errorTitle:'Invalid new-product setting',error:'Choose Yes or No.'});
-  validateColumn(products, 8, {type:'decimal',operator:'greaterThan',formulae:[0],allowBlank:false,showErrorMessage:true,errorTitle:'Shipping weight required',error:'Enter a positive shipping weight in kilograms with up to three decimal places.'});
+  validateColumn(products, 8, {type:'decimal',operator:'greaterThan',formulae:[0],allowBlank:false,showErrorMessage:true,errorTitle:'Shipping weight required',error:'Enter a positive shipping weight with up to three decimal places.'});
+  validateColumn(products, 12, {
+      type:'list',
+      formulae:['"kg,g"'],
+      allowBlank:false,
+      showErrorMessage:true,
+      errorStyle:'stop',
+      errorTitle:'Shipping weight unit required',
+      error:'Choose kg or g.'
+  });
+
   validateColumn(variants, 1, {type:'list',formulae:['=ProductNames'],allowBlank:false});
   validateColumn(variants, 10, {type:'decimal',operator:'greaterThanOrEqual',formulae:[0],allowBlank:true,showErrorMessage:true,errorTitle:'Invalid reorder quantity',error:'Enter zero or a positive quantity with up to three decimal places.'});
   validateColumn(variants, 11, {type:'list',formulae:['=LocationList'],allowBlank:true});
@@ -225,6 +284,7 @@ async function template(refsArg, sourceWorkbook){
     for(const c of [13,15,17]) variants.getCell(row,c).numFmt='@';
   }
   const instructions=add('Instructions',['Step','What to do'],[
+    ['Shipping weight','Enter the actual packaged product weight in Shipping Weight and select kg or g in Shipping Weight Unit. Examples: 500 g, 0.5 kg, or 1.25 kg. Do not enter a weight range.'],
     ['1. Products','Add one row per product. Product Name must be unique in this workbook. Choose Category, Brand, and Item Type from the lists. Mark as New is optional and defaults to No. This badge setting does not make a never-stocked product visible in the storefront.'],
     ['2. Variants','Every product needs at least one variant. Variants for different products can be mixed in any order. Choose its Product Name from the list. Enter a Selling Price and all four checkout prices. Cost Price is optional. QuickBooks Item Code is optional text for the individual variant.'],
     ['3. Stock','Enter a non-negative Stock Quantity and Reorder Quantity for each variant. Reorder Quantity accepts zero or a positive quantity with up to three decimal places. Choose an active Stock Location when either quantity is positive. Leave Stock Quantity blank or enter 0 if there is no opening stock.'],
@@ -237,10 +297,66 @@ async function template(refsArg, sourceWorkbook){
   const refsSheet=add('Reference Lists',['Categories','Brands','Item Types','Units of Measure','Warranties','Conditions','Stock Locations']);
   const max=Math.max(refs.categories.length,refs.brands.length,refs.itemTypes.length,refs.units.length,refs.warranties.length,refs.locations.length,1);
   for(let i=0;i<max;i++)refsSheet.addRow([refs.categories[i]?.name||'',refs.brands[i]?.name||'',refs.itemTypes[i]?.name||'',refs.units[i]?.name||'',refs.warranties[i]?.name||'',CONDITION_OPTIONS[i]?.label||'',refs.locations[i]?.name||'']);
-  for(const column of [1,2,3,4,5,7,8,10])products.getRow(1).getCell(column).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFC65911'}};
+  for(const column of [1,2,3,4,5,7,8,10,12])products.getRow(1).getCell(column).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFC65911'}};
   for(const column of [1,2,4,5,6,7,8,11,12])variants.getRow(1).getCell(column).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFC65911'}};
   colors.addReferenceTable(refsSheet);
-  if (sourceWorkbook) require('./standardWorkbookRecovery').transferInputs(sourceWorkbook, wb);
+  if (sourceWorkbook) {
+      const originalProducts=sourceWorkbook.getWorksheet('Products');
+
+      const legacyWeights =
+          key(originalProducts?.getCell('H1').value) ===
+              'shipping weight (kg)' &&
+          key(originalProducts?.getCell('L1').value) === '';
+
+      if (legacyWeights) {
+          const targetProducts=wb.getWorksheet('Products');
+
+          // Keep repaired legacy workbooks in their original
+          // kilogram-only format. Importing these measurements
+          // must not mark them as verified exact weights.
+
+          targetProducts.getCell('H1').value =
+              'Shipping Weight (kg)';
+
+          // Remove the new unit column and its validations.
+          for (let row=1;row<=501;row++) {
+              const address='L'+row;
+              const cell=targetProducts.getCell(address);
+
+              cell.value=null;
+              cell.dataValidation=undefined;
+              targetProducts.dataValidations.remove(address);
+          }
+
+          targetProducts.dataValidations.remove('L2:L501');
+
+          targetProducts.spliceColumns(12,1);
+
+          const instructions=wb.getWorksheet('Instructions');
+
+          if (instructions) {
+              instructions.eachRow(row=>{
+                  if (
+                      String(row.getCell(1).value ?? '')
+                          .trim().toLowerCase() ===
+                      'shipping weight'
+                  ) {
+                      row.getCell(2).value =
+                          'This repaired legacy workbook retains ' +
+                          'shipping weights in kilograms. ' +
+                          'These weights remain unverified. ' +
+                          'Use the current template to enter ' +
+                          'actual weights with kg or g units.';
+                  }
+              });
+          }
+      }
+
+      require('./standardWorkbookRecovery').transferInputs(
+          sourceWorkbook,
+          wb
+      );
+  }
   return protectTemplate(wb);
 }
 async function report(buffer){const parsed=await parseAndValidate(buffer);const wb=new ExcelJS.Workbook();await wb.xlsx.load(buffer);let reportName='Import Error Report',suffix=2;while(wb.getWorksheet(reportName))reportName=`Import Error Report ${suffix++}`;const sheet=wb.addWorksheet(reportName);sheet.addRow(['Worksheet','Excel Row','Column','Problem','Suggested correction']);for(const issue of validationIssues(parsed))sheet.addRow([issue.sheet,issue.rowNumber,issue.column,issue.error,issue.suggestion]);sheet.columns=[{width:30},{width:14},{width:24},{width:90},{width:75}];sheet.views=[{state:'frozen',ySplit:1}];sheet.autoFilter={from:{row:1,column:1},to:{row:1,column:5}};return wb.getWorksheet('Products')?.sheetProtection ? writeProtectedWorkbook(wb) : wb.xlsx.writeBuffer();}
@@ -250,7 +366,7 @@ async function importProducts(buffer,userId,reqMeta={},rowFilter=null){
   for(const p of eligible){const transaction=await sequelize.transaction();try{
     await specs.checkBeforeWrite(db, p, transaction);
     const itemCode=await generateItemCode(transaction);const slug=slugify(p.name);let finalSlug=slug,suffix=2;while(await Item.findOne({where:{slug:finalSlug},transaction,attributes:['id']}))finalSlug=`${slug.slice(0,180-String(suffix).length)}-${suffix++}`;
-    const item=await Item.create({item_code:itemCode,public_id:randomUUID(),slug:finalSlug,qb_item_code:null,item_name:p.name,category_id:p.category.id,brand_id:p.brand.id,unit_id:p.unit?.id||null,item_type_id:p.itemType?.id||null,warranty_id:p.warranty?.id||null,description:p.description||null,shipping_weight:p.shippingWeight,shipping_weight_unit:'kg',condition:p.condition,is_active:p.active,...labelChanges(null, { is_new: p.isNew })},{transaction});
+    const item=await Item.create({item_code:itemCode,public_id:randomUUID(),slug:finalSlug,qb_item_code:null,item_name:p.name,category_id:p.category.id,brand_id:p.brand.id,unit_id:p.unit?.id||null,item_type_id:p.itemType?.id||null,warranty_id:p.warranty?.id||null,description:p.description||null,shipping_weight:p.shippingWeight,shipping_weight_unit:p.shippingWeightUnit,shipping_weight_verified:p.shippingWeightVerified,condition:p.condition,is_active:p.active,...labelChanges(null, { is_new: p.isNew })},{transaction});
     for (const fact of p.specifications || []) {
       await db.ItemSpecificationValue.create({ item_id: item.id, specification_id: fact.id, value: fact.value }, { transaction });
     }
@@ -262,7 +378,7 @@ async function importProducts(buffer,userId,reqMeta={},rowFilter=null){
       for(const method of ['cash','card','koko','mintpay']){const paymentPrice=await ItemPaymentPrice.create({item_id:item.id,variant_id:variant.id,payment_method:method,price:v.prices[method],currency:'LKR',is_active:p.active},{transaction});await auditImportedRecord({userId,action:'ITEM_PAYMENT_PRICE_CREATED',module:'inventory',entityType:'item_payment_price',entityId:paymentPrice.id,description:`${method} payment price created for imported variant ${variant.variant_sku}`,newValues:{item_id:item.id,variant_id:variant.id,payment_method:method,price:v.prices[method],currency:'LKR',is_active:p.active},...reqMeta,transaction});}
       if(v.stock>0||v.reorderQuantity>0){const location=v.location;if(!location||!isActive(location.is_active))throw new Error(`Choose an active stock location for variant ${v.name}.`);if(v.stock>0&&!variant.is_active)throw new Error(`Opening stock cannot be recorded for inactive variant ${v.name}.`);const where={item_id:item.id,variant_id:variant.id,location_id:location.id};let balance=await InventoryStock.findOne({where,transaction,lock:transaction.LOCK.UPDATE});const previous=Number(balance?.quantity_on_hand||0),next=previous+v.stock;if(balance)await balance.update({quantity_on_hand:next,reorder_quantity:v.reorderQuantity},{transaction});else await InventoryStock.create({...where,quantity_on_hand:next,quantity_reserved:0,reorder_level:0,reorder_quantity:v.reorderQuantity,is_active:true},{transaction});if(v.stock>0){const movement=await InventoryStockMovement.create({item_id:item.id,variant_id:variant.id,location_id:location.id,movement_type:'goods_receipt',quantity:v.stock,reference_type:'bulk_product_import',reference_id:null,notes:`Opening stock imported for ${item.item_code} / ${variant.variant_sku}.`,created_by:userId||null,created_at:new Date()},{transaction});await auditImportedRecord({userId,action:'INVENTORY_STOCK_MOVEMENT_CREATED',module:'inventory',entityType:'inventory_stock_movement',entityId:movement.id,description:`Opening stock recorded for ${item.item_code} at ${location.name}`,oldValues:{quantity_on_hand:previous},newValues:{quantity_on_hand:next,reorder_quantity:v.reorderQuantity,movement_type:'goods_receipt',quantity:v.stock,reference_type:'bulk_product_import'},...reqMeta,transaction});}}
     }
-    await auditImportedRecord({userId,action:'ITEM_CREATED',module:'items',entityType:'item',entityId:item.id,description:`Item ${item.item_code} created through bulk import`,newValues:{item_code:item.item_code,item_name:item.item_name,category_id:item.category_id,brand_id:item.brand_id,unit_id:item.unit_id,item_type_id:item.item_type_id,warranty_id:item.warranty_id,condition:item.condition,shipping_weight:item.shipping_weight,shipping_weight_unit:item.shipping_weight_unit,is_new:item.is_new,source:'bulk-import'},...reqMeta,transaction});await transaction.commit();results.push({rowNumber:p.rowNumber,name:p.name,status:'Imported',itemCode});
+    await auditImportedRecord({userId,action:'ITEM_CREATED',module:'items',entityType:'item',entityId:item.id,description:`Item ${item.item_code} created through bulk import`,newValues:{item_code:item.item_code,item_name:item.item_name,category_id:item.category_id,brand_id:item.brand_id,unit_id:item.unit_id,item_type_id:item.item_type_id,warranty_id:item.warranty_id,condition:item.condition,shipping_weight:item.shipping_weight,shipping_weight_unit:item.shipping_weight_unit,shipping_weight_verified:item.shipping_weight_verified,is_new:item.is_new,source:'bulk-import'},...reqMeta,transaction});await transaction.commit();results.push({rowNumber:p.rowNumber,name:p.name,status:'Imported',itemCode});
   }catch(error){if(!transaction.finished)await transaction.rollback();results.push({rowNumber:p.rowNumber,name:p.name,status:'Failed',error:error.message});}}
   for(const p of rejected)results.push({rowNumber:p.rowNumber,name:p.name,status:'Rejected',errors:p.errors});return {imported:results.filter(r=>r.status==='Imported').length,failed:results.filter(r=>r.status!=='Imported').length,results};
 }

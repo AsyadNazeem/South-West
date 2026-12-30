@@ -1,3 +1,5 @@
+const inventoryModels = require('../models');
+const { readStockAvailability, availableStockSql, withStockAvailabilitySql } = require('../services/stockAvailability');
 const { Op, literal } = require('sequelize');
 const {
   sequelize,
@@ -6,13 +8,14 @@ const {
   Item,
   ItemVariant,
   InventoryLocation
-} = require("../models");
+} = inventoryModels;
 
 const { recordAuditLog } = require("../services/auditLogService");
 
 // GET ALL STOCK
 const getInventoryStocks = async (req, res) => {
   try {
+    return await withStockAvailabilitySql(async includeAllocations => {
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const pageSize = Math.min(100, Math.max(1, Number.parseInt(req.query.pageSize ?? req.query.limit, 10) || 25));
         const paginationEnabled = req.query.page !== undefined || req.query.pageSize !== undefined || req.query.limit !== undefined;
@@ -26,9 +29,10 @@ const getInventoryStocks = async (req, res) => {
       { '$location.code$': { [Op.like]: `%${search}%` } },
       { '$location.name$': { [Op.like]: `%${search}%` } },
     ];
-    if (req.query.level === 'out') where[Op.and] = [literal('(quantity_on_hand - quantity_reserved) <= 0')];
-    if (req.query.level === 'low') where[Op.and] = [literal('(quantity_on_hand - quantity_reserved) > 0 AND reorder_level > 0 AND (quantity_on_hand - quantity_reserved) <= reorder_level')];
-    if (req.query.level === 'ok') where[Op.and] = [literal('(quantity_on_hand - quantity_reserved) > 0 AND (reorder_level <= 0 OR (quantity_on_hand - quantity_reserved) > reorder_level)')];
+    const available = availableStockSql('InventoryStock', includeAllocations);
+    if (req.query.level === 'out') where[Op.and] = [literal(`${available} <= 0`)];
+    if (req.query.level === 'low') where[Op.and] = [literal(`${available} > 0 AND reorder_level > 0 AND ${available} <= reorder_level`)];
+    if (req.query.level === 'ok') where[Op.and] = [literal(`${available} > 0 AND (reorder_level <= 0 OR ${available} > reorder_level)`)];
     // Product-level pagination for the Admin stock listing.
     if (paginationEnabled && req.query.groupBy === 'product') {
       if (req.query.status === 'active') where.is_active = true;
@@ -153,6 +157,7 @@ const getInventoryStocks = async (req, res) => {
       data: stocks,
       pagination: { page, pageSize, total: result.count, totalPages: Math.ceil(result.count / pageSize) },
     });
+    }, sequelize);
   } catch (error) {
     console.error("Get inventory stocks error:", error);
 
@@ -305,6 +310,16 @@ const existingStock = await InventoryStock.findOne({
       });
     }
 
+    const { stockQuantityUnits } = require("../services/gatewayStockReservationService");
+    try {
+      if (stockQuantityUnits(quantity_reserved ?? 0) > stockQuantityUnits(quantity_on_hand ?? 0)) {
+        throw new Error("Invalid stock balance");
+      }
+    } catch {
+      await transaction.rollback();
+      return res.status(400).json({ message: "Invalid physical or reserved stock quantity" });
+    }
+
     const stock = await InventoryStock.create(
       {
         item_id,
@@ -401,6 +416,31 @@ const updateInventoryStock = async (req, res) => {
       });
     }
 
+    if (
+      req.body.quantity_reserved !== undefined ||
+      req.body.is_active === false
+    ) {
+      const [reservations] = await sequelize.query(`
+        SELECT id
+        FROM order_stock_reservations
+        WHERE stock_id = :stockId
+          AND status = 'reserved'
+        LIMIT 1
+        FOR UPDATE
+      `, {
+        replacements: { stockId: stock.id },
+        transaction
+      });
+
+      if (reservations.length > 0) {
+        await transaction.rollback();
+
+        return res.status(409).json({
+          message: "Stock has active payment reservations"
+        });
+      }
+    }
+
     const { quantity_reserved, reorder_level, reorder_quantity, is_active } =
       req.body;
 
@@ -444,8 +484,7 @@ const updateInventoryStock = async (req, res) => {
 
     if (
       updates.quantity_reserved !== undefined &&
-      (!Number.isFinite(Number(updates.quantity_reserved)) ||
-        Number(updates.quantity_reserved) < 0)
+      (!/^\d{1,12}(\.\d{1,3})?$/.test(String(updates.quantity_reserved)))
     ) {
       await transaction.rollback();
 
@@ -490,6 +529,33 @@ const updateInventoryStock = async (req, res) => {
       return res.status(409).json({
         message: "Reserved quantity cannot exceed quantity on hand",
       });
+    }
+
+    if (updates.quantity_reserved !== undefined ||
+        (updates.is_active === false && stock.is_active)) {
+      const { validateReservedBalance } = require("../services/gatewayStockReservationService");
+      const allowed = await validateReservedBalance({
+        sequelize: InventoryStock.sequelize,
+        stock,
+        transaction,
+        floor: updates.is_active === false ? "0" : updates.quantity_reserved,
+      });
+      if (!allowed) {
+        await transaction.rollback();
+        return res.status(409).json({
+          message: "Active order reservations protect this stock balance",
+        });
+      }
+    }
+
+    if (updates.quantity_reserved !== undefined || updates.is_active === false) {
+      const [balance] = await readStockAvailability(inventoryModels, [stock], transaction, { current: true });
+      const nextReserved = require('../services/gatewayStockReservationService')
+        .stockQuantityUnits(updates.quantity_reserved ?? stock.quantity_reserved);
+      if (balance.allocated > 0n && (updates.is_active === false || nextReserved + balance.allocated > balance.onHand)) {
+        await transaction.rollback();
+        return res.status(409).json({ message: "Dedicated combo stock protects this inventory balance" });
+      }
     }
 
     await stock.update(updates, { transaction });
@@ -627,6 +693,12 @@ const deleteInventoryStock = async (req, res) => {
       await transaction.rollback();
     }
 
+    if (error.name === "SequelizeForeignKeyConstraintError") {
+      return res.status(409).json({
+        message: "Cannot delete inventory stock referenced by existing records",
+      });
+    }
+
     console.error("Delete inventory stock error:", error);
 
     return res.status(500).json({
@@ -674,7 +746,7 @@ const setOnlineStockCount = async (req, res) => {
     counted_quantity === "" ||
     !Number.isFinite(counted) ||
     counted < 0 ||
-    !/^\d+(\.\d{1,3})?$/.test(String(counted_quantity))
+    !/^\d{1,12}(\.\d{1,3})?$/.test(String(counted_quantity))
   ) {
     return res.status(400).json({
       message:
@@ -807,6 +879,12 @@ const setOnlineStockCount = async (req, res) => {
         message: "Counted quantity cannot be below the reserved quantity",
         reserved_quantity: reserved,
       });
+    }
+
+    const [balance] = await readStockAvailability(inventoryModels, [stock], transaction, { current: true });
+    if (require('../services/gatewayStockReservationService').stockQuantityUnits(counted) < balance.reserved + balance.allocated) {
+      await transaction.rollback();
+      return res.status(409).json({ message: "Counted quantity cannot be below reserved and allocated stock" });
     }
 
     if (difference === 0) {

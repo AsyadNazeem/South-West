@@ -17,7 +17,7 @@ test('V1 download matches independent headings, samples, reference lists and val
     assert.deepEqual(products.getRow(1).values.slice(1), productHeaders);
     assert.deepEqual(variants.getRow(1).values.slice(1), [...variantHeaders, 'Color 1 Name', 'Color 1 HEX', 'Color 2 Name', 'Color 2 HEX']);
     assert.deepEqual(products.getRow(2).values.slice(1), ['Example product', 'Accessories', 'Example',
-        'Cable type', 'Each', '', 'New', 1, 'Replace this example description', 'Active', 'No']);
+        'Cable type', 'Each', '', 'New', 500, 'Replace this example description', 'Active', 'No', 'g']);
     assert.deepEqual(variants.getRow(2).values.slice(1), ['Example product', 'Standard', 100, 150, 150, 155, 160, 160, 0, 0, '', 'Yes', '']);
     assert.equal((await service.parseAndValidate(bytes)).counts.valid, 1);
     assert.deepEqual(instructions.getRow(1).values.slice(1), ['Step', 'What to do']);
@@ -31,7 +31,7 @@ test('V1 download matches independent headings, samples, reference lists and val
     });
     for (const [sheet, columns] of [
         [products, { B: '=CategoryList', C: '=BrandList', D: '=ItemTypeList', E: '=UnitList', F: '=WarrantyList',
-            G: '=ConditionList', J: '"Active,Inactive"', K: '"Yes,No"' }],
+            G: '=ConditionList', J: '"Active,Inactive"', K: '"Yes,No"', L: '"kg,g"' }],
         [variants, { A: '=ProductNames', K: '=LocationList', L: '"Yes,No"' }]
     ]) {
         for (const [column, formula] of Object.entries(columns)) {
@@ -45,6 +45,8 @@ test('V1 download matches independent headings, samples, reference lists and val
     }
     for (const row of [2, 501]) {
         assert.equal(products.getCell('H' + row).dataValidation.operator, 'greaterThan');
+        // ExcelJS omits false boolean attributes after XLSX serialization.
+        assert.equal(products.getCell('L' + row).dataValidation.allowBlank ?? false, false);
         assert.equal(variants.getCell('J' + row).dataValidation.operator, 'greaterThanOrEqual');
     }
 });
@@ -91,7 +93,7 @@ test('V1 tolerates header case, surrounding spaces, unrelated sheets and trailin
     const book = workbook();
     book.getWorksheet('Products').getCell('A1').value = '  PRODUCT NAME ';
     book.getWorksheet('Variants').getCell('B1').value = ' variant name ';
-    book.getWorksheet('Products').getCell('L1').value = 'Product Ref';
+    book.getWorksheet('Products').getCell('M1').value = 'Product Ref';
     book.addWorksheet('Personal Notes').getCell('A1').value = 'personal notes';
     book.addWorksheet('Version').getCell('A1').value = 9;
     assert.equal((await harness().service.parseAndValidate(await book.xlsx.writeBuffer())).counts.valid, 2);

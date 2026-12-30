@@ -2,6 +2,7 @@
 
 const { Model } = require('sequelize');
 const { buildFileUrl } = require('../utils/fileStorage');
+const { buildVideoPublicUrl } = require('../services/videoR2StorageService');
 
 module.exports = (sequelize, DataTypes) => {
     class ItemVideo extends Model {
@@ -39,6 +40,12 @@ module.exports = (sequelize, DataTypes) => {
                 allowNull: false
             },
 
+            storage_driver: {
+                type: DataTypes.STRING(20),
+                allowNull: false,
+                defaultValue: 'local'
+            },
+
             mime_type: {
                 type: DataTypes.STRING(100),
                 allowNull: false
@@ -55,11 +62,15 @@ module.exports = (sequelize, DataTypes) => {
                 defaultValue: true
             },
 
-            // Not a column: public URL built from file_path
+            // Not a column: URL depends on the recorded storage driver.
             url: {
                 type: DataTypes.VIRTUAL,
                 get() {
-                    return buildFileUrl(this.getDataValue('file_path'));
+                    const filePath = this.getDataValue('file_path');
+
+                    return this.getDataValue('storage_driver') === 'r2'
+                        ? buildVideoPublicUrl(filePath)
+                        : buildFileUrl(filePath);
                 }
             },
 

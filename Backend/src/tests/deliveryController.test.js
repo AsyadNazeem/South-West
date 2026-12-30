@@ -92,6 +92,8 @@ const models = {
         }
     },
 
+    GatewayPaymentAttempt: { async findAll() { return []; } },
+    GatewayRefund: { async findAll() { return []; } },
     Payment: {
         async findAll() {
             return state.paymentRecords;
@@ -117,6 +119,7 @@ const models = {
             if (!state.order) {
                 state.order = {
                     id: 501,
+                    order_type: 'online',
                     order_number: 'TEST-ORDER-501',
                     status: 'shipped',
                     payment_status: 'unpaid',
@@ -241,6 +244,7 @@ function makePayment({
 } = {}) {
     return {
         id,
+        order_id: 501,
         payment_reference: `TEST-PAYMENT-${id}`,
         payment_method: method,
         payment_status: status,
@@ -508,14 +512,16 @@ test('marking a delivery as delivered does not manually confirm an online paymen
         res
     );
 
-    assert.equal(res.statusCode, 200);
+    assert.equal(res.statusCode, 409);
+    assert.equal(res.body.code, 'DELIVERY_FINANCIAL_REVIEW_REQUIRED');
+    assert.equal(state.updateCalls.length, 0);
     assert.equal(onlinePayment.payment_status, 'unpaid');
     assert.equal(onlinePayment.updateCalls.length, 0);
     assert.equal(state.order.payment_status, 'unpaid');
     assert.equal(state.order.status, 'shipped');
     assert.equal(state.auditCalls.filter(entry => entry.action === 'ORDER_PAYMENT_STATUS_AUTO_UPDATED').length, 0);
     assert.equal(state.notificationCalls.length, 0);
-    assert.equal(state.commitCalls, 1);
+    assert.equal(state.commitCalls, 0);
 });
 
 test('COD delivery does not complete an order until every delivery is delivered', async () => {
@@ -544,9 +550,9 @@ test('COD delivery does not complete an order until every delivery is delivered'
 });
 
 test('COD overpayment rolls back and returns 409', async () => {
-    const onlinePayment = makePayment({
+    const collectedPayment = makePayment({
         id: 1,
-        method: 'card',
+        method: 'cash',
         status: 'paid',
         amount: '500.00'
     });
@@ -556,7 +562,7 @@ test('COD overpayment rolls back and returns 409', async () => {
         status: 'unpaid',
         amount: '600.00'
     });
-    state.paymentRecords = [onlinePayment, codPayment];
+    state.paymentRecords = [collectedPayment, codPayment];
 
     const originalConsoleError = console.error;
     console.error = () => {};

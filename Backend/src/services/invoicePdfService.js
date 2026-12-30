@@ -1,5 +1,7 @@
 'use strict';
 
+const { presentOrder, variantDescription } = require('./orderPresentation');
+
 const fs = require('fs/promises');
 const path = require('path');
 const sharp = require('sharp');
@@ -157,12 +159,21 @@ async function generateInvoicePdf(order, { draft = false } = {}) {
     }
 
     const logo = await getLogoImage();
-    const items = order.items || [];
-    const perPage = 14;
-    const groups = [];
-    for (let index = 0; index < Math.max(items.length, 1); index += perPage) {
-        groups.push(items.slice(index, index + perPage));
+    const groups = [[]];
+    for (const item of order.items || []) {
+        const descriptions = item.type === 'combo' ? item.components.map(component =>
+            cellLines(`Included: ${component.name} | ${variantDescription(component).replaceAll(' · ', ' / ')} | Qty ${component.quantity}`, 108, 8)
+        ) : [];
+        // Keep a component's wrapped description together on the same page.
+        if (groups.at(-1).length + 1 + (descriptions[0]?.length || 0) > 14) groups.push([]);
+        groups.at(-1).push(item);
+        for (const description of descriptions) {
+            if (groups.at(-1).length + description.length > 14) groups.push([]);
+            groups.at(-1).push(...description.map(includedDescription => ({ includedDescription })));
+        }
     }
+
+    if (groups.at(-1).length > 12) groups.push([]);
 
     const pages = groups.map((group, pageIndex) => {
         const commands = [];
@@ -228,6 +239,11 @@ async function generateInvoicePdf(order, { draft = false } = {}) {
         text(520, 555, 8, 'TOTAL', '0.34 0.40 0.37');
         let y = 529;
         group.forEach(entry => {
+            if (entry.includedDescription) {
+                text(50, y, 7, entry.includedDescription);
+                y -= 26;
+                return;
+            }
             const unitPrice = Number(entry.unit_price || 0);
             const qty = Number(entry.quantity || 0);
             const lineTotal = Number(entry.line_total ?? unitPrice * qty);
@@ -388,7 +404,7 @@ async function getOrderInvoiceAttachment(orderId, { finalOnly = false } = {}) {
     const invoice = invoices[0];
     if (!invoice) return null;
 
-    const document = await generateInvoiceDocument(invoice, order);
+    const document = await generateInvoiceDocument(invoice, await presentOrder(order, { images: false }));
     if (finalOnly && document.documentStatus !== 'final') return null;
 
     return {

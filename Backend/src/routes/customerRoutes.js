@@ -30,6 +30,14 @@ router.put(
     '/:id',
     authenticate,
     requirePermission('customers.update'),
+    (req, res, next) => {
+        if (req.body?.is_active === false) {
+            return requirePermission('customers.delete')(
+                req, res, next
+            );
+        }
+        return next();
+    },
     customerController.updateCustomer
 );
 

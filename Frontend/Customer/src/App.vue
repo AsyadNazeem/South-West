@@ -1,4 +1,7 @@
 <script setup>
+import AnalyticsConsent from './components/AnalyticsConsent.vue'
+import ProductCategoryNav from '@/layouts/ProductCategoryNav.vue'
+
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 
@@ -46,7 +49,18 @@ const isStandaloneAuthPage = () => [
 
 <template>
   <RouteProgress />
+  <AnalyticsConsent />
   <SiteHeader v-if="!isStandaloneAuthPage()" />
+
+  <ProductCategoryNav
+    v-if="['product-details', 'combo-detail'].includes(route.name)"
+  />
+
+
+  <div
+    v-if="!isStandaloneAuthPage() && route.path !== '/' && !route.meta.landing"
+    id="campaign-countdown-inline"
+  />
 
   <RouterView />
   <div v-if="themeSlug === 'ramadan' && !isStandaloneAuthPage()" class="ramadan-ambient" aria-hidden="true">
@@ -63,3 +77,9 @@ const isStandaloneAuthPage = () => [
   <AppFooter v-if="!isStandaloneAuthPage()" />
 
 </template>
+
+<style>
+#campaign-countdown-inline:not(:empty) {
+    margin-block: 12px 16px;
+}
+</style>
