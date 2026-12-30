@@ -44,6 +44,17 @@ test('warranty purchase, submissions, permissions, archives and notification ret
         }));
         await q.createTable(model.tableName, attrs);
     }
+    const productUrlMigration = require(
+        '../migrations/20261204120000-create-product-url-history'
+    );
+
+    await productUrlMigration.up(q, DataTypes);
+
+    const createProduct = values =>
+        db.sequelize.transaction(transaction =>
+            db.Item.create(values, { transaction })
+        );
+
     const migration = require('../migrations/20261121100000-create-warranty-claims');
     await migration.up(q,DataTypes);
     await migration.up(q,DataTypes);
@@ -78,7 +89,7 @@ test('warranty purchase, submissions, permissions, archives and notification ret
     const order = await db.Order.create({ customer_id:c.id,order_number:'TEST-1',order_type:'online',order_date:new Date(),status:'delivered',payment_status:'paid' });
     await db.Invoice.create({ customer_id:c.id,order_id:order.id,invoice_number:'INV-1',invoice_date:new Date(),status:'paid' });
     for (const n of [1,2]) {
-        const product = await db.Item.create({item_code:'TEST-'+n,public_id:randomUUID(),slug:'test-'+n,item_name:'Test '+n});
+        const product = await createProduct({item_code:'TEST-'+n,public_id:randomUUID(),slug:'test-'+n,item_name:'Test '+n});
         await db.OrderItem.create({order_id:order.id,item_id:product.id,quantity:1,unit_price:1,line_total:1});
     }
     const express = require('express'), app = express();

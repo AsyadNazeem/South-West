@@ -166,24 +166,37 @@ function handleNotificationEscape(event) {
 
 const unreadCount = ref(0)
 let refreshTimer
+let unreadRefreshInProgress = false
+
 async function refreshUnreadCount() {
   if (!canViewNotifications.value) { unreadCount.value = 0; return }
+  if (document.hidden || unreadRefreshInProgress) return
+  unreadRefreshInProgress = true
+
   try {
     const response = await api.get('/notifications/admin/unread-count')
     const count = Number(response.data?.count)
     if (Number.isFinite(count) && count >= 0) unreadCount.value = count
   } catch {
     // Keep the last known badge count if a refresh fails.
+  } finally {
+    unreadRefreshInProgress = false
   }
 }
 const handleNotificationsUpdated = () => refreshUnreadCount()
+
+const handleNotificationVisibility = () => {
+    if (!document.hidden) refreshUnreadCount()
+}
 onMounted(() => {
     refreshUnreadCount()
-    refreshTimer = window.setInterval(refreshUnreadCount, 60000)
+    refreshTimer = window.setInterval(refreshUnreadCount, 300000)
+    document.addEventListener('visibilitychange', handleNotificationVisibility)
     window.addEventListener('admin-notifications-updated', handleNotificationsUpdated)
 })
 onUnmounted(() => {
     window.clearInterval(refreshTimer)
+    document.removeEventListener('visibilitychange', handleNotificationVisibility)
     window.removeEventListener('admin-notifications-updated', handleNotificationsUpdated)
 })
 

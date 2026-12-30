@@ -1,5 +1,7 @@
 <script setup>
+import { phoneError, validSriLankanPhone } from '@/utils/sriLankanAddress'
 import { computed, reactive } from 'vue'
+import PostalCodeInput from './PostalCodeInput.vue'
 import SearchableSelect from './SearchableSelect.vue'
 
 const props = defineProps({
@@ -92,6 +94,7 @@ const sections = computed(() => {
   }
   const postal = {
     key: 'postal_code',
+    required: true,
     label: 'Postal code',
     autocomplete: 'postal-code',
   }
@@ -138,11 +141,15 @@ function errorFor(field) {
 
   const value = String(props.details[field.key] ?? '').trim()
 
+  if (field.key === 'postal_code') return ''
+
   if (field.required && !value) {
     return field.type === 'select'
       ? `Please select a ${field.label.toLowerCase()}.`
       : `${field.label} is required.`
   }
+
+  if (field.key === 'phone' && !validSriLankanPhone(value)) return phoneError
 
   if (field.type === 'email' && value && !emailPattern.test(value)) {
     return 'Enter a valid email address.'
@@ -206,6 +213,13 @@ function selectOption(field, value) {
             :describedby="describedBy(field)"
             @update:model-value="selectOption(field, $event)"
             @blur="touch(field)"
+          />
+
+          <PostalCodeInput
+            v-else-if="field.key === 'postal_code'"
+            :id="fieldId(field)"
+            v-model="details.postal_code"
+            :autocomplete="autocompleteFor(field)"
           />
 
           <input

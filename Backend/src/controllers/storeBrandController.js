@@ -1,3 +1,4 @@
+const { literal } = require('sequelize');
 const { Op } = require('sequelize');
 const { Brand, sequelize } = require('../models');
 const { getResponsiveImageMetadata } = require('../utils/fileStorage');
@@ -6,18 +7,19 @@ const { getAllProductsWithValidImages } = require('../utils/productStockHistory'
 
 const getStoreBrands = async (req, res) => {
     try {
-        const eligibleBrandIds = await getEligibleBrandIds({
+        const eligibleBrandIds = req.query?.allActive === '1' ? null : await getEligibleBrandIds({
             sequelize,
             imageItemIds: [...await getAllProductsWithValidImages()],
         });
         const brands = await Brand.findAll({
             where: {
                 is_active: true,
-                id: { [Op.in]: eligibleBrandIds },
+                ...(eligibleBrandIds ? {id:{[Op.in]:eligibleBrandIds}} : {}),
             },
             attributes: [
                 'id',
                 'name',
+                [literal("(SELECT u.slug FROM store_landing_urls u WHERE u.kind='brand' AND u.entity_id=Brand.id)"), 'slug'],
                 'code',
                 'image_url'
             ],

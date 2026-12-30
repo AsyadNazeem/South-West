@@ -1,3 +1,4 @@
+const { reserveSlug } = require('../utils/landingIdentity');
 'use strict';
 
 const { Brand, sequelize } = require('../models');
@@ -351,6 +352,7 @@ createdBrand = await sequelize.transaction(async transaction => {
         },
         { transaction }
     );
+    await reserveSlug(sequelize, transaction, 'brand', brand);
     await recordAuditLog({ userId: req.user?.id ?? null, action: 'BRAND_CREATED', module: 'brands', entityType: 'Brand', entityId: brand.id, description: `Created brand ${brand.name}`, newValues: { name: brand.name, code: brand.code, description: brand.description, website: brand.website, is_active: brand.is_active }, ipAddress: req.ip, userAgent: req.get('user-agent') || null, requestId: req.id || null, transaction });
     return brand;
 });
@@ -407,6 +409,7 @@ const updateBrand = async (req, res) => {
             'description',
             'website',
             'is_active',
+            'remove_image',
         ];
 
         const unexpectedFields = Object.keys(req.body).filter(
@@ -424,6 +427,29 @@ const updateBrand = async (req, res) => {
             return sendValidationError(
                 res,
                 'Provide at least one field to update'
+            );
+        }
+
+        const removeImage =
+            req.body.remove_image === true ||
+            req.body.remove_image === 'true';
+
+        if (
+            req.body.remove_image !== undefined &&
+            ![true, false, 'true', 'false'].includes(
+                req.body.remove_image
+            )
+        ) {
+            return sendValidationError(
+                res,
+                'remove_image must be true or false'
+            );
+        }
+
+        if (removeImage && req.file) {
+            return sendValidationError(
+                res,
+                'Cannot remove and replace an image at the same time'
             );
         }
 
@@ -543,21 +569,25 @@ const updateBrand = async (req, res) => {
             updates.is_active = normalizedActive;
         }
 
-        if (req.file) {
+        if (removeImage) {
+            previousImagePath = brand.image_url;
+            updates.image_url = null;
+        } else if (req.file) {
             previousImagePath = brand.image_url;
             updates.image_url = req.file.relativePath;
-            imageWasReplaced = true;
         }
 
         const oldValues = brand.toJSON();
         await brand.update(updates);
+
+        imageWasReplaced = Boolean(req.file);
         await recordAuditLog({ userId: req.user?.id ?? null, action: 'BRAND_UPDATED', module: 'brands', entityType: 'Brand', entityId: brand.id, description: `Updated brand ${brand.name}`, oldValues, newValues: brand.toJSON(), ipAddress: req.ip, userAgent: req.get('user-agent') || null, requestId: req.id || null });
 
         // Only remove the old image after the database update succeeds.
         if (
-            imageWasReplaced &&
+            (imageWasReplaced || removeImage) &&
             previousImagePath &&
-            previousImagePath !== req.file.relativePath
+            previousImagePath !== brand.image_url
         ) {
             await cleanupStoredFile(previousImagePath);
         }

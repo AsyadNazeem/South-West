@@ -1,8 +1,10 @@
 <script setup>
+import { phoneError, postalFormatError, validPostalFormat, validSriLankanPhone } from '@/utils/sriLankanAddress'
 import AccountConfirmDialog from '@/components/account/AccountConfirmDialog.vue'
 import AccountPageHeader from '@/components/account/AccountPageHeader.vue'
 import { accountFeedback } from '@/utils/accountFeedback'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import PostalCodeInput from '@/components/PostalCodeInput.vue'
 import api from '@/services/api'
 import SearchableSelect from '@/components/SearchableSelect.vue'
 
@@ -170,6 +172,16 @@ async function saveAddress() {
     return
   }
 
+  if (!validSriLankanPhone(form.phone)) {
+    errorMessage.value = phoneError
+    return
+  }
+
+  if (!validPostalFormat(form.postal_code)) {
+    errorMessage.value = postalFormatError
+    return
+  }
+
   saving.value = true
 
   const payload = {
@@ -297,6 +309,7 @@ onMounted(async () => {
           <div class="who">
             <p class="name">{{ address.recipient_name }}</p>
             <p class="muted">{{ address.phone }}</p>
+            <p v-if="address.validation_error">Edit this address. {{ address.validation_error }}</p>
           </div>
           <p class="address-text">{{ formatAddress(address) }}</p>
         </div>
@@ -389,8 +402,8 @@ onMounted(async () => {
             <input id="ab-city" v-model.trim="form.city" required maxlength="100" autocomplete="address-level2" />
           </div>
           <div class="field">
-            <label for="ab-postal">Postal code</label>
-            <input id="ab-postal" v-model.trim="form.postal_code" maxlength="20" autocomplete="postal-code" />
+            <label for="ab-postal">Postal code *</label>
+            <PostalCodeInput id="ab-postal" v-model="form.postal_code" />
           </div>
           <div class="field">
             <label for="ab-state">Province</label>

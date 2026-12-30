@@ -2,47 +2,306 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://southwest.lk/</loc></url>
   <url><loc>https://southwest.lk/about</loc></url>
+  <url><loc>https://southwest.lk/brand/acer</loc></url>
+  <url><loc>https://southwest.lk/brand/anker</loc></url>
+  <url><loc>https://southwest.lk/brand/apple</loc></url>
+  <url><loc>https://southwest.lk/brand/aspor</loc></url>
+  <url><loc>https://southwest.lk/brand/asus</loc></url>
+  <url><loc>https://southwest.lk/brand/celebrat</loc></url>
+  <url><loc>https://southwest.lk/brand/dell</loc></url>
+  <url><loc>https://southwest.lk/brand/google</loc></url>
+  <url><loc>https://southwest.lk/brand/handboss</loc></url>
+  <url><loc>https://southwest.lk/brand/hp</loc></url>
+  <url><loc>https://southwest.lk/brand/jbl</loc></url>
+  <url><loc>https://southwest.lk/brand/k-ston</loc></url>
+  <url><loc>https://southwest.lk/brand/keqiwear</loc></url>
+  <url><loc>https://southwest.lk/brand/kingston</loc></url>
+  <url><loc>https://southwest.lk/brand/ldnio</loc></url>
+  <url><loc>https://southwest.lk/brand/lenovo</loc></url>
+  <url><loc>https://southwest.lk/brand/lexar</loc></url>
+  <url><loc>https://southwest.lk/brand/msi</loc></url>
+  <url><loc>https://southwest.lk/brand/onten</loc></url>
+  <url><loc>https://southwest.lk/brand/plokama</loc></url>
+  <url><loc>https://southwest.lk/brand/porodo</loc></url>
+  <url><loc>https://southwest.lk/brand/r8</loc></url>
+  <url><loc>https://southwest.lk/brand/samsung</loc></url>
+  <url><loc>https://southwest.lk/brand/seagate</loc></url>
+  <url><loc>https://southwest.lk/brand/tp-link</loc></url>
+  <url><loc>https://southwest.lk/brand/uag</loc></url>
+  <url><loc>https://southwest.lk/brand/ugreen</loc></url>
+  <url><loc>https://southwest.lk/brand/wiwu</loc></url>
+  <url><loc>https://southwest.lk/brand/xundd</loc></url>
+  <url><loc>https://southwest.lk/brand/yesido</loc></url>
   <url><loc>https://southwest.lk/brands</loc></url>
   <url><loc>https://southwest.lk/categories</loc></url>
+  <url><loc>https://southwest.lk/category/3in1-cables</loc></url>
+  <url><loc>https://southwest.lk/category/backcovers-cases</loc></url>
+  <url><loc>https://southwest.lk/category/bluetooth-speakers</loc></url>
+  <url><loc>https://southwest.lk/category/brand-new-laptops</loc></url>
+  <url><loc>https://southwest.lk/category/car-chargers</loc></url>
+  <url><loc>https://southwest.lk/category/car-inverter</loc></url>
+  <url><loc>https://southwest.lk/category/car-mounts</loc></url>
+  <url><loc>https://southwest.lk/category/chargers</loc></url>
+  <url><loc>https://southwest.lk/category/cleaners</loc></url>
+  <url><loc>https://southwest.lk/category/combo</loc></url>
+  <url><loc>https://southwest.lk/category/computer-accessories</loc></url>
+  <url><loc>https://southwest.lk/category/computer-speakers</loc></url>
+  <url><loc>https://southwest.lk/category/computer-stands</loc></url>
+  <url><loc>https://southwest.lk/category/connectivity-converters</loc></url>
+  <url><loc>https://southwest.lk/category/connectors</loc></url>
+  <url><loc>https://southwest.lk/category/converters</loc></url>
+  <url><loc>https://southwest.lk/category/cooler-pad</loc></url>
+  <url><loc>https://southwest.lk/category/desktop-hdd-enclosures</loc></url>
+  <url><loc>https://southwest.lk/category/earbuds</loc></url>
+  <url><loc>https://southwest.lk/category/electrical-accessories</loc></url>
+  <url><loc>https://southwest.lk/category/fan</loc></url>
+  <url><loc>https://southwest.lk/category/fitness-bands</loc></url>
+  <url><loc>https://southwest.lk/category/gaming-headset</loc></url>
+  <url><loc>https://southwest.lk/category/gimbals</loc></url>
+  <url><loc>https://southwest.lk/category/hair-dryers</loc></url>
+  <url><loc>https://southwest.lk/category/handfree</loc></url>
+  <url><loc>https://southwest.lk/category/hard-disks</loc></url>
+  <url><loc>https://southwest.lk/category/hdd-enclosures</loc></url>
+  <url><loc>https://southwest.lk/category/hdmi-cables</loc></url>
+  <url><loc>https://southwest.lk/category/headsets</loc></url>
+  <url><loc>https://southwest.lk/category/home-appliances</loc></url>
+  <url><loc>https://southwest.lk/category/keqiwear-smart-watch</loc></url>
+  <url><loc>https://southwest.lk/category/laptop-backpacks</loc></url>
+  <url><loc>https://southwest.lk/category/laptops</loc></url>
+  <url><loc>https://southwest.lk/category/led-light</loc></url>
+  <url><loc>https://southwest.lk/category/led-lights</loc></url>
+  <url><loc>https://southwest.lk/category/light-bars</loc></url>
+  <url><loc>https://southwest.lk/category/lightning-cables</loc></url>
+  <url><loc>https://southwest.lk/category/m-2-enclosures</loc></url>
+  <url><loc>https://southwest.lk/category/massage-gun</loc></url>
+  <url><loc>https://southwest.lk/category/mechanical-keyboards</loc></url>
+  <url><loc>https://southwest.lk/category/memory-products</loc></url>
+  <url><loc>https://southwest.lk/category/micro-cables</loc></url>
+  <url><loc>https://southwest.lk/category/microphones</loc></url>
+  <url><loc>https://southwest.lk/category/microsd-cards</loc></url>
+  <url><loc>https://southwest.lk/category/mobile-accessories</loc></url>
+  <url><loc>https://southwest.lk/category/mobile-stands</loc></url>
+  <url><loc>https://southwest.lk/category/monitor-arm</loc></url>
+  <url><loc>https://southwest.lk/category/mouse-pad</loc></url>
+  <url><loc>https://southwest.lk/category/multi-format-card-readers</loc></url>
+  <url><loc>https://southwest.lk/category/neckbands</loc></url>
+  <url><loc>https://southwest.lk/category/network-cables</loc></url>
+  <url><loc>https://southwest.lk/category/network-switch</loc></url>
+  <url><loc>https://southwest.lk/category/network-tools</loc></url>
+  <url><loc>https://southwest.lk/category/networking</loc></url>
+  <url><loc>https://southwest.lk/category/nvme-enclosures</loc></url>
+  <url><loc>https://southwest.lk/category/nvme-ssd</loc></url>
+  <url><loc>https://southwest.lk/category/pendrives</loc></url>
+  <url><loc>https://southwest.lk/category/phone-mounts</loc></url>
+  <url><loc>https://southwest.lk/category/phone-stands</loc></url>
+  <url><loc>https://southwest.lk/category/photography-content-creation</loc></url>
+  <url><loc>https://southwest.lk/category/pixel-silicon-cases</loc></url>
+  <url><loc>https://southwest.lk/category/pouch</loc></url>
+  <url><loc>https://southwest.lk/category/power-bank</loc></url>
+  <url><loc>https://southwest.lk/category/power-cable</loc></url>
+  <url><loc>https://southwest.lk/category/power-sockets</loc></url>
+  <url><loc>https://southwest.lk/category/pressure-washer</loc></url>
+  <url><loc>https://southwest.lk/category/printer-cables</loc></url>
+  <url><loc>https://southwest.lk/category/ram</loc></url>
+  <url><loc>https://southwest.lk/category/rechargeable-batteries</loc></url>
+  <url><loc>https://southwest.lk/category/ring-lights</loc></url>
+  <url><loc>https://southwest.lk/category/samsung-cases</loc></url>
+  <url><loc>https://southwest.lk/category/sata-ssd</loc></url>
+  <url><loc>https://southwest.lk/category/scales</loc></url>
+  <url><loc>https://southwest.lk/category/screw-driver</loc></url>
+  <url><loc>https://southwest.lk/category/sd-card-readers</loc></url>
+  <url><loc>https://southwest.lk/category/seat-cushion</loc></url>
+  <url><loc>https://southwest.lk/category/selfie-sticks</loc></url>
+  <url><loc>https://southwest.lk/category/silicon-cases</loc></url>
+  <url><loc>https://southwest.lk/category/smart-tags</loc></url>
+  <url><loc>https://southwest.lk/category/smart-watche</loc></url>
+  <url><loc>https://southwest.lk/category/storage-accessories</loc></url>
+  <url><loc>https://southwest.lk/category/stylus-pens</loc></url>
+  <url><loc>https://southwest.lk/category/testers</loc></url>
+  <url><loc>https://southwest.lk/category/trimmer</loc></url>
+  <url><loc>https://southwest.lk/category/tripods</loc></url>
+  <url><loc>https://southwest.lk/category/type-c-cables</loc></url>
+  <url><loc>https://southwest.lk/category/uag-premium-cases</loc></url>
+  <url><loc>https://southwest.lk/category/usb-converters</loc></url>
+  <url><loc>https://southwest.lk/category/usb-hubs</loc></url>
+  <url><loc>https://southwest.lk/category/vacume-cleaner</loc></url>
+  <url><loc>https://southwest.lk/category/video-making-kits</loc></url>
+  <url><loc>https://southwest.lk/category/waterproof-covers</loc></url>
+  <url><loc>https://southwest.lk/category/webcam</loc></url>
+  <url><loc>https://southwest.lk/category/wifi-routers</loc></url>
+  <url><loc>https://southwest.lk/category/wired-keyboards</loc></url>
+  <url><loc>https://southwest.lk/category/wired-mouse</loc></url>
+  <url><loc>https://southwest.lk/category/wireless-keyboards</loc></url>
+  <url><loc>https://southwest.lk/category/wireless-mouse</loc></url>
+  <url><loc>https://southwest.lk/category/wiwu-cases</loc></url>
+  <url><loc>https://southwest.lk/category/xundd-cases</loc></url>
   <url><loc>https://southwest.lk/contact</loc></url>
   <url><loc>https://southwest.lk/faq</loc></url>
   <url><loc>https://southwest.lk/offers</loc></url>
   <url><loc>https://southwest.lk/privacy-policy</loc></url>
+  <url><loc>https://southwest.lk/product/128gb-canvas-select-plus-microsd-memory-card-6494822f-0ea2-477d-881c-d88d86a6c48c</loc></url>
   <url><loc>https://southwest.lk/product/128gb-datatraveler-exodia-usb-flash-drive-dtx-85b19b0b-6924-4c09-ad19-6b343a42c9d0</loc></url>
   <url><loc>https://southwest.lk/product/128gb-ns100-2-5-sata-ssd-e63a62fc-4811-4131-b71e-6e62ec11b9b5</loc></url>
   <url><loc>https://southwest.lk/product/16gb-ddr4-ddr5-desktop-ram-06030b7a-f51e-4328-87ce-a368c20949c8</loc></url>
   <url><loc>https://southwest.lk/product/16gb-ddr4-ddr5-laptop-ram-572c7836-ba11-49c3-b12e-11ff8a06d78e</loc></url>
+  <url><loc>https://southwest.lk/product/1tb-nm620-m-2-gen3x4-nvme-3363c404-74ce-4be0-bf84-a682c33fabf6</loc></url>
   <url><loc>https://southwest.lk/product/1tb-ns100-2-5-sata-ssd-2714c611-1b95-421f-9c29-b069f81eb363</loc></url>
+  <url><loc>https://southwest.lk/product/256gb-canvas-select-plus-microsd-memory-card-c8f3972b-99cb-439d-a216-6750dfb0f893</loc></url>
   <url><loc>https://southwest.lk/product/256gb-datatraveler-exodia-usb-flash-drive-dtx-fab5981c-c31f-450d-86ad-0bee39b4d959</loc></url>
+  <url><loc>https://southwest.lk/product/256gb-nm620-m-2-gen3x4-nvme-0e47f64e-715f-44ad-bd50-b5e727be006e</loc></url>
   <url><loc>https://southwest.lk/product/256gb-ns100-2-5-sata-ssd-42220123-c847-472a-965b-99463a7656ef</loc></url>
   <url><loc>https://southwest.lk/product/2tb-ns100-2-5-sata-ssd-f38728d2-4155-46b3-ae2d-08868806654c</loc></url>
   <url><loc>https://southwest.lk/product/32gb-3200mhz-ddr4-desktop-ram-383af607-ee0f-46fd-838b-ccd26d45b6ae</loc></url>
   <url><loc>https://southwest.lk/product/32gb-3200mhz-ddr4-laptop-ram-efdf55ea-2e85-4edb-81ad-0b01ec7c1a0a</loc></url>
   <url><loc>https://southwest.lk/product/4gb-ddr4-desktop-ram-2666-3200-59cba09d-22b2-45a7-a60c-e24755ca045c</loc></url>
   <url><loc>https://southwest.lk/product/4gb-ddr4-laptop-ram-2666-3200-975dd0a4-3441-41e5-b268-1e71f11e082a</loc></url>
+  <url><loc>https://southwest.lk/product/512gb-canvas-select-plus-microsd-memory-card-75bbfb67-ad99-4856-b494-ab7703489be6</loc></url>
   <url><loc>https://southwest.lk/product/512gb-datatraveler-exodia-usb-flash-drive-dtx-7c2b6f31-97ac-4d52-8a15-4e208dd7d35d</loc></url>
+  <url><loc>https://southwest.lk/product/512gb-nm620-m-2-gen3x4-nvme-8d8b4e6c-f2bb-48aa-8fa2-2b54a43078d3</loc></url>
   <url><loc>https://southwest.lk/product/512gb-ns100-2-5-sata-ssd-093f76ae-89d9-44b0-b827-68d14ed71670</loc></url>
+  <url><loc>https://southwest.lk/product/64gb-canvas-select-plus-microsd-memory-card-bf0e72ff-7657-42c8-8f79-78a3eac3417e</loc></url>
   <url><loc>https://southwest.lk/product/64gb-datatraveler-exodia-usb-flash-drive-dtx-8c096b1b-ab12-45ee-a147-2643723a911c</loc></url>
   <url><loc>https://southwest.lk/product/8gb-ddr3-ddr4-ddr5-desktop-ram-453699b6-8fe9-43ae-a4c8-6e9cb1ad3577</loc></url>
   <url><loc>https://southwest.lk/product/8gb-ddr3-ddr4-ddr5-laptop-ram-30145e38-e764-45ef-b252-d0f8740d8266</loc></url>
   <url><loc>https://southwest.lk/product/acer-aspire-go-15-ag15-42p-r917-c1dd22ae-f5a3-4da6-a5a8-bab11015c4ec</loc></url>
+  <url><loc>https://southwest.lk/product/acer-professional-black-laptop-backpack-for-office-and-travel-ed1ce139-4c39-4429-8820-254cf1848d4d</loc></url>
+  <url><loc>https://southwest.lk/product/adjustable-gas-spring-monitor-desk-single-arm-model-bd-1-b3bb57e9-3193-4fd0-98f0-a54f727067c7</loc></url>
+  <url><loc>https://southwest.lk/product/anker-a1653h11-nano-power-bank-5000mah-with-built-in-usb-c-connector-6f221707-3e2b-4f44-8e0f-256f6137eb41</loc></url>
+  <url><loc>https://southwest.lk/product/anker-a1695h11-25000mah-165w-power-bank-e2b49838-873c-4720-a426-94e6e1baf9ec</loc></url>
+  <url><loc>https://southwest.lk/product/anker-maggo-10000mah-power-bank-35w-with-apple-watch-charger-a1657h11-b26f9105-9ea5-4a94-b638-5f1479d826cb</loc></url>
+  <url><loc>https://southwest.lk/product/anker-soundcore-a3138011-boom-2-speaker-2ee192f5-4eaf-46c2-b31b-c388106b8644</loc></url>
+  <url><loc>https://southwest.lk/product/anker-soundcore-r50i-nc-true-wireless-bluetooth-earbuds-221db4b0-72f6-434c-97b6-fc7f85362ef2</loc></url>
+  <url><loc>https://southwest.lk/product/anker-soundcore-r50i-true-wireless-earbuds-5aefe9bd-80bc-4a1f-b694-64d791a1fe8d</loc></url>
+  <url><loc>https://southwest.lk/product/anker-soundcore-r60i-nc-true-wireless-earbuds-dd0b232d-6117-45fd-b759-e34fac440c46</loc></url>
+  <url><loc>https://southwest.lk/product/anker-soundcore-rave-3s-speaker-b5bdf920-6dff-4eca-919c-cf289cce9737</loc></url>
+  <url><loc>https://southwest.lk/product/anker-soundcore-select-4-go-portable-bluetooth-speaker-402b57de-4957-46c3-878d-ec210af22809</loc></url>
+  <url><loc>https://southwest.lk/product/apple-iphone-12-pro-pro-max-silicone-case-2bf35782-96cd-4cd0-9bed-3a98185143b8</loc></url>
+  <url><loc>https://southwest.lk/product/apple-iphone-13-pro-pro-max-silicone-case-dd90a753-2269-4119-b511-edf22577d5ff</loc></url>
+  <url><loc>https://southwest.lk/product/apple-iphone-14-pro-pro-max-silicone-case-8cee7396-06e4-4687-a681-5d343f397a6f</loc></url>
+  <url><loc>https://southwest.lk/product/apple-iphone-15-pro-pro-max-silicone-case-302e987e-3cde-4fbb-a3d5-3c891d9c0479</loc></url>
+  <url><loc>https://southwest.lk/product/apple-iphone-16-pro-pro-max-silicone-case-e2a02ef3-e9ec-45b5-9454-f88ce0a07c9d</loc></url>
+  <url><loc>https://southwest.lk/product/apple-iphone-17-air-silicone-case-51d33428-e075-496d-8681-abf17aede2ad</loc></url>
+  <url><loc>https://southwest.lk/product/apple-iphone-17-pro-pro-max-silicone-case-e52eb48c-9bd7-4e3d-91ee-edc251757106</loc></url>
+  <url><loc>https://southwest.lk/product/aspor-a301-20000mah-power-bank-84439c4d-47a4-494b-b630-fdcb69c91880</loc></url>
+  <url><loc>https://southwest.lk/product/aspor-a317-30000mah-fast-charging-power-bank-12d95438-f40a-4279-9760-c98fc0411cd2</loc></url>
+  <url><loc>https://southwest.lk/product/aspor-a318-22-5w-40000mah-power-bank-cc4afa06-2f5b-4121-9f28-21d6180967f4</loc></url>
+  <url><loc>https://southwest.lk/product/aspor-a319-22-5w-50000mah-fast-charging-power-bank-08100af2-c5a4-422d-a955-f07a0bc964c2</loc></url>
+  <url><loc>https://southwest.lk/product/aspor-a330-power-bank-10000mah-2-input-2-output-408b0b5a-a945-4159-b227-97848e50d1e1</loc></url>
+  <url><loc>https://southwest.lk/product/aspor-a337-30000-mah-22-5w-power-bank-0e62b2e8-8417-4587-8d47-82a953cc0601</loc></url>
+  <url><loc>https://southwest.lk/product/aspor-a376-60000mah-outdoor-solar-power-bank-0634c336-eb32-4177-9d97-d5a6b7018558</loc></url>
+  <url><loc>https://southwest.lk/product/aspor-a396-20000mah-power-bank-with-pd-charging-f25359eb-cf97-4058-8c8b-cd95c38ea80e</loc></url>
+  <url><loc>https://southwest.lk/product/asus-premium-black-laptop-backpack-for-office-and-travel-569bf307-04d8-4f3a-bf81-1ddc0e85c8b0</loc></url>
   <url><loc>https://southwest.lk/product/asus-vivobook-15-x1504va-bq4172-39da2943-7f00-4e04-b3ba-ef6823f1a7d6</loc></url>
   <url><loc>https://southwest.lk/product/asus-vivobook-15-x1504va-bq4368-ae840e77-9a6e-425f-94ef-dff52dea753b</loc></url>
+  <url><loc>https://southwest.lk/product/bdh-1-adjustable-gas-spring-monitor-desk-arm-mount-for-17-32-inch-monitors-6ec7049e-99e2-4809-910c-b695086d4f25</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-a27-stereo-headphone-bluetooth-5-3-hi-fi-audio-dd57574b-2631-4116-a91c-48dfa4db5ef4</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-a45-premium-wireless-headset-long-battery-life-62d08e4f-1975-4a6f-ac95-3e7aecb50475</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-c-d03-uk-30w-gan-fast-charging-charger-e747afb7-00c9-4af9-a962-28bee109a424</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-c-h14-fast-phone-charger-20w-usb-type-c-port-dc560785-3021-4133-922b-97ed6d0af298</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-ca-07-type-c-to-type-c-multi-function-cable-9188e583-e28a-43e3-820c-6fbbb8713a3f</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-cb-21m-usb-data-cable-usb-a-to-micro-usb-fast-charging-2-1a-465e2f10-4d2b-4743-b963-93b17b268664</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-cb-24-ip-usb-data-cable-usb-a-to-lightning-fast-charging-2-4a-0ae4bfcf-54a4-4e95-88db-82b111684966</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-cb-40-usb-data-cable-usb-a-to-lightning-fast-charging-3a-fad2cab8-06a7-4d9d-8af1-ac79ef5806b4</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-cb-40-usb-data-cable-usb-a-to-micro-fast-charging-3a-47341a98-55a6-42d9-98e2-0c87326fe114</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-cb-40-usb-data-cable-usb-a-to-type-c-fast-charging-3a-b3415a83-4790-46d2-a311-7a681f7c2004</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-cb-41-usb-c-to-lightning-20w-pd-braided-cable-1m-d37964e5-b2cf-45cc-bfc4-7a888ac3b73f</loc></url>
   <url><loc>https://southwest.lk/product/celebrat-cb41-c-to-c-ae0959d6-3209-4bc3-9c52-7c868f9d9c1e</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-f4-three-speed-adjustable-silent-clip-fan-86189e74-ec1c-4c3e-af95-9d3fbe272311</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-f6-portable-handheld-fan-476d7fcc-33c3-4bfc-a27f-df1efe49e21f</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-g35-wired-earphone-stereo-sound-hi-fi-audio-585a1d08-01fd-4c41-9050-1f589389bf58</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-g38-wired-earphone-digital-decoding-hi-fi-audio-338c6e7e-0c9e-4444-97ca-dc6438bc51ad</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-hc-44-adjustable-phone-holder-3e9e4cb1-d2cc-43fa-9b13-7095a7c6e0b5</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-pb-06-power-bank-10000mah-usb-a-type-c-0816cb4e-36b7-447c-a124-ccbb3ca18e26</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-se12-bluetooth-6-neckband-sports-headphones-with-magnetic-earbuds-25a64463-4d45-4af8-aa4f-2043d7f0e49b</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-sp-19-portable-wireless-speaker-236733a9-d9da-478b-9955-a5f605a73aa7</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-w71-wireless-earbuds-bluetooth-5-4-rich-bass-hd-stereo-sound-long-battery-earphones-ecd8d69e-28d5-484c-814e-4805be167f7c</loc></url>
+  <url><loc>https://southwest.lk/product/celebrat-w89-bluetooth-6-0-gaming-tws-wireless-earbuds-09f3db64-8644-43d0-bead-adbc6170b9cd</loc></url>
+  <url><loc>https://southwest.lk/product/celebrate-ch-15-fast-charger-with-type-c-cable-964a7ab2-b37e-4438-8815-99e4deb04622</loc></url>
+  <url><loc>https://southwest.lk/product/dell-premium-black-laptop-backpack-for-office-and-travel-e911ff60-df39-4a7e-904a-1de6e93afc03</loc></url>
+  <url><loc>https://southwest.lk/product/google-pixel-10-pro-silicone-case-4abb57a1-d422-44fe-9a96-52e539bdf290</loc></url>
+  <url><loc>https://southwest.lk/product/google-pixel-10-pro-xl-silicone-case-bb33b4ad-7e51-4756-aed2-fd1a5e80d5b5</loc></url>
+  <url><loc>https://southwest.lk/product/google-pixel-6-silicone-case-121e4459-6868-443b-9f85-01048a291e80</loc></url>
+  <url><loc>https://southwest.lk/product/google-pixel-7-pro-silicone-case-f5dc2192-a078-4afb-83f1-fb0b8a1459b8</loc></url>
+  <url><loc>https://southwest.lk/product/google-pixel-8a-silicone-case-98e28d89-4795-4254-a729-de9bf0bcb7eb</loc></url>
+  <url><loc>https://southwest.lk/product/google-pixel-9-pro-xl-silicone-case-157d0141-4523-4409-aec8-9b3b34c518f9</loc></url>
+  <url><loc>https://southwest.lk/product/google-pixel-9-silicone-case-b8021399-7058-4497-93a1-fb706a38bdc2</loc></url>
+  <url><loc>https://southwest.lk/product/handboss-screen-cleaning-kit-3-in-1-cleaning-kit-with-micro-fiber-cloth-and-brush-laptops-monitors-smart-phones-pad-scanner-digital-camera-keybord-cleaner-lcd-led-tv-5761fab9-4d98-4add-bbd3-c6dbe2af822c</loc></url>
+  <url><loc>https://southwest.lk/product/handboss-universal-foam-cleaning-agent-650ml-fd1fc45b-65d9-4d61-89b4-3fbaa3e509e0</loc></url>
   <url><loc>https://southwest.lk/product/helmet-loudspeaker-yesido-vc19-with-dual-connection-black-483f78d9-58bc-4cff-b8c4-1712709c1468</loc></url>
   <url><loc>https://southwest.lk/product/hp-15-fd2050wm-88932759-eb85-476a-b301-eac8da88eba6</loc></url>
+  <url><loc>https://southwest.lk/product/hp-premium-black-laptop-backpack-for-office-and-travel-65e785e0-e059-49e8-a6c9-cba8e27e1e0a</loc></url>
+  <url><loc>https://southwest.lk/product/jbl-charge-6-portable-bluetooth-speaker-615fcbe1-dc7b-4635-acd3-819222c30a3b</loc></url>
+  <url><loc>https://southwest.lk/product/jbl-clip-5-wireless-speaker-462e59a1-27d3-45b9-bb5d-5744e122112f</loc></url>
+  <url><loc>https://southwest.lk/product/jbl-flip-6-portable-speaker-ce490fb7-6740-4a2a-91a8-988fb789a6f2</loc></url>
+  <url><loc>https://southwest.lk/product/jbl-go-4-ultra-portable-speaker-2c049a3d-2419-462d-8367-7999e7fdafcd</loc></url>
+  <url><loc>https://southwest.lk/product/jbl-tune-m65-wireless-over-ear-headphones-064a3919-238d-4489-86ab-171a88c30d3a</loc></url>
+  <url><loc>https://southwest.lk/product/keqiwear-kw30-max-series-10-smart-watch-66c9d0bd-5fa1-49d4-a1b7-82534b91ca8f</loc></url>
+  <url><loc>https://southwest.lk/product/keqiwear-multi-function-smartwatch-kw70-ultra-3-5d118b34-f119-4baf-bdae-b9ed1694d9a7</loc></url>
+  <url><loc>https://southwest.lk/product/kston-128gb-2-5-sata-ssd-0e46caf6-662f-4aa5-b74d-b11f2c74e2e2</loc></url>
+  <url><loc>https://southwest.lk/product/kston-1tb-2-5-sata-ssd-2ff2ede9-18ae-4ac6-bcbb-2eefece7112b</loc></url>
+  <url><loc>https://southwest.lk/product/kston-256gb-2-5-sata-ssd-51098755-2438-45e4-9f68-9e7420f92419</loc></url>
+  <url><loc>https://southwest.lk/product/kston-512gb-2-5-sata-ssd-1bd86a64-1649-4875-ae96-1cd235400a27</loc></url>
+  <url><loc>https://southwest.lk/product/kw23-ultra-3-multi-function-smartwatch-b19acb46-b6dc-46af-9e59-43936e7de2c7</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-15w-wireless-charging-car-mount-mw21-1-95d9cd63-0996-41a4-a137-dea8bf7f68a6</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-bts12-outdoor-waterproof-bluetooth-speaker-026f4b13-6565-49fd-9676-14585414be87</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-bts13-wireless-bluetooth-speaker-bt5-3-battery-2000mah-70df3f2d-f58e-45bf-a7bc-6e205f1013bd</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-c103-fast-car-phone-charger-usb-a-type-c-60w-a12d79ef-5de4-4349-98e7-db929ea461d3</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-c704q-fast-car-charger-qc-4-0-pd-bluetooth-fm-transmitter-with-type-c-to-lightning-cable-bc9f3bce-4a2f-439d-b917-c40e9f0ed983</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-h01-active-noise-cancelling-wireless-headphones-f4df978e-75d3-4619-81f2-9b406fe23172</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-lc140-usb-type-c-male-to-usb-a-female-fast-transmission-adapter-3e73e8c9-4a6b-4cce-8462-546ec066a310</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-lc150-usb-type-c-female-to-usb-male-fast-transmission-adapter-a4dd3840-abe8-4aa5-95f6-72867a2163a8</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-lc211c-lc212c-type-c-to-type-c-usb-cable-1m-2m-362ef736-3bce-471d-a8c9-0e89e3703dc7</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-lc211i-lc212i-type-c-to-lightning-usb-cable-1m-2m-35f576ff-f9b6-41d0-91ec-301a70f83913</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-lc241c-100w-type-c-to-type-c-usb-cable-1m-b4305da1-b350-48ac-83dc-ef65b700de04</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-lc241c-65w-type-c-to-type-c-usb-cable-1m-a5c73f53-14dc-45c4-b49f-76198588bedc</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-lc242c-65w-type-c-to-type-c-usb-cable-2m-a95b605e-60f8-40be-9f11-1c002ac1175a</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-lc691c-lc692c-type-c-to-type-c-usb-cable-1m-2m-8f11f34b-b472-4e7f-a1ba-efdd56668c6e</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-lc691i-lc692i-type-c-to-lightning-usb-cable-1m-2m-813906c9-9e13-41ba-a8bf-7581182c26d4</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-lc96u-usb-data-cable-fast-charging-3-in-1-1-2m-9c8035a3-9aa4-439e-83a9-df1b509c8b75</loc></url>
   <url><loc>https://southwest.lk/product/ldnio-lightning-usb-cable-1m-2m-ee0d3371-187f-41a5-a640-c5444bcbe6c2</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-ls211-ls212-usb-to-lightning-cable-1m-2m-fe6cf80b-47d9-494e-923a-57a0b108f00b</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-ls211-ls212-usb-to-micro-cable-1m-2m-a3de3e10-d9df-4e24-9db7-c18ff4110317</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-ls211-ls212-usb-to-type-c-cable-1m-2m-431c53d5-dad4-421f-9f9b-c3d6416dec39</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-mg01-universal-360-rotation-car-phone-holder-7dbebbae-ca86-4a99-8e88-808bf2a4ae93</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-mg08-universal-magnetic-mobile-phone-holder-37f28c78-38ae-4497-b51b-c69f59a08abd</loc></url>
   <url><loc>https://southwest.lk/product/ldnio-micro-usb-cable-1m-2m-dc291e57-7cbe-4a43-8d17-bc65f07055de</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-q8-100w-fast-charging-usb-c-travel-charger-for-phones-d62fe6c5-6300-4160-a3ad-837f6fd5fb02</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-q9-33w-gan-fast-charger-dual-port-power-adapter-with-80cm-retractable-type-c-cable-for-phone-tablet-3d1afd4a-e0bc-4ff0-8db3-d9d8eceba6c0</loc></url>
   <url><loc>https://southwest.lk/product/ldnio-sc10610-10-port-power-socket-0d1f1718-b005-41a3-b2d3-aba80987e9d3</loc></url>
   <url><loc>https://southwest.lk/product/ldnio-sc3319-power-socket-602d806a-8afe-4c33-9e43-04e3e59ef70c</loc></url>
   <url><loc>https://southwest.lk/product/ldnio-sc3412-power-socket-60dd9329-f8bf-458b-b89f-d0e4ce62e01e</loc></url>
   <url><loc>https://southwest.lk/product/ldnio-sc4383-power-socket-c7180384-eb1a-4470-b00b-9052cb08ac78</loc></url>
   <url><loc>https://southwest.lk/product/ldnio-sc4408c-4port-power-socket-0ee1fceb-d318-426f-9159-cc3083952bc0</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-scw1050-power-socket-remote-control-power-socket-wifi-smart-timing-power-strip-uk-plug-f0f80fd6-0fd9-4a2b-9d22-5ffd6a8dba58</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-stereo-earbud-in-ear-earphone-with-anc-t06-31976c9b-20db-45a8-a112-ac620b938357</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-type-c-to-lightning-usb-cable-1m-2m-77d18229-edeb-40ee-be73-ddb3d9092b9e</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-type-c-to-type-c-usb-cable-1m-2m-23f340c4-4a4d-4738-921d-d2a3e5fd9d51</loc></url>
   <url><loc>https://southwest.lk/product/ldnio-type-c-usb-cable-1m-2m-ceda8ab3-25b1-4c22-95f1-6078911cef76</loc></url>
+  <url><loc>https://southwest.lk/product/ldnio-wl02-wireless-phone-charger-5-in-1-phone-earphone-watch-charger-night-light-phone-stand-5d3bb394-848c-4d4a-9c22-51a7f873107f</loc></url>
   <url><loc>https://southwest.lk/product/ldnio-z4-adapter-d3a8a11c-8357-468a-86ef-b09bc8dbd672</loc></url>
   <url><loc>https://southwest.lk/product/ldnio-z7-adapter-7cf56eb2-a6b8-43e3-9300-ead6a2da20f6</loc></url>
   <url><loc>https://southwest.lk/product/ldnio-z9-adapter-1f55847e-6733-40d8-8f30-a6a00e42eccd</loc></url>
+  <url><loc>https://southwest.lk/product/lenovo-classic-black-laptop-backpack-for-office-and-travel-5830bc62-f8da-47dd-bcda-5fc4cb689bf9</loc></url>
+  <url><loc>https://southwest.lk/product/msi-premium-black-laptop-backpack-for-office-and-travel-f72d50b1-02c4-4441-a555-545b28ab14f0</loc></url>
   <url><loc>https://southwest.lk/product/multi-function-gas-spring-dual-arm-17-32-th-01s-66f2b89d-507a-41b7-bebe-e3ce5679f002</loc></url>
+  <url><loc>https://southwest.lk/product/n-w-switch-tp-link-5port-tl-sf1005d-4033153d-5e6a-4b34-a021-8c6f3b28d012</loc></url>
+  <url><loc>https://southwest.lk/product/n-w-switch-tp-link-8port-ls1008-31f0db69-0f82-4dd4-8cce-a3a2f6084ac9</loc></url>
+  <url><loc>https://southwest.lk/product/onten-original-otn-uc101-type-c-to-rj45-ethernet-adapter-1000m-100m-9d2839ac-d863-4f8b-ac74-641d704f0092</loc></url>
+  <url><loc>https://southwest.lk/product/onten-otn-5215b-6-in-1-usb-3-0-multi-function-memory-card-reader-40270faf-8168-4733-b0cc-609525dd69df</loc></url>
+  <url><loc>https://southwest.lk/product/onten-otn-cc201-240w-usb-c-to-usb-c-fast-charging-data-cable-0d669edd-7287-4cf8-8fa0-5b43dfc64da7</loc></url>
+  <url><loc>https://southwest.lk/product/onten-otn-cc312-portable-25cm-usb-c-to-usb-c-charging-cable-b2fd7d98-8c8b-495a-a878-395ef1b5b745</loc></url>
+  <url><loc>https://southwest.lk/product/onten-otn-cr532-usb-a-usb-c-2-in-1-sd-and-microsd-card-reader-a0b1329f-294d-4775-bcdb-5918c0e51e2c</loc></url>
+  <url><loc>https://southwest.lk/product/onten-otn-ds067-bluetooth-selfie-stick-with-wireless-remote-55847d4f-6753-4fc1-9566-224eb5b85600</loc></url>
+  <url><loc>https://southwest.lk/product/onten-otn-ds103-portable-adjustable-handheld-selfie-stick-d72580aa-c1f2-4bbe-987c-da24bc92d88d</loc></url>
+  <url><loc>https://southwest.lk/product/onten-otn-e921-network-cable-tester-066e31e2-8bf9-4d29-a447-9e2b9d2136aa</loc></url>
+  <url><loc>https://southwest.lk/product/onten-otn-e992-network-cable-crimping-tool-776801bf-7004-482f-88d7-47a5e2284e31</loc></url>
+  <url><loc>https://southwest.lk/product/onten-otn-e993-professional-network-cable-crimping-tool-3a4d8e4d-76d2-4265-8789-76df9314ba92</loc></url>
+  <url><loc>https://southwest.lk/product/onten-otn-hd183-1-5m-2m-3m-8k-hdmi-2-1-ultra-hd-high-speed-cable-6a7e3565-8868-4666-90b0-cd156e055e94</loc></url>
+  <url><loc>https://southwest.lk/product/onten-otn-uc952-usb-c-to-hdmi-cable-connector-adapter-screen-mirroring-1-8m-13428e39-4470-4599-a338-94de0931142b</loc></url>
+  <url><loc>https://southwest.lk/product/onten-otn-uca9702-7-port-usb-3-0-multi-function-hub-6d8303a2-e921-4639-83b2-d12f2eea1ed6</loc></url>
+  <url><loc>https://southwest.lk/product/onten-otn-ucd22-external-cd-dvd-drive-with-usb-and-sd-slots-1ef7d2d5-a787-4f3c-a39e-112bbb4119f9</loc></url>
+  <url><loc>https://southwest.lk/product/onten-uca322-m-2-ssd-enclosure-supporting-m-2-nvme-protocol-dual-protocol-m-2-sata-protocol-dual-protocol-read-write-faster-592d435e-a258-40ac-a821-b62be6e177d9</loc></url>
+  <url><loc>https://southwest.lk/product/onten-ue106-usb-type-c-network-adapter-1000m-gigabit-ethernet-connector-1719ae35-85af-4bb6-8361-91a46ebfb5f8</loc></url>
   <url><loc>https://southwest.lk/product/otn-5138s-vga-to-hdmi-converter-5b35b104-19e9-4846-a61c-1c2af68f5442</loc></url>
   <url><loc>https://southwest.lk/product/otn-5165-hdmi-to-vga-converter-2603c350-7e75-4796-8155-a4034dec38aa</loc></url>
   <url><loc>https://southwest.lk/product/otn-5201-usb-to-vga-converter-018e5d9d-44b6-4263-8fa3-47aa5adc9426</loc></url>
@@ -65,6 +324,7 @@
   <url><loc>https://southwest.lk/product/plokama-pk8899-tripod-81e3d088-671c-4e11-8dda-c8a688ae8ad8</loc></url>
   <url><loc>https://southwest.lk/product/plokama-pk9970-tripod-f228fd6d-c60d-434b-a88d-b7c260b25781</loc></url>
   <url><loc>https://southwest.lk/product/plokama-r45-pro-ring-light-1dbdb00e-84de-4352-9a28-bc2d670ae777</loc></url>
+  <url><loc>https://southwest.lk/product/plokama-r45-ring-light-9eda80de-dacb-4e62-a653-b275d9a2dd28</loc></url>
   <url><loc>https://southwest.lk/product/plokama-u80-pro-light-567e4677-5eb5-40c1-8622-662862974069</loc></url>
   <url><loc>https://southwest.lk/product/plokama-vl06-pro-light-bar-2425e67d-478c-4d65-b9cc-9ee89d9dd713</loc></url>
   <url><loc>https://southwest.lk/product/plokama-vm10-single-microphone-edf5ccaf-3b9f-4cd3-9760-259620c17e89</loc></url>
@@ -73,8 +333,14 @@
   <url><loc>https://southwest.lk/product/plokama-vm80-pro-dual-anc-microphone-3ce7406e-075e-464b-bd92-6ee2db1c7494</loc></url>
   <url><loc>https://southwest.lk/product/plokama-w12-led-light-panel-0861dbbe-eb35-43bb-b632-f1ceed5e69da</loc></url>
   <url><loc>https://southwest.lk/product/plokama-w12-pro-led-light-panel-705a72db-8d08-44f5-bc4e-a6acffade0bf</loc></url>
+  <url><loc>https://southwest.lk/product/plokama-wm-1-handheld-wireless-microphone-stick-87be4da2-d9b0-420f-aa57-cccb36983227</loc></url>
   <url><loc>https://southwest.lk/product/plokama-wm80-dual-microphone-set-e15c5d11-527e-425f-b43e-4b04654c30fd</loc></url>
   <url><loc>https://southwest.lk/product/plokama-x5-mobile-gimbal-5104ee99-8bc4-4ecd-acc1-4b15add185b4</loc></url>
+  <url><loc>https://southwest.lk/product/porodo-trackfit-evo-pd1068og-smart-fitness-band-a1e7751f-da92-4f2d-86e0-e475053be36c</loc></url>
+  <url><loc>https://southwest.lk/product/porodo-trackfit-screenless-smart-fitband-91fce630-211c-4ed6-a968-9ad1defb5b42</loc></url>
+  <url><loc>https://southwest.lk/product/porodo-trackfit-x-smart-bracelet-7be62ef5-c326-4e04-aaf2-ec634ec8eb35</loc></url>
+  <url><loc>https://southwest.lk/product/r8-1038-rgb-wired-mechanical-gaming-keyboard-2bb6d3f0-2ea0-43a3-b55e-a08c08ce63ea</loc></url>
+  <url><loc>https://southwest.lk/product/r8-1039-rgb-wired-mechanical-gaming-keyboard-d8b11861-d0e1-4e84-987a-d31d9a17482a</loc></url>
   <url><loc>https://southwest.lk/product/r8-1602l-wired-gaming-mousr-74d74c4b-1dec-4781-a7ea-354127c18711</loc></url>
   <url><loc>https://southwest.lk/product/r8-1610-wired-mouse-2-2bb3b909-39ca-4682-8422-b05ff64faa41</loc></url>
   <url><loc>https://southwest.lk/product/r8-1610-wired-mouse-ce7ed8bb-638f-4811-b0c0-521a3e83bb67</loc></url>
@@ -86,7 +352,52 @@
   <url><loc>https://southwest.lk/product/r8-1812-compact-83-key-wired-usb-keyboard-b7c56f24-283f-49c8-908a-f7b0feedcd86</loc></url>
   <url><loc>https://southwest.lk/product/r8-1822-104-key-rgb-led-backlit-gaming-keyboard-c534915b-d907-464d-b121-96a21b0e8070</loc></url>
   <url><loc>https://southwest.lk/product/r8-1843-compact-wireless-bluetooth-rechargeable-keyboard-561e9f4d-7163-40ee-a569-042d16a9917e</loc></url>
+  <url><loc>https://southwest.lk/product/r8-1912-wireless-keyboard-and-mouse-combo-b97a215c-2e72-4ee5-805d-f14eb04fef81</loc></url>
+  <url><loc>https://southwest.lk/product/r8-1932-rechargeable-bluetooth-keyboard-and-mouse-combo-ae8fbcac-5193-45a4-a586-acee3eedacdd</loc></url>
+  <url><loc>https://southwest.lk/product/r8-4k-ultra-hd-high-speed-hdmi-to-hdmi-cable-f510350b-c375-41dd-b516-2bac1700d552</loc></url>
+  <url><loc>https://southwest.lk/product/r8-c02-adjustable-aluminum-laptop-stand-83faef1c-e2e7-451b-b314-c4a65527e681</loc></url>
+  <url><loc>https://southwest.lk/product/r8-c200-multi-fan-laptop-cooling-pad-ffc82a92-9c3d-4096-aaf7-ca731f806fd2</loc></url>
+  <url><loc>https://southwest.lk/product/r8-c203-rgb-multi-fan-laptop-cooling-pad-16f450d9-993e-4727-918a-1651ec8ea3d0</loc></url>
+  <url><loc>https://southwest.lk/product/r8-c204-rgb-six-fan-laptop-cooling-pad-e52efe69-c924-4990-83f5-1c6814077622</loc></url>
+  <url><loc>https://southwest.lk/product/r8-c205-metal-laptop-stand-with-cooling-fan-c1b3bfc4-153d-4c71-beee-9f2c5814565e</loc></url>
+  <url><loc>https://southwest.lk/product/r8-cat6-rj45-high-speed-ethernet-lan-network-cable-32fcbd86-0433-4494-aa9d-e4958bb4acbb</loc></url>
   <url><loc>https://southwest.lk/product/r8-g201-wired-gaming-mouse-7a646ad6-2b0b-4624-9cc5-97de8ea7ccdf</loc></url>
+  <url><loc>https://southwest.lk/product/r8-gk301-rgb-wireless-mechanical-gaming-keyboard-c8e5b304-7ac8-4384-8229-c428f77d44ad</loc></url>
+  <url><loc>https://southwest.lk/product/r8-gt100-wireless-keyboard-and-mouse-combo-9ecae1a6-2c7f-496e-9574-7ea95e22e954</loc></url>
+  <url><loc>https://southwest.lk/product/r8-gt101-wireless-mini-keyboard-and-mouse-combo-28c5d2cb-7f74-4c73-bc18-7cff535e81dd</loc></url>
+  <url><loc>https://southwest.lk/product/r8-gt103-wireless-keyboard-and-mouse-combo-38911002-7e1e-4a41-a482-612172340643</loc></url>
+  <url><loc>https://southwest.lk/product/r8-gwk2000-rgb-4-in-1-gaming-combo-set-5de843c0-0a9d-4753-87d8-dbba9d6a6800</loc></url>
+  <url><loc>https://southwest.lk/product/r8-h01-3-5mm-usb-wired-gaming-headset-1f9e219d-defe-47d3-a102-02c1ff4c4665</loc></url>
+  <url><loc>https://southwest.lk/product/r8-h04-usb-rgb-wired-gaming-headset-bbacb577-a8c3-42c4-9b3c-495297f3d4c1</loc></url>
+  <url><loc>https://southwest.lk/product/r8-hd11-3-pin-ac-power-cable-for-desktop-pc-and-monitor-e63d4f01-5be0-43a0-a1ec-b01eeff4c835</loc></url>
+  <url><loc>https://southwest.lk/product/r8-k1000-rgb-wired-mechanical-gaming-keyboard-c8ed2e7f-131c-42a6-a4c3-d3e83c8513fe</loc></url>
+  <url><loc>https://southwest.lk/product/r8-k1002-rgb-wired-mechanical-gaming-keyboard-008a1fee-6285-4bb9-af59-218ef31dcd53</loc></url>
+  <url><loc>https://southwest.lk/product/r8-m01-dragon-design-gaming-mouse-pad-6d0310a5-3b1f-4f03-aa2a-73b892e80dad</loc></url>
+  <url><loc>https://southwest.lk/product/r8-rechargeable-colorful-2-4g-bt-wireless-gaming-mouse-7d-ergonomic-rgb-light-mouse-for-gamer-laptop-desktop-236ad0e0-04d1-465a-bb8d-8f192b07aa4b</loc></url>
+  <url><loc>https://southwest.lk/product/r8-s101-full-hd-1080p-usb-webcam-a9cdcc68-5e24-42fe-a915-9bfedaca3db8</loc></url>
+  <url><loc>https://southwest.lk/product/r8-sp04-rgb-usb-soundbar-speaker-9bc8324f-a799-40ca-a0eb-fd72f54f9c11</loc></url>
+  <url><loc>https://southwest.lk/product/r8-sp06-rgb-usb-wired-multimedia-speakers-e7ee2731-c494-4f57-a640-2fcaf17d8a1a</loc></url>
+  <url><loc>https://southwest.lk/product/r8-sp08-rgb-wired-gaming-speaker-set-8911bf7e-fb07-442a-957b-188f1a4f6f73</loc></url>
+  <url><loc>https://southwest.lk/product/r8-sp09-rgb-wired-and-bluetooth-speaker-917f5aea-ece0-42de-8a98-a14913c2ef25</loc></url>
+  <url><loc>https://southwest.lk/product/r8-sp10-wireless-bluetooth-soundbar-speaker-5954469b-b16e-405a-bbf0-6c8992fe60e2</loc></url>
+  <url><loc>https://southwest.lk/product/r8-sp15-rgb-wired-multimedia-speaker-set-9e5e7d13-4ba0-41aa-840c-15c8a4f8a3ec</loc></url>
+  <url><loc>https://southwest.lk/product/r8-usb-2-0-a-to-b-high-speed-printer-cable-b2ddf2f8-f824-4775-b590-b9e23523954f</loc></url>
+  <url><loc>https://southwest.lk/product/rj45-plastic-network-connector-clip-cat6-f5889466-7bdf-47d5-bc6a-b9f96a4d8252</loc></url>
+  <url><loc>https://southwest.lk/product/router-tp-link-wi-fi-tl-mr100-300mbps-9921fee9-49e9-426f-9d99-d18939590ef3</loc></url>
+  <url><loc>https://southwest.lk/product/samsung-galaxy-s23-case-matte-rubber-hybrid-back-cover-with-magnetic-magsafe-compatible-7624359d-a2dd-4e49-bcfc-8c11d82530aa</loc></url>
+  <url><loc>https://southwest.lk/product/samsung-galaxy-s23-ultra-case-matte-rubber-hybrid-back-cover-with-magnetic-magsafe-compatible-8029f675-ca72-4c33-b58c-a603fb9f7cd7</loc></url>
+  <url><loc>https://southwest.lk/product/samsung-galaxy-s24-case-matte-rubber-hybrid-back-cover-with-magnetic-magsafe-compatible-e8da4ebf-5a3f-42a7-aaf0-dc5c5399d830</loc></url>
+  <url><loc>https://southwest.lk/product/samsung-galaxy-s24-ultra-case-matte-rubber-hybrid-back-cover-with-magnetic-magsafe-compatible-3d24fe3a-95a0-4b4b-8436-9a01f4b50b88</loc></url>
+  <url><loc>https://southwest.lk/product/samsung-galaxy-s25-ultra-case-matte-rubber-hybrid-back-cover-with-magnetic-magsafe-compatible-21141153-83da-4539-9ce9-4829298fb01b</loc></url>
+  <url><loc>https://southwest.lk/product/samsung-galaxy-s26-case-matte-rubber-hybrid-back-cover-with-magnetic-magsafe-compatible-efbd7852-0ed7-46b3-80ec-79dce49cff74</loc></url>
+  <url><loc>https://southwest.lk/product/samsung-galaxy-s26-ultra-case-matte-rubber-hybrid-back-cover-with-magnetic-magsafe-compatible-aa20e6d9-3bf0-4d84-9bfc-49707a458b73</loc></url>
+  <url><loc>https://southwest.lk/product/seagate-expansion-1tb-usb-3-0-external-hard-drive-6cac0626-2498-4483-b9b3-51bdd55b90a3</loc></url>
+  <url><loc>https://southwest.lk/product/seagate-expansion-2tb-usb-3-0-external-hard-drive-0503f6ba-6480-4902-bb81-959e446414b3</loc></url>
+  <url><loc>https://southwest.lk/product/seagate-expansion-4tb-usb-3-0-external-hard-drive-a39ff8ef-75e8-4c7b-8696-747110b41a5c</loc></url>
+  <url><loc>https://southwest.lk/product/tester-network-cable-rj45-rj11-network-cable-tester-c18acce4-cb63-498c-a51e-97cf770e2640</loc></url>
+  <url><loc>https://southwest.lk/product/tp-link-150m-4gmobilewifi-m7000-b6ccd9ea-7be5-4c91-8f78-c928ec1c0d90</loc></url>
+  <url><loc>https://southwest.lk/product/uag-pathfinder-clear-14-pro-case-transparent-rugged-protection-magsafe-compatibility-761be2c8-51fb-450e-80fd-e806729b93cd</loc></url>
+  <url><loc>https://southwest.lk/product/uag-pathfinder-clear-16-case-transparent-rugged-protection-magsafe-compatibility-2723c745-8b4c-464e-9725-961b723b16ac</loc></url>
   <url><loc>https://southwest.lk/product/uc101h-type-c-to-rj45-converter-ed58d13d-67ca-418f-9411-85ff0750478d</loc></url>
   <url><loc>https://southwest.lk/product/uc102-type-c-to-hdmi-converter-bf498b10-5c3d-428f-b7ab-7b0748acba8f</loc></url>
   <url><loc>https://southwest.lk/product/uc103-type-c-to-dp-converter-f532cf54-57e2-4df8-ba40-78e5a3516488</loc></url>
@@ -111,6 +422,14 @@
   <url><loc>https://southwest.lk/product/uhd1-external-hdd-enclosure-6e283d0a-55c9-42b2-88cf-70f53361e7cc</loc></url>
   <url><loc>https://southwest.lk/product/uhd2-external-hdd-enclosure-6a5219c8-7c1c-4fe5-8e96-840d56d579a9</loc></url>
   <url><loc>https://southwest.lk/product/uhd3-external-hdd-enclosure-05846480-0202-4291-be7e-8d547f0b5c68</loc></url>
+  <url><loc>https://southwest.lk/product/wiwu-hybrid-ultra-crystal-clear-magsafe-phone-case-ip17pro-ip18pro-ip17pro-max-ip18pro-max-f6f621cd-e8e0-465a-861d-dc2548d37f62</loc></url>
+  <url><loc>https://southwest.lk/product/wiwu-ishield-pro-crystal-clear-magsafe-phone-case-ip17pro-18pro-17pro-max-18pro-max-951f2510-3985-4a27-9c27-f009c0397e39</loc></url>
+  <url><loc>https://southwest.lk/product/xundd-iphone-15-pro-max-transparent-protection-case-5a2b6de8-cdc1-4ef0-bb42-f99328476892</loc></url>
+  <url><loc>https://southwest.lk/product/xundd-iphone-16-transparent-protection-case-55a26ebe-1683-4248-afa3-574890f61a60</loc></url>
+  <url><loc>https://southwest.lk/product/xundd-iphone-17-pro-transparent-protection-case-90542a73-a2d3-4cb1-8d37-1c2ef6a0c5be</loc></url>
+  <url><loc>https://southwest.lk/product/xundd-iphone-17-transparent-protection-case-6dc44d3e-07bb-45dd-903f-91d7b0e56e40</loc></url>
+  <url><loc>https://southwest.lk/product/xundd-samsung-s25-ultra-transparent-protection-case-96711b85-c96a-43ec-8e4d-b29fcaa51942</loc></url>
+  <url><loc>https://southwest.lk/product/ydm57-wireless-bluetooth-over-ear-headset-83ab4712-f631-4928-911c-aad952382073</loc></url>
   <url><loc>https://southwest.lk/product/yesido-140w-usb-c-full-charge-separator-ca209-5eb497a1-91c0-4cda-97e9-1e7775f69b7f</loc></url>
   <url><loc>https://southwest.lk/product/yesido-dh14-rechargeable-light-b032b191-06c1-4755-b3cb-a9bf5371ad80</loc></url>
   <url><loc>https://southwest.lk/product/yesido-ec14-smart-tag-tracker-b8ea7c63-2dc7-4865-b88e-91608099ed45</loc></url>

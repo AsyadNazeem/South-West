@@ -1,3 +1,4 @@
+const { frozenComponentDetails } = require('../services/orderPresentation');
 'use strict';
 
 const { randomUUID } = require('node:crypto');
@@ -31,13 +32,18 @@ async function purchase(customer, number, transaction) {
     const address = addresses.find(a => a.address_type === 'billing') || addresses.find(a => a.address_type === 'shipping');
     const items = await db.OrderItem.findAll({ where: { order_id: order.id }, transaction,
         include: [{ model: db.Item, as: 'item', required: true, include: [{ model: db.Warranty, as: 'warranty' }] }] });
+    const frozen = await frozenComponentDetails(items.map(line => line.id), db, transaction);
     return { order_id: order.id, order_number: order.order_number, invoice_id: invoice?.id || null,
         invoice_number: invoice?.invoice_number || order.invoice_number,
         customer_name: address?.recipient_name || [customer.first_name, customer.last_name].filter(Boolean).join(' '),
-        phone: address?.phone || customer.phone, products: items.map(line => ({
-            order_item_id: line.id, product_id: line.item_id, product: line.item.item_name,
-            variant_id: line.variant_id, ...eligibility(order.order_date, line.item.warranty)
-        })) };
+        phone: address?.phone || customer.phone, products: items.map(line => {
+            const snapshot = frozen.get(String(line.id));
+            return {
+                order_item_id: line.id, product_id: line.item_id, product: snapshot?.name || line.item.item_name,
+                variant_id: line.variant_id, ...(snapshot ? { variant_sku: snapshot.variant_sku } : {}),
+                ...eligibility(order.order_date, snapshot ? snapshot.warranty : line.item.warranty)
+            };
+        }) };
 }
 async function getClaim(req, transaction) {
     const where = { id: id(req.params.id) };

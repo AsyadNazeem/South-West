@@ -1,6 +1,6 @@
 import { decodeHTML } from 'entities/decode'
 
-export const SITE_ORIGIN = 'https://southwest.lk'
+export const SITE_ORIGIN = import.meta.env?.MODE === 'staging' ? 'https://staging.southwest.lk' : 'https://southwest.lk'
 
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 const publicIdPattern = new RegExp(`^${uuid}$`, 'i')

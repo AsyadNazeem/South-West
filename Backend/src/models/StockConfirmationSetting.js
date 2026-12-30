@@ -2,8 +2,14 @@
 
 const { Model } = require('sequelize');
 
+const {
+    requiresStagingProtection
+} = require('../config/stagingEnvironment');
+
 module.exports = (sequelize, DataTypes) => {
     class StockConfirmationSetting extends Model {}
+
+    const staging = requiresStagingProtection();
 
     StockConfirmationSetting.init({
         id: {
@@ -14,7 +20,7 @@ module.exports = (sequelize, DataTypes) => {
         enabled: {
             type: DataTypes.BOOLEAN,
             allowNull: false,
-            defaultValue: true
+            defaultValue: !staging
         },
         threshold: {
             type: DataTypes.DECIMAL(12, 2),
@@ -24,12 +30,12 @@ module.exports = (sequelize, DataTypes) => {
         primary_phone: {
             type: DataTypes.STRING(20),
             allowNull: false,
-            defaultValue: '0773029614'
+            defaultValue: staging ? '' : '0773029614'
         },
         primary_whatsapp: {
             type: DataTypes.BOOLEAN,
             allowNull: false,
-            defaultValue: true
+            defaultValue: !staging
         },
         secondary_phone: {
             type: DataTypes.STRING(20),
@@ -38,7 +44,7 @@ module.exports = (sequelize, DataTypes) => {
         secondary_whatsapp: {
             type: DataTypes.BOOLEAN,
             allowNull: false,
-            defaultValue: true
+            defaultValue: !staging
         }
     }, {
         sequelize,

@@ -1,7 +1,9 @@
 <script setup>
+import { phoneError, postalFormatError, validPostalFormat, validSriLankanPhone } from '@/utils/sriLankanAddress'
 import { reactive, ref, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/services/api'
+import { lookupPostcode } from '@/utils/postcodeLookup'
 import CheckoutAddressForm from '@/components/CheckoutAddressForm.vue'
 
 const route = useRoute()
@@ -98,6 +100,10 @@ async function loadPage() {
     ])
 
     const data = getData(sessionResponse)
+    if (data?.has_combo_lines && !data.combo_checkout_enabled) {
+      await router.replace({ path: '/cart', query: sessionStorage.getItem('customerToken') ? { guest: '1' } : {} })
+      return
+    }
 
     session.value =
       data?.session ??
@@ -149,7 +155,8 @@ async function loadPage() {
   }
 }
 
-function continueToCheckout() {
+async function continueToCheckout() {
+  if (submitting.value) return
   error.value = ''
 
   const requiredFields = [
@@ -169,6 +176,11 @@ function continueToCheckout() {
     }
   }
 
+  if (!validSriLankanPhone(details.phone)) {
+    error.value = phoneError
+    return
+  }
+
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(details.customer_email.trim())) {
     error.value = 'Please enter a valid email address.'
     return
@@ -179,20 +191,25 @@ function continueToCheckout() {
     return
   }
 
+  if (!validPostalFormat(details.postal_code)) {
+    error.value = postalFormatError
+    return
+  }
+
   submitting.value = true
 
+  const address = { ...details, country: 'Sri Lanka' }
   try {
-    sessionStorage.setItem(
-      addressStorageKey,
-      JSON.stringify({
-        ...details,
-        country: 'Sri Lanka',
-      })
-    )
+    await lookupPostcode(address.postal_code)
+    if (details.postal_code !== address.postal_code) {
+      error.value = 'The postal code changed. Please check it and continue again.'
+      return
+    }
+    sessionStorage.setItem(addressStorageKey, JSON.stringify(address))
 
     router.push(`/checkout/${token}`)
-  } catch {
-    error.value = 'Unable to save your delivery details. Please try again.'
+  } catch (requestError) {
+    error.value = requestError.response?.data?.message || 'Unable to verify your postal code. Please try again.'
   } finally {
     submitting.value = false
   }

@@ -2,22 +2,39 @@
 
 const { Op } = require('sequelize');
 const db = require('../models');
+const {
+    expandCampaignCategories
+} = require('../utils/campaignCategoryHierarchy');
 
 const {
     DiscountCampaign,
     DiscountCampaignItem,
     DiscountCampaignCategory,
     DiscountCampaignBrand,
-    CampaignFrame
+    CampaignFrame,
+    Category
 } = db;
 
 /**
  * Return all campaigns that are active at the supplied time.
  */
-async function getActiveCampaigns(now = new Date(), transaction = undefined) {
-    return DiscountCampaign.findAll({
+async function getActiveCampaigns(now = new Date(), transaction = undefined, options = {}) {
+    const pricingOnly = options.pricingOnly === true;
+    const campaigns = await DiscountCampaign.findAll({
+        ...(pricingOnly ? {
+            attributes: [
+                'id',
+                'campaign_name',
+                'target_type',
+                'discount_type',
+                'discount_value',
+                'allow_promo_code',
+                'start_date',
+                'end_date'
+            ]
+        } : {}),
         where: {
-            status: 'active',
+            status: { [Op.in]: ['active', 'scheduled'] },
             start_date: { [Op.lte]: now },
             end_date: { [Op.gte]: now }
         },
@@ -40,14 +57,41 @@ async function getActiveCampaigns(now = new Date(), transaction = undefined) {
                 attributes: ['brand_id'],
                 required: false
             },
-            {
+            ...(pricingOnly ? [] : [{
                 model: CampaignFrame,
                 as: 'visualFrame',
                 required: false
-            }
+            }])
         ],
         transaction
     });
+
+    const categoryCampaigns = campaigns.filter(
+        campaign => campaign.target_type === 'category'
+    );
+
+    if (!categoryCampaigns.length) return campaigns;
+
+    const categories = await Category.findAll({
+        attributes: ['id', 'parent_id'],
+        raw: true,
+        transaction
+    });
+
+    for (const campaign of categoryCampaigns) {
+        const expanded = expandCampaignCategories(
+            campaign.campaignCategories || [],
+            categories
+        );
+
+        campaign.campaignCategories = expanded;
+
+        if (typeof campaign.setDataValue === 'function') {
+            campaign.setDataValue('campaignCategories', expanded);
+        }
+    }
+
+    return campaigns;
 }
 
 /**

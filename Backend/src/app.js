@@ -1,6 +1,29 @@
+const { sandboxEmailsDisabled } = require('./config/sandboxEmailGate');
 const express = require("express");
 const cors = require("cors");
 require("dotenv").config();
+
+const {
+    assertStagingRuntimeConfiguration,
+    assertStagingAuthenticationSecrets,
+    requiresStagingProtection
+} = require('./config/stagingEnvironment');
+
+const {
+    verifyStagingDatabaseIdentity
+} = require('./config/stagingDatabaseIdentity');
+
+const {
+    verifyStagingFilesystemIdentity
+} = require('./config/stagingFilesystemIdentity');
+
+const stagingStartupRequired = requiresStagingProtection();
+
+if (stagingStartupRequired) {
+    assertStagingRuntimeConfiguration();
+    assertStagingAuthenticationSecrets();
+    verifyStagingFilesystemIdentity();
+}
 
 const { UPLOAD_ROOT } = require('./utils/fileStorage');
 
@@ -96,6 +119,48 @@ const reportRoutes = require('./routes/reportRoutes');
 
 const app = express();
 
+const { trace: webhookTrace } =
+    require('./utils/payableWebhookDiagnostics');
+
+app.use((req, res, next) => {
+    if (req.method === 'POST' &&
+        req.path === '/api/gateway/webhooks/payment') {
+
+        webhookTrace('WEBHOOK_RECEIVED');
+
+        res.once('finish', () => {
+            webhookTrace(
+                'WEBHOOK_RESPONSE',
+                process.env,
+                res.statusCode
+            );
+        });
+
+        res.once('close', () => {
+            if (!res.writableFinished) {
+                webhookTrace('WEBHOOK_CONNECTION_CLOSED');
+            }
+        });
+    }
+
+    next();
+});
+
+// Central gateway composition boundary.
+// Provider dispatch remains disabled pending acceptance.
+const gatewayRouters = require(
+    './services/gatewayRouterFactory'
+).createGatewayRouters({
+    env: process.env,
+    models: require('./models'),
+    customerAuth: require('./middleware/customerAuthMiddleware'),
+    authenticate: require('./middleware/authMiddleware'),
+    requirePermission:
+        require('./middleware/requirePermission').requirePermission
+    // No provider transport is supplied.
+    // Customer payment dispatch remains disabled.
+});
+
 // Trust the single reverse proxy used by the hosting environment.
 app.set('trust proxy', 1);
 
@@ -130,16 +195,33 @@ app.use(cors({
     'Content-Type',
     'Authorization',
     'Idempotency-Key',
+    'X-Meta-Advertising-Grant',
     'X-Guest-Checkout-Token',
+    'X-Gateway-Recovery-Token',
     'X-User-Activity-At'
   ]
 }));
 
 
-app.use(express.json({ limit: '100kb' }));
+app.use(express.json({
+    limit: '100kb',
+    verify(req, res, buffer, encoding) {
+        if (req.method === 'POST' &&
+            req.path === '/api/gateway/webhooks/payment') {
+            req.payableRawBody = Buffer.from(buffer);
+            req.payableBodyEncoding = encoding;
+            webhookTrace('JSON_BODY_CAPTURED');
+        }
+    }
+}));
 
 app.use((req, res, next) => {
-    console.log(`[REQUEST] ${req.method} ${req.url}`);
+    if (
+        process.env.NODE_ENV !== 'production' ||
+        process.env.REQUEST_LOGGING_ENABLED === 'true'
+    ) {
+        console.log(`[REQUEST] ${req.method} ${req.path}`);
+    }
     next();
 });
 
@@ -157,6 +239,10 @@ app.use("/api/customers", customerRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/roles', roleRoutes);
 app.use("/api/customers", customerAddressRoutes);
+const metaPurchase = require('./services/metaPurchase');
+metaPurchase.consentRoutes(app, sequelize);
+
+app.use('/api/postcodes', require('./routes/postcodeRoutes'));
 app.use("/api/delivery-districts", deliveryDistrictRoutes);
 app.use("/api/delivery-areas", deliveryAreaRoutes);
 app.use('/api/permissions', permissionRoutes);
@@ -189,6 +275,11 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/notification-preferences', notificationPreferenceRoutes);
 app.use('/api/oauth-accounts', oauthAccountRoutes);
 app.use('/api/payments', paymentRoutes);
+
+// Read-only gateway administration remains gated.
+app.use('/api/gateway-admin',
+    gatewayRouters.admin
+);
 app.use('/api/order-addresses', orderAddressRoutes);
 app.use('/api/order-items', orderItemRoutes);
 app.use('/api/order-promotions', orderPromotionRoutes);
@@ -206,16 +297,45 @@ app.use('/api/warranties', warrantyRoutes);
 const warrantyClaims = require('./routes/warrantyClaimRoutes');
 app.use('/api/my/warranty-claims', warrantyClaims.customer);
 app.use('/api/admin/warranty-claims', warrantyClaims.admin);
+app.use('/api/admin/combo-offers', require('./routes/comboOfferRoutes'));
+// Verified independent combo checkout admission.
+const {
+    applicationComboAdmission
+} = require('./services/comboCheckoutGate');
+
+app.use('/api/store/combo-offers', applicationComboAdmission, require('./routes/publicComboOfferRoutes').publicComboOfferRoutes);
 app.use("/api/customer-auth", customerAuthRoutes);
-app.use('/api/customer-cart', customerCartRoutes);
-app.use('/api/customer-checkout', customerCheckoutRoutes);
-app.use('/api/guest-checkout', guestCheckoutRoutes);
+app.use('/api/customer-cart', applicationComboAdmission, customerCartRoutes);
+app.use('/api/customer-checkout', applicationComboAdmission, customerCheckoutRoutes);
+
+// PAYable application boundary. Activation remains blocked
+// until provider verification and reconciliation are ready.
+app.use('/api/gateway',
+    gatewayRouters.customer
+);
+
+app.use('/api/guest-checkout', applicationComboAdmission, guestCheckoutRoutes);
 app.use('/api/customer-orders', customerOrderRoutes);
 app.use('/api/audit-logs', auditLogRoutes);
 app.use('/api/item-payment-prices', itemPaymentPriceRoutes);
 
 // Upload paths are generated with UUID filenames and replaced uploads get a
 // new path, so browsers can safely reuse these immutable files between visits.
+// Serve the prepared Meta feed without immutable caching.
+app.use('/uploads/meta-catalog/products.csv', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    return res.status(410).json({
+        error: 'Catalog feed URL retired'
+    });
+});
+
+if (process.env.META_CATALOG_FEED_ENABLED === 'true') {
+    app.use(
+        '/api/feeds',
+        require('./routes/metaCatalogStaticRoutes')
+    );
+}
+
 app.use('/uploads', express.static(UPLOAD_ROOT, {
     maxAge: '1y',
     immutable: true,
@@ -231,6 +351,7 @@ app.use('/api/item-videos', require('./routes/itemVideoRoutes'));
 app.use('/api/customer/addresses', customerSelfAddressRoutes);
 app.use('/api/my/notifications', myNotificationRoutes);
 app.use('/api/my/notification-preferences', myNotificationPreferenceRoutes);
+app.use('/api/store/landings', require('./routes/storeLandingRoutes'));
 app.use('/api/store/categories', storeCategoryRoutes);
 app.use('/api/store/products', storeProductRoutes);
 app.use('/api/social-preview', socialPreviewRoutes);
@@ -244,13 +365,30 @@ app.use('/api/store/faqs', publicFaqRoutes);
 app.use('/api/faqs', faqRoutes);
 app.use('/api/store/contact-information', publicContactInformationRoutes);
 app.use('/api/contact-information', contactInformationRoutes);
+app.use('/api/merchant', require('./routes/merchantRoutes'));
+
+// Meta Commerce Manager catalog feed.
+if (process.env.META_CATALOG_FEED_ENABLED === 'true') {
+    app.use('/api/feeds', require('./routes/metaCatalogRoutes'));
+}
+
 app.use('/api/stock-confirmation', stockConfirmationRoutes);
 app.use('/api/discount-campaigns', discountCampaignRoutes);
+
+app.get(
+    '/api/store/campaign-countdown',
+    require('./controllers/discountCampaignCountdownController')
+        .getFeaturedCountdown
+);
 app.use('/api/campaign-frames', campaignFrameRoutes);
 app.use('/api/store/website-theme', websiteThemeRoutes);
 app.use('/api/website-themes', websiteThemeAdminRoutes);
 app.use('/api/store/brands', storeBrandRoutes);
 app.use('/api/customer-reviews', customerProductReviewRoutes);
+app.use(
+    '/api/review-email',
+    require('./routes/reviewEmailOptOutRoutes')
+);
 
 app.use('/api/reports', reportRoutes);
 
@@ -260,28 +398,119 @@ const PORT = process.env.PORT || 5001;
 
 async function startServer() {
     try {
+        if (stagingStartupRequired) {
+            await verifyStagingDatabaseIdentity(sequelize);
+
+            const modelSequelize = require('./models').sequelize;
+
+            await verifyStagingDatabaseIdentity(modelSequelize);
+
+            console.log(
+                '[STAGING] Both database identities verified'
+            );
+        }
+
         await sequelize.authenticate();
 
-        // Synchronize developer-managed storefront themes.
-        const themeSync = await syncWebsiteThemes();
+        // Preserve startup synchronization unless explicitly disabled.
+        if (
+            process.env.NODE_ENV !== 'production' ||
+            stagingStartupRequired ||
+            process.env.WEBSITE_THEME_SYNC_ON_STARTUP !== 'false'
+        ) {
+            const themeSync = await syncWebsiteThemes();
 
-        console.log(
-            `[Website Themes] Created: ${themeSync.created}, ` +
-            `Updated: ${themeSync.updated}, ` +
-            `Unchanged: ${themeSync.unchanged}, ` +
-            `Disabled: ${themeSync.disabled}`
-        );
+            console.log(
+                `[Website Themes] Created: ${themeSync.created}, ` +
+                `Updated: ${themeSync.updated}, ` +
+                `Unchanged: ${themeSync.unchanged}, ` +
+                `Disabled: ${themeSync.disabled}`
+            );
+        } else {
+            console.log('[Website Themes] Startup sync disabled');
+        }
 
 
         console.log("✅ MySQL database connected successfully");
 
-        if (process.env.WARRANTY_MAIL_WORKER !== 'cron') require('../scripts/warranty-mail').startWorker();
-        app.listen(PORT, () => {
+        const suppressSandboxEmails =
+            sandboxEmailsDisabled();
+
+        const reviewWorker = suppressSandboxEmails
+            ? null
+            : require('../scripts/review-email');
+
+        if (!suppressSandboxEmails) {
+            if (process.env.WARRANTY_MAIL_WORKER !== 'cron') {
+                require('../scripts/warranty-mail').startWorker();
+            }
+
+            reviewWorker.startWorker();
+        } else {
+            console.log('Sandbox email workers disabled');
+        }
+
+        const localHost = process.env.APP_ENV === 'development' &&
+            process.env.NODE_ENV === 'development' ? '127.0.0.1' : undefined;
+        const listenAddress = localHost ? { port: Number(PORT), host: localHost } : PORT;
+        const server = app.listen(listenAddress, () => {
             console.log(`🚀 South West Backend running on port ${PORT}`);
         });
+
+        let shuttingDown = false;
+
+        async function shutdown() {
+            if (shuttingDown) return;
+            shuttingDown = true;
+
+            const timeout = setTimeout(() => {
+                console.error('[SHUTDOWN] Grace period exceeded');
+                process.exit(1);
+            }, 180000);
+
+            timeout.unref();
+
+            try {
+                const serverClosed = new Promise((resolve, reject) => {
+                    server.close(error => {
+                        if (error) reject(error);
+                        else resolve();
+                    });
+                });
+
+                await Promise.all([
+                    reviewWorker ? reviewWorker.stopWorker() : Promise.resolve(),
+                    serverClosed
+                ]);
+
+                clearTimeout(timeout);
+                process.exit(0);
+            } catch {
+                clearTimeout(timeout);
+                console.error('[SHUTDOWN] Graceful shutdown failed');
+                process.exit(1);
+            }
+        }
+
+        process.once('SIGTERM', shutdown);
+        process.once('SIGINT', shutdown);
     } catch (error) {
         console.error("❌ Unable to connect to MySQL:");
+        if (stagingStartupRequired) {
+            console.error('[STAGING] Startup rejected');
+            process.exit(1);
+        }
+
         console.error(error.message);
+        if (process.env.NODE_ENV === 'production') {
+            try {
+                await sequelize.close();
+            } catch {
+                console.error('[DATABASE] Cleanup failed');
+            }
+            process.exit(1);
+        }
+
     }
 }
 

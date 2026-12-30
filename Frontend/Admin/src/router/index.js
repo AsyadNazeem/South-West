@@ -575,6 +575,12 @@ const routes = [
             },
 
 
+            {
+                path: 'gateway/:section(overview|transactions|attempts|unresolved|reconciliation|notifications|refunds|audit|integration)?',
+                name: 'gateway-operations',
+                component: () => import('@/pages/sales/PaymentGateway.vue'),
+                meta: { permission: 'payments.view' }
+            },
             //Sales Management Routes
             {
                 path: 'sales/orders',
@@ -743,6 +749,39 @@ const routes = [
     name: 'EditHomepageBanner',
     component: CreateHomePage,
     meta: { permission: 'homepage_banners.update' }
+},
+{
+    path: 'marketing/merchant-center',
+    name: 'MerchantCenter',
+    component: () => import('@/pages/marketing/MerchantCenter.vue'),
+    meta: { permission: 'products.view' }
+},
+{
+    path: 'marketing/combo-offers',
+    name: 'ComboOffers',
+    component: () => import('@/pages/marketing/combo/ComboOffers.vue'),
+    meta: { permission: 'combo_offers.view', title: 'Combo Offers' }
+},
+{
+    path: 'marketing/combo-offers/create',
+    name: 'CreateComboOffer',
+    component: () => import('@/pages/marketing/combo/ComboOfferWorkspace.vue'),
+    props: { mode: 'create' },
+    meta: { permission: 'combo_offers.create', title: 'Combo Offers' }
+},
+{
+    path: 'marketing/combo-offers/:id',
+    name: 'ComboOfferDetails',
+    component: () => import('@/pages/marketing/combo/ComboOfferWorkspace.vue'),
+    props: { mode: 'view' },
+    meta: { permission: 'combo_offers.view', title: 'Combo Offers' }
+},
+{
+    path: 'marketing/combo-offers/:id/edit',
+    name: 'EditComboOffer',
+    component: () => import('@/pages/marketing/combo/ComboOfferWorkspace.vue'),
+    props: { mode: 'edit' },
+    meta: { allPermissions: ['combo_offers.view', 'combo_offers.update'], title: 'Combo Offers' }
 },
 {
     path: 'marketing/discount-campaigns',

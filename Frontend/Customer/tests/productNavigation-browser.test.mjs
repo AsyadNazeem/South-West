@@ -23,6 +23,10 @@ test('new and renamed products resolve by UUID on navigation and refresh', {
       return route.fulfill({ path: fileURLToPath(new URL('../dist/' + file, import.meta.url)) })
     }
     const headers = { 'access-control-allow-origin': '*' }
+    if (url.pathname.includes('/store/products/resolve/')) {
+      const known = url.pathname.endsWith('old-name-' + id)
+      return route.fulfill({headers,json: known && mode === 'available' ? {status:301,path} : {status:mode === 'retired' ? 410 : 404}})
+    }
     if (url.pathname.endsWith('/store/products') && url.searchParams.get('publicId') === id) {
       if (mode === 'offline') return route.fulfill({ status: 503, headers, json: { message: 'Temporary catalog failure' } })
       return route.fulfill({ headers, json: { success: true, data: mode === 'available' ? [item] : [] } })
@@ -38,6 +42,12 @@ test('new and renamed products resolve by UUID on navigation and refresh', {
     assert.deepEqual(await page.locator('link[rel=canonical]').evaluateAll(nodes => nodes.map(node => node.href)), ['https://southwest.lk' + path])
     assert.equal(await page.locator('meta[property="og:url"]').getAttribute('content'), 'https://southwest.lk' + path)
   }
+  await page.goto(origin + '/product/invented-' + id)
+  await page.getByText('This product could not be found or is no longer available.').waitFor()
+  assert.match(page.url(), /invented-/)
+  mode = 'retired'
+  await page.goto(origin + path)
+  await page.getByText('This product has been permanently retired.').waitFor()
   mode = 'missing'
   await page.goto(origin + path)
   await page.getByText('This product could not be found or is no longer available.').waitFor()

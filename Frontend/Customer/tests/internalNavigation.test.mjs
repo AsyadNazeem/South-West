@@ -87,19 +87,19 @@ test('product cards use the shared product URL helper', () => {
   ))
 
   assert.ok(card.includes(
-    "const link = computed(() => productPathFor(props.product) || '/')"
+    "const link = computed(() => productPathFor(props.product))"
   ))
 })
 
 test('product image and name links share the same destination', () => {
   assert.match(
     card,
-    /<RouterLink\s+:to="link"\s+class="image-link"/
+    /<component\s+:is="link \? RouterLink : 'span'"\s+:to="link \|\| undefined"\s+class="image-link"/
   )
 
   assert.match(
     card,
-    /<RouterLink\s+:to="link"\s+class="card-link"/
+    /<component\s+:is="link \? RouterLink : 'span'"\s+:to="link \|\| undefined"\s+class="card-link"/
   )
 })
 

@@ -120,3 +120,19 @@ test('generated product HTML embeds escaped public fallback data', async () => {
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test('incomplete catalog responses and cursor loops abort before writing any listing', async () => {
+  const entry = {id:1, item_name:'Lamp', slug:'lamp',public_id:'11111111-1111-4111-8111-111111111111'}
+  const more = {data:[entry],pagination:{seed:'seed',hasMore:true,nextCursor:'cursor'}}
+  for (const responses of [[more,more], [more,{data:[],pagination:{seed:'seed',hasMore:false}}],
+    [{data:[entry],pagination:{hasMore:false,nextCursor:'unexpected'}}],
+    [more,{data:[entry], pagination:{seed:'other',hasMore:false}}], [{success:false,data:[],pagination:{}}]]) {
+    const {directory,result}=await runGenerator(
+      'const responses='+JSON.stringify(responses)+'; globalThis.fetch=async()=>({ok:true,json:async()=>responses.shift()});'
+    )
+    try {
+      assert.notEqual(result.status,0)
+      await assert.rejects(readFile(resolve(directory,'public/sitemap.xml')), {code:'ENOENT'})
+    } finally { await rm(directory,{recursive:true,force:true}) }
+  }
+})

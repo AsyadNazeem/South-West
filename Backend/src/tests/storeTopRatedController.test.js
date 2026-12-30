@@ -17,6 +17,7 @@ function createController(eligibleRows) {
     const calls = { eligible: null, eligibleOrder: null, reviewOptions: null, itemFindOrder: null };
     const item = (id, name) => ({
         id,
+        is_active: true,
         toJSON: () => ({
             id,
             public_id: `public-${id}`,
@@ -37,7 +38,7 @@ function createController(eligibleRows) {
                 return itemModels;
             },
         },
-        ItemVariant: { async findAll() { return [{ id: 3, item_id: 3 }, { id: 8, item_id: 8 }]; } },
+        ItemVariant: { async findAll() { return [{ id: 3, item_id: 3, is_active: true }, { id: 8, item_id: 8, is_active: true }]; } },
         ItemPrice: {
             async findAll() {
                 return [
@@ -59,7 +60,7 @@ function createController(eligibleRows) {
         },
         Brand: {}, Category: {}, Warranty: {}, ItemImage: {},
         ItemSpecificationValue: {}, ItemSpecification: {},
-        InventoryLocation: {}, ItemPaymentPrice: {}, ItemColor: {},
+        InventoryLocation: {}, ItemPaymentPrice: { async findAll() { return []; } }, ItemColor: {},
     };
     const controller = proxyquire('../controllers/storeProductController', {
         '../models': models,

@@ -22,6 +22,17 @@ test('Standard import commits common and variant values together with prices and
     const db = require('../models');
     t.after(async () => { await db.sequelize.close(); await admin.query('DROP DATABASE ' + database); await admin.end(); });
     await db.sequelize.sync();
+
+    // Product creation records URL history transactionally.
+    // Initialize the same lifecycle schema used by production.
+    const productUrlMigration = require(
+        '../migrations/20261204120000-create-product-url-history'
+    );
+
+    await productUrlMigration.up(
+        db.sequelize.getQueryInterface(),
+        require('sequelize').DataTypes
+    );
     await db.sequelize.query('CREATE TABLE item_code_sequences (id INT PRIMARY KEY, sequence_name VARCHAR(50) UNIQUE, last_number INT, updated_at DATETIME)');
     await db.sequelize.query("INSERT INTO item_code_sequences VALUES (1,'item',0,NOW())");
     const type = await db.ItemType.create({name:'Laptop RAM',code:'RAM'});
@@ -36,6 +47,8 @@ test('Standard import commits common and variant values together with prices and
     const products = book.getWorksheet('Products'), variants = book.getWorksheet('Variants'), facts = book.getWorksheet('Specifications');
     products.getRow(2).values=['Module', 'Components', 'Fixture', 'Laptop\u00a0RAM', '', '', 'New', 0.1];
     products.getRow(3).values=['Upgrade', 'Components', 'Fixture', 'Laptop RAM', '', '', 'New', 0.1];
+    products.getCell('L2').value = 'kg';
+    products.getCell('L3').value = 'kg';
     variants.getRow(2).values=['Module','Basic',5,10,10,10,10,10,1,0,'Store',null,null,'Black','#000000','White','#ffffff'];
     variants.getRow(3).values=['Upgrade','Kit',6,20,20,20,20,20,2,0,'Store',null,null,'Black','#000000'];
     variants.getRow(4).values=['Module','Plus',7,15,15,15,15,15,3,0,'Store',null,null,'Black','#000000'];

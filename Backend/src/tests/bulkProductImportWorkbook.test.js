@@ -27,7 +27,38 @@ const service=proxyquire('../services/bulkProductImportService',{
   '../controllers/itemPriceController':{isValidPrice(value){return /^\d{1,13}(?:\.\d{1,2})?$/.test(String(value))&&Number(value)>=0}}
 });
 function reset(){for(const key of Object.keys(calls))calls[key].length=0;}
-function baseWorkbook(){const wb=new ExcelJS.Workbook();wb.addWorksheet('Products').addRow(service.PRODUCT_HEADERS);wb.addWorksheet('Variants').addRow(service.VARIANT_HEADERS);return wb;}
+function baseWorkbook({legacy=false}={}){
+  const wb=new ExcelJS.Workbook();
+  const products=wb.addWorksheet('Products');
+
+  const headers=legacy
+    ? service.PRODUCT_HEADERS.slice(0,11).map(
+        header=>header==='Shipping Weight'
+          ? 'Shipping Weight (kg)'
+          : header
+      )
+    : service.PRODUCT_HEADERS;
+
+  products.addRow(headers);
+
+  if(!legacy){
+    // Existing regression fixtures represent kilogram weights.
+    // Supply their explicit unit without changing their test values.
+    const originalAddRow=products.addRow.bind(products);
+
+    products.addRow=function(values,...options){
+      if(Array.isArray(values)&&values.length===11){
+        values=[...values,'kg'];
+      }
+
+      return originalAddRow(values,...options);
+    };
+  }
+
+  wb.addWorksheet('Variants').addRow(service.VARIANT_HEADERS);
+
+  return wb;
+}
 function addProduct(wb,name='UGREEN Cable',type='Cable',weight=1,markAsNew='No'){wb.getWorksheet('Products').addRow([name,'Accessories','UGREEN',type,'Each','1 Year','New',weight,'Braided cable','Active',markAsNew]);}
 function addVariant(wb,product='UGREEN Cable',name='1m Type-C',stock=0,location='',quickbooksItemCode='',reorderQuantity=0){wb.getWorksheet('Variants').addRow([product,name,250,350,350,355,360,360,stock,reorderQuantity,location,'Yes',quickbooksItemCode]);}
 
@@ -39,7 +70,7 @@ test('template contains product, variant and specification import sections',asyn
   assert.ok(wb.getWorksheet('Products').getCell('B2').dataValidation);
   assert.ok(wb.getWorksheet('Variants').getCell('A2').dataValidation);
   assert.equal(wb.getWorksheet('_Validation').state,'veryHidden');
-  assert.deepEqual(wb.getWorksheet('Products').getRow(1).values.slice(1),['Product Name','Category','Brand','Item Type','Unit of Measure','Warranty','Condition','Shipping Weight (kg)','Description','Active Status','Mark as New']);
+  assert.deepEqual(wb.getWorksheet('Products').getRow(1).values.slice(1),['Product Name','Category','Brand','Item Type','Unit of Measure','Warranty','Condition','Shipping Weight','Description','Active Status','Mark as New','Shipping Weight Unit']);
   assert.equal(wb.getWorksheet('Products').getCell('E2').dataValidation.formulae[0],'=UnitList');
   assert.equal(wb.getWorksheet('Products').getCell('F2').dataValidation.formulae[0],'=WarrantyList');
   assert.equal(wb.getWorksheet('Products').getCell('G2').dataValidation.formulae[0],'=ConditionList');
@@ -90,7 +121,7 @@ test('shipping weight is required and invalid values include the Excel row and c
   for(const value of ['',0,-1,'heavy','1.2345']){
     const wb=baseWorkbook();addProduct(wb,'UGREEN Cable','Cable',value);addVariant(wb);
     const parsed=await service.parseAndValidate(await wb.xlsx.writeBuffer());
-    const issue=service.summary(parsed).workbookErrors.find(error=>error.column==='Shipping Weight (kg)');
+    const issue=service.summary(parsed).workbookErrors.find(error=>error.column==='Shipping Weight');
     assert.ok(issue,`Expected shipping weight issue for ${value}`);assert.equal(issue.sheet,'Products');assert.equal(issue.rowNumber,2);
   }
 });
@@ -216,4 +247,254 @@ test('a failed movement rolls the entire product transaction back',async()=>{
   reset();db.InventoryStockMovement.create=async()=>{throw new Error('movement failed')};const wb=baseWorkbook();addProduct(wb);addVariant(wb,'UGREEN Cable','1m Type-C',5,'Main Store');
   const result=await service.importProducts(await wb.xlsx.writeBuffer(),55);assert.equal(result.failed,1);assert.equal(calls.transactions[0].finished,'rollback');
   db.InventoryStockMovement.create=async values=>{calls.movements.push(values);return {id:calls.movements.length,...values}};
+});
+
+
+test('exact shipping template requires an explicit kg or g unit', async () => {
+  const wb=baseWorkbook();
+
+  const sheet=wb.getWorksheet('Products');
+
+  assert.equal(sheet.getCell('H1').value,'Shipping Weight');
+
+  assert.equal(sheet.getCell('L1').value,'Shipping Weight Unit');
+
+  const {parseWeight}=require('../services/shippingWeight');
+
+  assert.equal(parseWeight(500,'g').milligrams,500000);
+  assert.equal(parseWeight(0.5,'kg').milligrams,500000);
+
+  for(const unit of ['',null,undefined,'lb']){
+    assert.equal(parseWeight(500,unit),null);
+  }
+});
+
+test('legacy workbook preserves its original kilogram header', async () => {
+  const wb=baseWorkbook({legacy:true});
+  const sheet=wb.getWorksheet('Products');
+
+  assert.equal(sheet.getCell('H1').value,'Shipping Weight (kg)');
+
+  assert.equal(sheet.getCell('L1').value,null);
+
+  const {parseWeight}=require('../services/shippingWeight');
+
+  assert.equal(
+    parseWeight('0.900','kg').milligrams,
+    900000
+  );
+});
+
+test('new template protects headers and permits unit input', async () => {
+  const {protectTemplate}=require('../services/standardWorkbookLayout');
+
+  const wb=baseWorkbook();
+
+  const sheet=wb.getWorksheet('Products');
+
+  await protectTemplate(wb);
+
+  assert.notEqual(
+    sheet.getCell('L1').protection?.locked,
+    false
+  );
+
+  assert.equal(
+    sheet.getCell('L2').protection?.locked,
+    false
+  );
+
+  assert.equal(
+    sheet.getCell('L501').protection?.locked,
+    false
+  );
+});
+
+test('exact workbook recovery retains numeric weight and measurement unit', () => {
+  const {transferInputs}=require('../services/standardWorkbookRecovery');
+
+  const source=baseWorkbook();
+  const target=baseWorkbook();
+
+  const products=source.getWorksheet('Products');
+
+  products.getCell('A2').value='Fixture product';
+  products.getCell('H2').value=500;
+  products.getCell('L2').value='g';
+
+  for(const wb of [source,target]){
+    wb.addWorksheet('Specifications').addRow([
+      'Product Name','Specification','Value'
+    ]);
+  }
+
+  transferInputs(source,target);
+
+  const recovered=target.getWorksheet('Products');
+
+  assert.equal(recovered.getCell('H2').value,500);
+  assert.equal(recovered.getCell('L2').value,'g');
+});
+
+
+test('mixed-unit workbook imports preserve exact weights and units',async()=>{
+    for(const [weight,unit] of [
+        [500,'g'],
+        [0.5,'kg'],
+        [1.25,'kg'],
+        [80,'g'],
+        [0.005,'kg']
+    ]){
+        reset();
+
+        const wb=baseWorkbook();
+
+        addProduct(wb);
+        addVariant(wb);
+
+        const sheet=wb.getWorksheet('Products');
+
+        sheet.getCell('H2').value=weight;
+        sheet.getCell('L2').value=unit;
+
+        const result=await service.importProducts(
+            await wb.xlsx.writeBuffer(),
+            55
+        );
+
+        assert.equal(result.imported,1);
+        assert.equal(calls.items.length,1);
+
+        assert.equal(
+            Number(calls.items[0].shipping_weight),
+            weight
+        );
+
+        assert.equal(
+            calls.items[0].shipping_weight_unit,
+            unit
+        );
+
+        assert.equal(
+            calls.items[0].shipping_weight_verified,
+            true
+        );
+    }
+});
+
+test('legacy workbook imports retain estimated weights without verification',async()=>{
+    reset();
+
+    const wb=baseWorkbook({legacy:true});
+
+    addProduct(
+        wb,'UGREEN Cable','Cable',0.9
+    );
+
+    addVariant(wb);
+
+    const result=await service.importProducts(
+        await wb.xlsx.writeBuffer(),
+        55
+    );
+
+    assert.equal(result.imported,1);
+
+    assert.equal(
+        Number(calls.items[0].shipping_weight),
+        0.9
+    );
+
+    assert.equal(
+        calls.items[0].shipping_weight_unit,
+        'kg'
+    );
+
+    assert.equal(
+        calls.items[0].shipping_weight_verified,
+        false
+    );
+});
+
+test('missing or unsupported units cannot create products',async()=>{
+    for(const unit of [null,'','lb','oz']){
+        reset();
+
+        const wb=baseWorkbook();
+
+        addProduct(wb);
+        addVariant(wb);
+
+        wb.getWorksheet('Products')
+            .getCell('L2').value=unit;
+
+        await assert.rejects(
+            service.importProducts(
+                await wb.xlsx.writeBuffer(),
+                55
+            )
+        );
+
+        assert.equal(calls.items.length,0);
+    }
+});
+
+test('repaired legacy workbook retains weight and unverified status on import',async()=>{
+    reset();
+
+    const original=baseWorkbook({legacy:true});
+
+    addProduct(
+        original,'UGREEN Cable','Cable',0.9
+    );
+
+    addVariant(original);
+
+    const recovered=await service.template(
+        {
+            categories,
+            brands,
+            itemTypes,
+            units,
+            warranties,
+            locations
+        },
+        original
+    );
+
+    const wb=new ExcelJS.Workbook();
+
+    await wb.xlsx.load(recovered);
+
+    const sheet=wb.getWorksheet('Products');
+
+    assert.equal(
+        sheet.getCell('H1').value,
+        'Shipping Weight (kg)'
+    );
+
+    assert.equal(sheet.getCell('H2').value,0.9);
+    assert.equal(sheet.getCell('L1').value,null);
+
+    const result=await service.importProducts(
+        recovered,
+        55
+    );
+
+    assert.equal(result.imported,1);
+
+    assert.equal(
+        Number(calls.items[0].shipping_weight),
+        0.9
+    );
+
+    assert.equal(
+        calls.items[0].shipping_weight_unit,
+        'kg'
+    );
+
+    assert.equal(
+        calls.items[0].shipping_weight_verified,
+        false
+    );
 });

@@ -149,11 +149,17 @@ exports.getProductReviews = async (req, res) => {
     }
 };
 
-// Guests and authenticated customers can submit reviews.
+// Registered purchasers can submit ordinary reviews.
 // Identity, display preference, approval and purchase verification are server-controlled.
 exports.createCustomerReview = async (req, res) => {
     try {
         const customerId = req.customer?.id ?? null;
+
+        if (!customerId) {
+            return res.status(403).json({
+                message: 'Please sign in or use your purchase review invitation.'
+            });
+        }
         const {
             item_id,
             rating,
@@ -251,12 +257,20 @@ exports.createCustomerReview = async (req, res) => {
                     where: {
                         customer_id: customerId,
                         status: 'delivered',
+                        payment_status: 'paid',
+                        order_type: 'online',
                     },
                     attributes: ['id'],
                 }],
                 order: [['id', 'DESC']],
             })
             : null;
+
+        if (!purchasedOrderItem) {
+            return res.status(403).json({
+                message: 'Only customers who have purchased and received this product can submit a review.'
+            });
+        }
 
         let guestNumber = null;
 
@@ -448,6 +462,224 @@ exports.getMyReviews = async (req, res) => {
         console.error('Get my reviews error:', error);
         return res.status(500).json({
             message: 'Unable to load your reviews.',
+        });
+    }
+};
+
+// Validate a review invitation without consuming its token.
+exports.validateInvitation = async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+
+    const {
+        validateReviewInvitation,
+        ReviewInvitationError
+    } = require(
+        '../services/reviewInvitationValidationService'
+    );
+
+    try {
+        const { item, order } = await validateReviewInvitation(
+            req.body?.token
+        );
+
+        return res.json({
+            data: {
+                item_id: String(item.id),
+                item_name: item.item_name,
+                is_guest_purchase: !order.customer_id,
+                is_verified_purchase: true
+            }
+        });
+    } catch (error) {
+        if (error instanceof ReviewInvitationError) {
+            return res.status(error.status).json({
+                message: error.message
+            });
+        }
+
+        console.error(
+            'Review invitation validation failed'
+        );
+
+        return res.status(500).json({
+            message: 'Unable to validate review invitation.'
+        });
+    }
+};
+
+// Submit a verified review using a secure purchase invitation.
+exports.submitInvitationReview = async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+
+    const {
+        submitInvitationReview
+    } = require(
+        '../services/reviewInvitationSubmissionService'
+    );
+
+    const {
+        ReviewInvitationError
+    } = require(
+        '../services/reviewInvitationValidationService'
+    );
+
+    try {
+        const review = await submitInvitationReview({
+            token: req.body?.token,
+            body: req.body,
+            files: req.files || [],
+            authenticatedCustomerId:
+                req.customer?.id ?? null
+        });
+
+        try {
+            await recordAuditLog({
+                userId: null,
+                action: 'CUSTOMER_PRODUCT_REVIEW_SUBMITTED',
+                module: 'PRODUCT_REVIEW',
+                entityType: 'ProductReview',
+                entityId: String(review.id),
+                description:
+                    'Verified review submitted using purchase invitation',
+                newValues: {
+                    review_id: review.id,
+                    item_id: review.item_id,
+                    order_id: review.order_id,
+                    rating: review.rating,
+                    status: review.status,
+                    is_verified_purchase: true,
+                    is_guest: !review.customer_id
+                },
+                ipAddress: req.ip || null,
+                userAgent: req.get('user-agent') || null,
+                requestId: req.id || req.requestId || null
+            });
+
+            await notifyAdmins({
+                type: 'review',
+                title: 'New verified product review',
+                message:
+                    `A customer submitted a verified review for product ${review.item_id}.`,
+                referenceType: 'product_review',
+                referenceId: review.id
+            });
+        } catch {
+            console.error(
+                'Post-submission review notification failed'
+            );
+        }
+
+        return res.status(201).json({
+            message:
+                'Review submitted and awaiting approval.',
+            data: {
+                id: review.id,
+                item_id: review.item_id,
+                rating: review.rating,
+                status: review.status,
+                is_verified_purchase: true
+            }
+        });
+    } catch (error) {
+        if (error instanceof ReviewInvitationError) {
+            return res.status(error.status).json({
+                message: error.message
+            });
+        }
+
+        if (
+            error.name ===
+                'SequelizeUniqueConstraintError'
+        ) {
+            return res.status(409).json({
+                message:
+                    'You have already reviewed this product.'
+            });
+        }
+
+        console.error(
+            'Invitation review submission failed'
+        );
+
+        return res.status(500).json({
+            message: 'Unable to submit your review.'
+        });
+    }
+};
+
+
+// Determine whether a signed-in customer can review a product.
+exports.getReviewEligibility = async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+
+    try {
+        const itemId = req.params.itemId;
+        const customerId = req.customer?.id ?? null;
+
+        if (!/^[1-9][0-9]*$/.test(String(itemId))) {
+            return res.status(400).json({
+                message: 'Invalid product ID.'
+            });
+        }
+
+        if (!customerId) {
+            return res.json({
+                data: {
+                    eligible: false,
+                    reason: 'authentication_required'
+                }
+            });
+        }
+
+        const existingReview = await ProductReview.findOne({
+            where: {
+                item_id: itemId,
+                customer_id: customerId
+            },
+            attributes: ['id']
+        });
+
+        if (existingReview) {
+            return res.json({
+                data: {
+                    eligible: false,
+                    reason: 'already_reviewed'
+                }
+            });
+        }
+
+        const purchasedItem = await OrderItem.findOne({
+            where: {
+                item_id: itemId
+            },
+            include: [{
+                model: Order,
+                as: 'order',
+                required: true,
+                where: {
+                    customer_id: customerId,
+                    status: 'delivered',
+                    payment_status: 'paid',
+                    order_type: 'online'
+                },
+                attributes: ['id']
+            }],
+            attributes: ['id']
+        });
+
+        return res.json({
+            data: {
+                eligible: Boolean(purchasedItem),
+                reason: purchasedItem
+                    ? 'verified_purchase'
+                    : 'purchase_required'
+            }
+        });
+    } catch {
+        console.error('Review eligibility check failed');
+
+        return res.status(500).json({
+            message: 'Unable to check review eligibility.'
         });
     }
 };

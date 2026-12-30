@@ -15,7 +15,29 @@ router.get('/products/:itemId', controller.getProductReviews);
 // Signed-in customer's own reviews.
 router.get('/my', customerAuth, controller.getMyReviews);
 
-// Guests and signed-in customers can submit reviews.
-router.post('/', customerReviewSubmitLimiter, optionalCustomerAuth, uploadReviewImages, controller.createCustomerReview);
+// Only registered purchasers can submit ordinary reviews.
+router.post('/', customerReviewSubmitLimiter, customerAuth, uploadReviewImages, controller.createCustomerReview);
+
+// Validate a secure product review invitation.
+router.post(
+    '/invitation/validate',
+    customerReviewSubmitLimiter,
+    controller.validateInvitation
+);
+
+router.post(
+    '/invitation/submit',
+    customerReviewSubmitLimiter,
+    optionalCustomerAuth,
+    uploadReviewImages,
+    controller.submitInvitationReview
+);
+
+// Product review eligibility for the current visitor.
+router.get(
+    '/products/:itemId/eligibility',
+    optionalCustomerAuth,
+    controller.getReviewEligibility
+);
 
 module.exports = router;

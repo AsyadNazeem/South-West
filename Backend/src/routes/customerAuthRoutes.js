@@ -3,6 +3,20 @@ const express = require('express');
 
 const router = express.Router();
 
+const {
+    requiresStagingProtection
+} = require('../config/stagingEnvironment');
+
+function restrictStagingGoogleOAuth(req, res, next) {
+    if (requiresStagingProtection()) {
+        return res.status(503).json({
+            message: 'Google authentication is disabled in staging.'
+        });
+    }
+
+    return next();
+}
+
 const customerAuthController = require('../controllers/customerAuthController');
 const customerPasswordSetupController = require('../controllers/customerPasswordSetupController');
 const customerAuthMiddleware = require('../middleware/customerAuthMiddleware');
@@ -104,15 +118,21 @@ router.post(
 );
 
 
-router.get('/google', customerGoogleAuthController.start);
+router.get(
+    '/google',
+    restrictStagingGoogleOAuth,
+    customerGoogleAuthController.start
+);
 
 router.get(
     '/google/callback',
+    restrictStagingGoogleOAuth,
     customerGoogleAuthController.callback
 );
 
 router.post(
     '/google/exchange',
+    restrictStagingGoogleOAuth,
     customerGoogleAuthController.exchange
 );
 

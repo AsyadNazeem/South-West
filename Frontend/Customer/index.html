@@ -1,6 +1,10 @@
 <!doctype html>
 <html lang="en">
 <head>
+    <meta name="referrer" content="strict-origin">
+    <meta name="southwest-product-lifecycle" content="1">
+    <meta name="southwest-landings" content="1">
+    <meta name="southwest-shop-layout" content="1">
     <meta charset="UTF-8"/>
     <script>
         // Resolve the current storefront theme before Vue renders.
@@ -48,6 +52,14 @@
                         typeof theme.slug !== 'string'
                     )) {
                         throw new Error('Invalid theme configuration')
+                    }
+
+                    if (theme?.slug === 'christmas') {
+                        const background = document.createElement('link')
+                        background.rel = 'preload'
+                        background.as = 'image'
+                        background.href = '/themes/christmas/decorations/christmas-background.webp'
+                        document.head.appendChild(background)
                     }
 
                     return { ok: true, theme }

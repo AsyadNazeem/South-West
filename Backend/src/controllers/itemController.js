@@ -1,3 +1,6 @@
+const { parseWeight } = require('../services/shippingWeight');
+
+const { allocateSlug, rememberUrl, retirement } = require('../services/productUrlService');
 const { validateLabel, labelChanges } = require('../utils/itemNewLabel');
 const { Op, Sequelize } = require('sequelize');
 
@@ -330,7 +333,7 @@ const getItemById = async (req, res) => {
 
         return res.status(200).json({
             message: 'Item retrieved successfully',
-            data: item
+            data: { ...item.toJSON(), permanently_retired: Boolean(await retirement(item.public_id)) }
         });
 
     } catch (error) {
@@ -362,6 +365,18 @@ const createItem = async (req, res) => {
     is_active
 } = req.body;
 
+        const parsedShippingWeight = parseWeight(
+            shipping_weight,
+            shipping_weight_unit
+        );
+
+        if (!parsedShippingWeight) {
+            await transaction.rollback();
+            return res.status(400).json({
+                message: 'Enter a valid positive shipping weight and select kg or g (maximum three decimal places).'
+            });
+        }
+
         const labelError = validateLabel(req.body);
         if (labelError) {
             await transaction.rollback();
@@ -380,26 +395,7 @@ const item_code = await generateItemCode(transaction);
 
 const public_id = randomUUID();
 
-const slugBase = item_name
-    .trim()
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 180)
-    .replace(/-+$/g, '') || 'product';
-
-let slug = slugBase;
-let suffix = 2;
-
-while (await Item.findOne({
-    where: { slug },
-    transaction,
-    attributes: ['id'],
-})) {
-    slug = `${slugBase}-${suffix++}`;
-}
+const slug = await allocateSlug(item_name, transaction);
 
         const item = await Item.create({
             category_id: category_id || null,
@@ -416,13 +412,11 @@ item_name: item_name.trim(),
 
             description: description || null,
 
-            shipping_weight:
-                shipping_weight !== undefined && shipping_weight !== null
-                    ? shipping_weight
-                    : null,
+            shipping_weight_verified:
+                req.body.shipping_weight_verified === true,
 
-            shipping_weight_unit:
-                shipping_weight_unit || 'kg',
+            shipping_weight: parsedShippingWeight.value,
+            shipping_weight_unit: parsedShippingWeight.unit,
 
             condition: condition || 'new',
 
@@ -536,12 +530,60 @@ const updateItem = async (req, res) => {
             is_active
         } = req.body
 
+        const hasShippingWeight =
+            Object.prototype.hasOwnProperty.call(req.body, 'shipping_weight');
+
+        const hasShippingUnit =
+            Object.prototype.hasOwnProperty.call(req.body, 'shipping_weight_unit');
+
+        const shippingWeightProvided =
+            hasShippingWeight || hasShippingUnit;
+
+        const parsedShippingWeight = shippingWeightProvided
+            ? parseWeight(shipping_weight, shipping_weight_unit)
+            : null;
+
+        // Older clients may resubmit an unchanged legacy value.
+        // Preserve that value without treating it as a new weight.
+        const unchangedLegacyWeight =
+            hasShippingWeight &&
+            hasShippingUnit &&
+            String(shipping_weight ?? '') === String(item.shipping_weight ?? '') &&
+            shipping_weight_unit === item.shipping_weight_unit;
+
+        if (
+            shippingWeightProvided &&
+            (
+                !hasShippingWeight ||
+                !hasShippingUnit ||
+                (!parsedShippingWeight && !unchangedLegacyWeight)
+            )
+        ) {
+            await transaction.rollback();
+            return res.status(400).json({
+                message: 'Provide a valid shipping weight and its kg or g unit together.'
+            });
+        }
+
         const labelError = validateLabel(req.body);
         if (labelError) {
             await transaction.rollback();
             return res.status(400).json({ message: labelError });
         }
 
+        if (await retirement(item.public_id, transaction)) {
+            await transaction.rollback();
+            return res.status(409).json({message:'Retired products cannot be edited or reactivated'});
+        }
+        let slug = item.slug;
+        if (item_name !== undefined && item_name !== item.item_name) {
+            if (typeof item_name !== 'string' || !item_name.trim()) {
+                await transaction.rollback();
+                return res.status(400).json({message:'Item name is required'});
+            }
+            await rememberUrl(item, transaction);
+            slug = await allocateSlug(item_name, transaction, item.id);
+        }
         const oldValues = {
             item_code: item.item_code,
             item_name: item.item_name,
@@ -556,6 +598,7 @@ const updateItem = async (req, res) => {
         };
 
         await item.update({
+            slug,
             category_id: category_id !== undefined
                 ? category_id
                 : item.category_id,
@@ -588,12 +631,26 @@ const updateItem = async (req, res) => {
                 ? description
                 : item.description,
 
-            shipping_weight: shipping_weight !== undefined
-                ? shipping_weight
+            shipping_weight_verified:
+                parsedShippingWeight
+                    ? (
+                        req.body.shipping_weight_verified === true ||
+                        (
+                            Boolean(item.shipping_weight_verified) &&
+                            Number(item.shipping_weight) ===
+                                parsedShippingWeight.value &&
+                            item.shipping_weight_unit ===
+                                parsedShippingWeight.unit
+                        )
+                    )
+                    : Boolean(item.shipping_weight_verified),
+
+            shipping_weight: parsedShippingWeight
+                ? parsedShippingWeight.value
                 : item.shipping_weight,
 
-            shipping_weight_unit: shipping_weight_unit !== undefined
-                ? shipping_weight_unit
+            shipping_weight_unit: parsedShippingWeight
+                ? parsedShippingWeight.unit
                 : item.shipping_weight_unit,
 
             condition: condition !== undefined
@@ -679,6 +736,7 @@ const updateItem = async (req, res) => {
             await transaction.rollback();
         }
 
+        if (error.name === 'SequelizeUniqueConstraintError') return res.status(409).json({message:'Product URL changed concurrently. Retry the edit.'});
         return res.status(500).json({
             message: 'Failed to update item'
         })

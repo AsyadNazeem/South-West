@@ -1,3 +1,6 @@
+const inventoryModels = require('../models');
+const { orderHasCombos } = require('../services/comboCheckout');
+const { readStockAvailability, stockDecimal } = require('../services/stockAvailability');
 const {
     sequelize,
     InventoryStockMovement,
@@ -6,7 +9,7 @@ const {
     InventoryLocation,
     User,
     ItemVariant
-} = require('../models');
+} = inventoryModels;
 const { Op } = require('sequelize');
 const { recordAuditLog } = require('../services/auditLogService');
 
@@ -154,12 +157,20 @@ const createInventoryStockMovement = async (req, res) => {
     item_id,
     variant_id,
     location_id,
+    destination_location_id,
     movement_type,
     quantity,
     reference_type,
     reference_id,
     notes
 } = req.body;
+
+        if (movement_type === 'customer_return' && reference_type === 'order' &&
+            /^[1-9][0-9]{0,19}$/.test(String(reference_id)) &&
+            await orderHasCombos(inventoryModels, reference_id, transaction)) {
+            await transaction.rollback();
+            return res.status(409).json({ message: 'Combo order stock returns require the approved restoration workflow.' });
+        }
 
         // Check item
         const item = await Item.findByPk(item_id, {
@@ -188,6 +199,27 @@ if (
     });
 }
 
+        const paired = destination_location_id != null;
+        if (paired && (movement_type !== 'transfer_out' ||
+            !/^[1-9][0-9]*$/.test(String(destination_location_id)) ||
+            !/^[1-9][0-9]*$/.test(String(location_id)) ||
+            String(destination_location_id) === String(location_id))) {
+            await transaction.rollback();
+            return res.status(400).json({ message: 'Select a different destination for a stock transfer.' });
+        }
+
+        // Lock both locations before their stock rows, ordered by location ID.
+        const locationIds = paired
+            ? [location_id, destination_location_id].sort((a, b) => BigInt(a) < BigInt(b) ? -1 : 1)
+            : [location_id];
+        for (const locationId of locationIds) {
+            const location = await InventoryLocation.findByPk(locationId, { transaction, lock: transaction.LOCK.UPDATE });
+            if (!location || (paired && !location.is_active)) {
+                await transaction.rollback();
+                return res.status(404).json({ message: paired ? 'Transfer location not found or inactive' : 'Inventory location not found' });
+            }
+        }
+
 const variant = await ItemVariant.findOne({
     where: {
         id: Number(variant_id),
@@ -211,34 +243,15 @@ if (!variant.is_active) {
     });
 }
 
-        // Check location
-        const location = await InventoryLocation.findByPk(location_id, {
-            transaction,
-            lock: transaction.LOCK.UPDATE
-        });
-
-        if (!location) {
-            await transaction.rollback();
-
-            return res.status(404).json({
-                message: 'Inventory location not found'
-            });
-        }
-
-        if (
-            quantity === undefined ||
-            quantity === null ||
-            quantity === '' ||
-            !Number.isFinite(Number(quantity)) ||
-            Number(quantity) <= 0
-        ) {
+        if (!/^\d{1,12}(\.\d{1,3})?$/.test(String(quantity)) || Number(quantity) <= 0) {
             await transaction.rollback();
 
             return res.status(400).json({
-                message: 'Quantity must be a positive number'
+                message: 'Quantity must be positive with at most three decimal places'
             });
         }
-
+        const { stockQuantityUnits } = require('../services/gatewayStockReservationService');
+        const movementUnits = stockQuantityUnits(quantity);
 
         // Validate movement type
 
@@ -262,20 +275,20 @@ if (!variant.is_active) {
         }
 
 
-        let quantityChange = 0;
+        let quantityChange = 0n;
 
         switch (movement_type) {
             case 'purchase':
             case 'goods_receipt':
             case 'customer_return':
             case 'transfer_in':
-                quantityChange = Number(quantity);
+                quantityChange = movementUnits;
                 break;
 
             case 'sale':
             case 'supplier_return':
             case 'transfer_out':
-                quantityChange = -Number(quantity);
+                quantityChange = -movementUnits;
                 break;
 
             case 'adjustment':
@@ -286,48 +299,49 @@ if (!variant.is_active) {
                 });
         }
 
-        // Find and lock the stock record
-        let stock = await InventoryStock.findOne({
-            where: {
-                item_id,
-                  variant_id,
-                location_id
-            },
-            transaction,
-            lock: transaction.LOCK.UPDATE
-        });
-
-        if (!stock) {
-            stock = await InventoryStock.create(
-                {
-                    item_id,
-                    location_id,
-                    variant_id: Number(variant_id),
-                    quantity_on_hand: 0,
-                    quantity_reserved: 0
-                },
-                { transaction }
-            );
+        const stocks = new Map();
+        for (const locationId of locationIds) {
+            let row = await InventoryStock.findOne({
+                where: { item_id, variant_id, location_id: locationId },
+                transaction, lock: transaction.LOCK.UPDATE
+            });
+            if (!row) {
+                row = await InventoryStock.create({
+                    item_id, variant_id: Number(variant_id), location_id: locationId,
+                    quantity_on_hand: 0, quantity_reserved: 0
+                }, { transaction });
+            }
+            if (paired && !row.is_active) {
+                await transaction.rollback();
+                return res.status(409).json({ message: 'Stock transfers require active inventory records.' });
+            }
+            stocks.set(String(locationId), row);
         }
+        const stock = stocks.get(String(location_id));
 
         const previousQuantity = Number(stock.quantity_on_hand);
 
-        // Prevent negative stock
-        const newQuantity =
-            Number(stock.quantity_on_hand) + quantityChange;
-
-        if (newQuantity < 0) {
+        const newUnits = stockQuantityUnits(stock.quantity_on_hand) + quantityChange;
+        const balances = await readStockAvailability(inventoryModels, [...stocks.values()], transaction, { current: true });
+        const sourceBalance = balances.find(balance => balance.stock === stock);
+        const destination = paired ? stocks.get(String(destination_location_id)) : null;
+        const destinationUnits = destination ? stockQuantityUnits(destination.quantity_on_hand) + movementUnits : 0n;
+        const destinationBalance = balances.find(balance => balance.stock === destination);
+        if (newUnits < sourceBalance.reserved + sourceBalance.allocated ||
+            newUnits >= 10n ** 15n || destinationUnits >= 10n ** 15n ||
+            (destinationBalance && destinationUnits < destinationBalance.reserved + destinationBalance.allocated)) {
             await transaction.rollback();
 
             return res.status(400).json({
-                message: 'Insufficient stock'
+                message: 'Stock movement would consume reserved or allocated stock, or exceed the supported quantity'
             });
         }
+        const newQuantity = Number(newUnits) / 1000;
 
         // Update stock
         await stock.update(
             {
-                quantity_on_hand: newQuantity
+                quantity_on_hand: stockDecimal(newUnits)
             },
             {
                 transaction
@@ -351,6 +365,22 @@ if (!variant.is_active) {
     { transaction }
 );
 
+
+        if (destination) {
+            await destination.update({ quantity_on_hand: stockDecimal(destinationUnits) }, { transaction });
+            await InventoryStockMovement.create({
+                item_id,
+                variant_id: Number(variant_id),
+                location_id: destination_location_id,
+                movement_type: 'transfer_in',
+                quantity,
+                reference_type: 'inventory_transfer',
+                reference_id: movement.id,
+                notes,
+                created_by: req.user.id,
+                created_at: new Date()
+            }, { transaction });
+        }
 
         await recordAuditLog({
             userId: req.user

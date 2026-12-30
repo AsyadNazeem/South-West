@@ -28,6 +28,7 @@ const ALLOWED_UPDATE_FIELDS = [
     'last_name',
     'email',
     'phone',
+    'is_active',
 ];
 
 function normalizeOptionalString(value) {
@@ -334,6 +335,87 @@ async function createCustomer(req, res) {
 
 
 
+
+async function getCustomerStatistics(customerIds) {
+    const statistics = new Map();
+
+    if (!customerIds.length) {
+        return statistics;
+    }
+
+    const [rows] = await sequelize.query(`
+        SELECT
+            o.customer_id,
+            COUNT(*) AS orders,
+            COALESCE(SUM(
+                CASE
+                    WHEN o.status NOT IN (
+                        'cancelled', 'returned'
+                    )
+                    AND o.payment_status NOT IN (
+                        'refunded', 'partially_refunded'
+                    )
+                    AND COALESCE(p.partial_refund, 0) = 0
+                    THEN COALESCE(p.paid_amount, 0)
+                    ELSE 0
+                END
+            ), 0) AS total_spent,
+            SUM(
+                CASE
+                    WHEN o.payment_status = 'partially_refunded'
+                    OR COALESCE(p.partial_refund, 0) > 0
+                    THEN 1
+                    ELSE 0
+                END
+            ) AS unresolved_refund_orders
+        FROM orders o
+        LEFT JOIN (
+            SELECT
+                order_id,
+                SUM(
+                    CASE
+                        WHEN payment_status = 'paid'
+                        THEN amount
+                        ELSE 0
+                    END
+                ) AS paid_amount,
+                SUM(
+                    CASE
+                        WHEN payment_status = 'partially_refunded'
+                        THEN 1
+                        ELSE 0
+                    END
+                ) AS partial_refund
+            FROM payments
+            GROUP BY order_id
+        ) p ON p.order_id = o.id
+        WHERE o.customer_id IN (:customerIds)
+          AND o.order_type = 'online'
+        GROUP BY o.customer_id
+    `, {
+        replacements: { customerIds },
+    });
+
+    for (const row of rows) {
+        statistics.set(String(row.customer_id), {
+            orders: Number(row.orders || 0),
+            total_spent: Number(row.total_spent || 0),
+            unresolved_refund_orders:
+                Number(row.unresolved_refund_orders || 0),
+        });
+    }
+
+    return statistics;
+}
+
+function customerStatisticsFor(statistics, customerId) {
+    return statistics.get(String(customerId)) || {
+        orders: 0,
+        total_spent: 0,
+        unresolved_refund_orders: 0,
+    };
+}
+
 async function getCustomers(req, res) {
     try {
         if (req.query.paginate === '1') {
@@ -408,6 +490,10 @@ async function getCustomers(req, res) {
                 offset,
             });
 
+            const statistics = await getCustomerStatistics(
+                result.rows.map(customer => customer.id)
+            );
+
             const data = result.rows.map(customer => {
                 const row = customer.toJSON();
                 return {
@@ -416,8 +502,9 @@ async function getCustomers(req, res) {
                     last_name: row.last_name,
                     email: row.email,
                     mobile: row.phone || '',
-                    orders: 0,
-                    total_spent: 0,
+                    ...customerStatisticsFor(
+                        statistics, row.id
+                    ),
                     status: row.is_active ? 'active' : 'inactive',
                     created_at: row.created_at,
                 };
@@ -452,14 +539,19 @@ async function getCustomers(req, res) {
             order: [['id', 'DESC']],
         });
 
+        const statistics = await getCustomerStatistics(
+            customers.map(customer => customer.id)
+        );
+
         const data = customers.map((customer) => {
             const customerData = sanitizeCustomer(customer);
 
             return {
                 ...customerData,
                 mobile: customerData.phone || '',
-                orders: customerData.orders || 0,
-                total_spent: customerData.total_spent || 0,
+                ...customerStatisticsFor(
+                    statistics, customerData.id
+                ),
                 status: customerData.is_active ? 'active' : 'inactive',
             };
         });
@@ -511,10 +603,17 @@ async function getCustomer(req, res) {
 
         const customerData = sanitizeCustomer(customer);
 
+        const statistics = await getCustomerStatistics([
+            customer.id
+        ]);
+
         return res.status(200).json({
             message: 'Customer retrieved successfully.',
             data: {
                 ...customerData,
+                ...customerStatisticsFor(
+                    statistics, customer.id
+                ),
                 mobile: customerData.phone || '',
                 status: customerData.is_active ? 'active' : 'inactive',
             },
@@ -660,6 +759,19 @@ async function updateCustomer(req, res) {
         }
 
         await customer.update(updates, { transaction });
+
+        if (updates.is_active === false) {
+            await CustomerSession.update(
+                { revoked_at: new Date() },
+                {
+                    where: {
+                        customer_id: customer.id,
+                        revoked_at: null,
+                    },
+                    transaction,
+                }
+            );
+        }
 
         const newValues = {
             customer_code: customer.customer_code,

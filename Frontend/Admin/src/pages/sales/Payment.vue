@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import paymentApi from '@/api/paymentApi'
+const showGateway = import.meta.env.MODE !== 'staging'
+import GatewayPaymentReview from '@/components/common/GatewayPaymentReview.vue'
 import AppPagination from '@/components/common/AppPagination.vue'
 import { createRequestSequence } from '@/composables/useServerPagination.js'
 const paginationRequestSequence = createRequestSequence()
@@ -203,6 +205,8 @@ const paidPayments = computed(() => {
 const pendingPayments = computed(() => {
   return payments.value.filter(
       payment =>
+          payment.payment_status === 'pending' ||
+          payment.payment_status === 'authorized' ||
           payment.payment_status === 'unpaid' ||
           payment.payment_status === 'partially_paid'
   ).length
@@ -239,6 +243,8 @@ onBeforeUnmount(() => {
         </p>
       </div>
 </div>
+
+    <GatewayPaymentReview v-if="showGateway" :queue="true" />
 
     <!-- Statistics -->
     <div class="stats-grid">
@@ -310,6 +316,11 @@ onBeforeUnmount(() => {
           <option value="">
             All Statuses
           </option>
+
+          <option value="pending">Pending</option>
+          <option value="authorized">Authorized</option>
+          <option value="failed">Failed</option>
+          <option value="cancelled">Cancelled</option>
 
           <option value="unpaid">
             Unpaid
@@ -617,6 +628,12 @@ onBeforeUnmount(() => {
           </div>
         </dl>
 
+        <GatewayPaymentReview
+            v-if="showGateway && selectedPayment.payment_method === 'card'"
+            :key="selectedPayment.id"
+            :payment-id="selectedPayment.id"
+        />
+
         <div class="payment-confirmation-actions">
           <p
             v-if="selectedPayment.payment_method === 'cash'"
@@ -627,7 +644,7 @@ onBeforeUnmount(() => {
           </p>
 
           <p
-            v-else-if="['unpaid', 'partially_paid'].includes(selectedPayment.payment_status)"
+            v-else-if="['pending', 'authorized', 'unpaid', 'partially_paid'].includes(selectedPayment.payment_status)"
             class="payment-detail-readonly"
           >
             Payment status is updated only after verified confirmation from the payment provider.

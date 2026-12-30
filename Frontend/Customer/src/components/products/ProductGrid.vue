@@ -1,5 +1,6 @@
 <script setup>
 import ProductCard from './ProductCard.vue'
+import { ref, watch, onBeforeUnmount } from 'vue'
 
 defineProps({
   products: {
@@ -17,11 +18,49 @@ defineProps({
 
 // 12 divides evenly into 1, 2, 3 and 4 columns, so the last row is never partial.
 const skeletonCount = 12
+
+const emit = defineEmits(['columns-change'])
+const gridElement = ref(null)
+let gridObserver
+
+function reportColumns() {
+  const element = gridElement.value
+  if (!element || !element.clientWidth) return
+
+  const columns = getComputedStyle(element)
+    .gridTemplateColumns
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .length
+
+  if (columns > 0) {
+    emit('columns-change', columns)
+  }
+}
+
+watch(gridElement, element => {
+  gridObserver?.disconnect()
+
+  if (!element) return
+
+  reportColumns()
+
+  if (typeof ResizeObserver !== 'undefined') {
+    gridObserver = new ResizeObserver(reportColumns)
+    gridObserver.observe(element)
+  }
+}, { flush: 'post' })
+
+onBeforeUnmount(() => {
+  gridObserver?.disconnect()
+})
 </script>
 
 <template>
   <ul
       v-if="loading"
+      ref="gridElement"
       class="product-grid"
       :class="{ 'is-list': view === 'list' }"
       aria-busy="true"
@@ -44,6 +83,7 @@ const skeletonCount = 12
 
   <ul
       v-else-if="products.length"
+      ref="gridElement"
       class="product-grid"
       :class="{ 'is-list': view === 'list' }"
   >

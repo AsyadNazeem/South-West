@@ -24,6 +24,9 @@ test('dashboard and online reports recognize discounted product revenue', { skip
         subtotal DECIMAL(15,2), discount_amount DECIMAL(15,2), tax_amount DECIMAL(15,2),
         shipping_amount DECIMAL(15,2), total_amount DECIMAL(15,2)
     )`);
+    await sequelize.query(`CREATE TEMPORARY TABLE payments (
+        order_id INT NOT NULL, payment_method VARCHAR(20)
+    )`);
     assert.equal(await reports.getDashboardSales(), 0);
     await sequelize.query(`INSERT INTO orders
         (order_number, order_date, status, payment_status, subtotal, discount_amount, tax_amount, shipping_amount, total_amount)
@@ -34,7 +37,13 @@ test('dashboard and online reports recognize discounted product revenue', { skip
         ('D','2026-11-01','delivered','refunded',40,9.99,0,5,35.01),
         ('E','2026-11-01','cancelled','paid',120,10,0,30,140),
         ('F','2026-11-01','returned','refunded',50,0,0,5,55),
-        ('G','2026-11-02','pending','partially_paid',10,0,0,1,11)`);
+        ('G','2026-11-02','pending','partially_paid',10,0,0,1,11),
+        ('H','2026-11-01','pending','unpaid',999,0,0,0,999)`);
+    // A paid card order is still included even if operations have not approved it.
+    await sequelize.query("UPDATE orders SET status = 'pending' WHERE id = 1");
+    await sequelize.query("INSERT INTO payments VALUES (1, 'card'), (2, 'cash'), (8, 'card')");
+    assert.equal(await Order.count({ where: reports.confirmedSalesFilter }), 7);
+    assert.equal((await Order.findAll({ attributes: ['id'], where: reports.confirmedSalesFilter })).some(row => row.id === 8), false);
     assert.equal(await reports.getDashboardSales(), 9660.2);
     const range = { startDate: '2026-10-31', endDate: '2026-11-01' };
     const summary = await reports.getOnlineSalesSummary(range);
@@ -57,6 +66,22 @@ test('dashboard and online reports recognize discounted product revenue', { skip
         assert.deepEqual(rows.map(row => row.period), periods);
         assert.deepEqual(rows.map(row => row.totalSales), [9500, 150.2]);
     }
+
+    await sequelize.query('CREATE TEMPORARY TABLE items (id INT, item_code VARCHAR(20), item_name VARCHAR(30))');
+    await sequelize.query(`CREATE TEMPORARY TABLE item_variants (
+        id INT, variant_sku VARCHAR(20), variant_name VARCHAR(30), attributes JSON
+    )`);
+    await sequelize.query(`CREATE TEMPORARY TABLE order_items (
+        order_id INT, item_id INT, variant_id INT, quantity INT, unit_price DECIMAL(15,2),
+        discount_amount DECIMAL(15,2), tax_amount DECIMAL(15,2), line_total DECIMAL(15,2)
+    )`);
+    await sequelize.query("INSERT INTO items VALUES (1, 'FIXTURE', 'Fixture product')");
+    await sequelize.query("INSERT INTO item_variants VALUES (1, 'FIXTURE-V1', 'Fixture variant', NULL)");
+    await sequelize.query('INSERT INTO order_items VALUES (1,1,1,1,9500,0,0,9500),(2,1,1,1,100.19,0,0,100.19),(8,1,1,1,999,0,0,999)');
+    const productReports = proxyquire('../services/productReportService', { '../models': { Item: { sequelize } } });
+    const variantSales = await productReports.getVariantSales(range);
+    assert.equal(variantSales.totals.quantitySold, 2);
+    assert.equal(variantSales.totals.netSales, 9600.19);
 
     const controller = proxyquire('../controllers/reportController', { '../services/reportService': reports });
     for (const exportReport of [controller.exportSalesSummary, controller.exportDailySales, controller.exportMonthlySales]) {

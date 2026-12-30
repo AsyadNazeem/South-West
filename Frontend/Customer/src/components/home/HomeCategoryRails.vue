@@ -13,7 +13,14 @@ const props = defineProps({
 const visibleCategories = computed(() => props.categories)
 const sectionsAfterRow = row =>
   props.insertedSections.filter(section => {
-    const configuredRow = section.settings?.after_category_row
+    const settings = section.settings || {}
+
+    if (settings.after_category_id != null) {
+      return String(visibleCategories.value[row - 1]?.id) ===
+        String(settings.after_category_id)
+    }
+
+    const configuredRow = settings.after_category_row
     const lastAvailableRow = visibleCategories.value.length
 
     if (!lastAvailableRow) return false

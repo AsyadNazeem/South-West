@@ -15,7 +15,7 @@ test('registered and guest COD checkout use the saved invoice attachment service
         read('controllers/customerCheckoutController.js'),
         read('controllers/guestCheckoutController.js')
     ]) {
-        assert.match(controller, /paymentM(?:ethod|_method) === 'cash'[\s\S]*getOrderInvoiceAttachment\(order\.id\)/);
+        assert.match(controller, /\bpayment(?:Method|_method)\s*===\s*'cash'\s*\?\s*await\s+getOrderInvoiceAttachment\(order\.id\)/);
         assert.doesNotMatch(controller, /generateInvoicePdf\(/);
         assert.doesNotMatch(controller, /Invoice\.create\([\s\S]*Invoice\.create\(/);
     }

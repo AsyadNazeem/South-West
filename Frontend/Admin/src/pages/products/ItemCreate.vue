@@ -20,6 +20,99 @@
       </button>
     </div>
 
+    <section
+        v-if="isEditMode && loadedProduct && !loadedProduct.retired && hasPermission('products.delete')"
+        class="form-section retirement-section"
+    >
+      <details class="retirement-details">
+        <summary>
+          <span class="retirement-icon" aria-hidden="true">!</span>
+          <span class="retirement-summary-text">
+            <strong>Retire this product</strong>
+            <small>Use this only when the product is being discontinued permanently.</small>
+          </span>
+          <span class="retirement-chevron" aria-hidden="true">⌄</span>
+        </summary>
+
+        <div class="retirement-body">
+          <div class="retirement-warning">
+            <strong>This action is permanent.</strong>
+            <p>The product will be removed from the online store. Existing orders and product history will be kept.</p>
+            <p>Only want to hide the product temporarily? Use the <strong>Active</strong> switch and save the item instead.</p>
+          </div>
+
+          <div class="retirement-product">
+            <span>Product to retire</span>
+            <strong>{{ loadedProduct.name }}</strong>
+          </div>
+
+          <fieldset class="retirement-options" :disabled="retiring || loading || pageLoading">
+            <legend>What should happen to the old product link?</legend>
+            <label class="retirement-choice">
+              <input type="radio" name="retirement-mode" v-model="replacementMode" value="none" />
+              <span><strong>No replacement</strong><small>The old link will no longer open a product page.</small></span>
+            </label>
+            <label class="retirement-choice">
+              <input type="radio" name="retirement-mode" v-model="replacementMode" value="replace" />
+              <span><strong>Send customers to an equivalent product</strong><small>Choose a suitable replacement from the online store.</small></span>
+            </label>
+
+            <template v-if="replacementMode === 'replace'">
+              <div class="retirement-search">
+                <label for="retirement-search-input">Find replacement product</label>
+                <div class="retirement-search-row">
+                  <input id="retirement-search-input" v-model.trim="replacementSearch" type="search"
+                    placeholder="Enter product name or brand" maxlength="120" autocomplete="off"
+                    @keydown.enter.prevent="searchReplacementProducts" />
+                  <button type="button" class="retirement-search-button"
+                    :disabled="replacementSearching || replacementSearch.length < 2"
+                    @click="searchReplacementProducts">
+                    {{ replacementSearching ? 'Searching…' : 'Search' }}
+                  </button>
+                </div>
+                <p v-if="replacementSearchMessage" role="status" class="retirement-search-message">{{ replacementSearchMessage }}</p>
+                <div v-if="replacementOptions.length" class="retirement-result">
+                  <label for="replacement-product">Select a replacement</label>
+                  <select id="replacement-product" v-model="replacementId" :disabled="replacementSearching">
+                    <option value="">Choose a product</option>
+                    <option v-for="candidate in replacementOptions" :key="candidate.public_id" :value="candidate.public_id">
+                      {{ candidate.item_name }}{{ candidate.item_code ? ' (' + candidate.item_code + ')' : '' }}
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              <label v-if="replacementId" class="retirement-choice retirement-confirmation">
+                <input v-model="replacementApproved" type="checkbox" />
+                <span><strong>I confirm this is a genuinely equivalent replacement.</strong><small>Customers following the old link will be sent to this product.</small></span>
+              </label>
+            </template>
+          </fieldset>
+
+          <div class="retirement-footer">
+            <p>Unsaved changes will not be saved. You will be asked to confirm once more before the product is retired.</p>
+            <button type="button" class="retirement-danger-button"
+              :disabled="!retirementReady || retiring || loading || pageLoading || replacementSearching"
+              @click="retireProduct">
+              {{ retiring ? 'Retiring…' : 'Retire product permanently' }}
+            </button>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <section
+        v-if="loadedProduct?.retired"
+        class="form-section"
+        role="status"
+    >
+      <strong>Permanently retired product</strong>
+      <p>
+        This product is retained for historical records.
+        It cannot be renamed or reactivated.
+      </p>
+    </section>
+
     <form @submit.prevent="submitForm" class="item-form">
 
       <!-- Basic Information -->
@@ -48,6 +141,7 @@
 </div>
 
           <div class="form-group">
+
             <label for="item_name">
               Item Name <span>*</span>
             </label>
@@ -330,102 +424,65 @@
       <section class="form-section">
         <div class="section-header">
           <h2>Shipping Information</h2>
-          <p>Select a predefined weight range or enter a custom range.</p>
+          <p>
+            Enter the actual shipping weight of the item,
+            including packaging.
+          </p>
         </div>
 
         <div class="form-grid">
           <div class="form-group">
-            <label for="shipping_weight_range">
-              Shipping Weight Range <span>*</span>
+            <label for="shipping_weight">
+              Shipping Weight <span>*</span>
+            </label>
+
+            <input
+              id="shipping_weight"
+              type="number"
+              min="0.001"
+              max="9999999.999"
+              step="0.001"
+              v-model="form.shipping_weight"
+              placeholder="Enter actual weight"
+              @input="form.shipping_weight_changed = true"
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="shipping_weight_unit">
+              Measurement Unit <span>*</span>
             </label>
 
             <select
-              id="shipping_weight_range"
-              v-model="form.shipping_weight_range"
-              @change="form.shipping_weight_range_changed = form.shipping_weight_range !== 'preserve'"
-              required
+              id="shipping_weight_unit"
+              :value="form.shipping_weight_unit"
+              @change="changeShippingWeightUnit"
             >
-              <option value="">Select shipping weight range</option>
-              <option
-                v-if="
-                  isEditMode &&
-                  (
-                    !form.shipping_weight_range ||
-                    form.shipping_weight_range === 'preserve'
-                  )
-                "
-                value="preserve"
-              >
-                Preserve existing shipping weight
-              </option>
-              <option value="0.5">Below 1 kg</option>
-              <option value="1.5">1 kg to below 2 kg</option>
-              <option value="2.5">2 kg to below 3 kg</option>
-              <option value="3.5">3 kg to below 4 kg</option>
-              <option value="4.5">4 kg to below 5 kg</option>
-              <option value="custom">Add custom weight range</option>
+              <option value="kg">Kilograms (kg)</option>
+              <option value="g">Grams (g)</option>
             </select>
           </div>
 
-          <template v-if="form.shipping_weight_range === 'custom'">
-            <div class="form-group">
-              <label for="shipping_weight_min">
-                Minimum Weight (kg) <span>*</span>
-              </label>
+          <div class="form-group">
+            <small v-if="validShippingWeight(form.shipping_weight)">
+              Equivalent weight:
+              {{ normalizedShippingWeight }} kg
+            </small>
 
-              <input
-                id="shipping_weight_min"
-                v-model.number="form.shipping_weight_min"
-                type="number"
-                min="0"
-                step="0.001"
-                placeholder="e.g. 5"
-                required
-                @input="form.shipping_weight_range_changed = true"
-              />
-            </div>
+            <small v-else-if="form.shipping_weight !== ''">
+              Enter a positive weight with up to three decimal places.
+            </small>
 
-            <div class="form-group">
-              <label for="shipping_weight_max">
-                Maximum Weight (kg) <span>*</span>
-              </label>
+            <small v-if="isEditMode &&
+                !form.shipping_weight_changed &&
+                !form.shipping_weight_verified">
+              Existing weight is retained until you explicitly update it.
+              Previously estimated weights should be checked against the
+              actual packaged item.
+            </small>
 
-              <input
-                id="shipping_weight_max"
-                v-model.number="form.shipping_weight_max"
-                type="number"
-                min="0"
-                step="0.001"
-                placeholder="e.g. 6"
-                required
-                @input="form.shipping_weight_range_changed = true"
-              />
-            </div>
-
-            <div class="form-group">
-              <small>
-                The estimated shipping weight is calculated using the midpoint
-                of the selected range.
-              </small>
-
-              <small
-                v-if="
-                  Number.isFinite(Number(form.shipping_weight_min)) &&
-                  Number.isFinite(Number(form.shipping_weight_max)) &&
-                  form.shipping_weight_max > form.shipping_weight_min &&
-                  form.shipping_weight_min >= 0
-                "
-              >
-                Estimated weight:
-                {{ ((form.shipping_weight_min + form.shipping_weight_max) / 2).toFixed(3) }} kg
-              </small>
-            </div>
-          </template>
-
-          <div v-else class="form-group">
             <small>
-              The selected range is converted into an estimated weight for
-              delivery charge calculation.
+              Delivery charges use the combined weight of all purchased items.
             </small>
           </div>
         </div>
@@ -488,7 +545,7 @@
         <div class="checkbox-group">
           <label>
             <input
-                v-model="form.is_active"
+                v-model="form.is_active" :disabled="loadedProduct?.retired || retiring || loading"
                 type="checkbox"
             />
 
@@ -578,7 +635,7 @@
         <button
             type="submit"
             class="btn-primary"
-            :disabled="loading"
+            :disabled="loading || retiring || pageLoading || loadedProduct?.retired"
         >
           {{
             loading
@@ -973,13 +1030,186 @@
 
 
 <script setup>
-import {computed, onMounted, ref} from "vue"
+import {computed, onMounted, ref, watch} from "vue"
 import {useRoute, useRouter} from "vue-router"
 import api from "@/api/axios"
+import { hasPermission } from "@/auth/authorization"
+
+const replacementId = ref('')
+const replacementApproved = ref(false)
+const retiring = ref(false)
+const loadedProduct = ref(null)
+const replacementMode = ref('')
+const replacementSearch = ref('')
+const replacementOptions = ref([])
+const replacementSearching = ref(false)
+const replacementSearchMessage = ref('')
+let replacementSearchSequence = 0
+
+const retirementReady = computed(() =>
+  replacementMode.value === 'none'
+    ? replacementId.value === ''
+    : replacementMode.value === 'replace' &&
+      replacementApproved.value &&
+      replacementOptions.value.some(candidate => candidate.public_id === replacementId.value)
+)
+
+function resetReplacementSearch() {
+  replacementSearchSequence++
+  replacementOptions.value = []
+  replacementId.value = ''
+  replacementApproved.value = false
+  replacementSearching.value = false
+  replacementSearchMessage.value = ''
+}
+
+watch(replacementMode, () => {
+  replacementSearch.value = ''
+  resetReplacementSearch()
+}, { flush: 'sync' })
+watch(replacementSearch, resetReplacementSearch, { flush: 'sync' })
+
+async function searchReplacementProducts() {
+  if (replacementMode.value !== 'replace' || retiring.value || loading.value || pageLoading.value || replacementSearching.value) return
+  const search = replacementSearch.value.trim()
+  if (search.length < 2) return
+  const product = loadedProduct.value
+  resetReplacementSearch()
+  const sequence = replacementSearchSequence
+  replacementSearching.value = true
+  try {
+    const { data } = await api.get('/store/products', {
+      params: { paginate: '1', limit: '20', search, sort: 'name_asc' }
+    })
+    if (sequence !== replacementSearchSequence || loadedProduct.value !== product) return
+    if (!Array.isArray(data?.data)) throw new Error('Unexpected product search response')
+    replacementOptions.value = [...new Map(data.data.filter(candidate =>
+      typeof candidate.public_id === 'string' && publicIdPattern.test(candidate.public_id) &&
+      candidate.public_id.toLowerCase() !== product?.publicId?.toLowerCase() &&
+      typeof candidate.item_name === 'string' && candidate.item_name.trim()
+    ).map(candidate => [candidate.public_id, candidate])).values()]
+    replacementSearchMessage.value = replacementOptions.value.length
+      ? 'Select the matching product below.' + (data.pagination?.hasMore ? ' Refine your search for more specific results.' : '')
+      : 'No suitable products found. Try a different product name.'
+  } catch {
+    if (sequence === replacementSearchSequence) replacementSearchMessage.value = 'Unable to search products. Please try again.'
+  } finally {
+    if (sequence === replacementSearchSequence) replacementSearching.value = false
+  }
+}
+
+const publicIdPattern =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+watch(replacementId, () => {
+  replacementApproved.value = false
+})
+
+async function retireProduct() {
+  const product = loadedProduct.value
+
+  if (
+      !isEditMode.value ||
+      !product ||
+      product.retired ||
+      String(product.id) !== String(itemId.value) ||
+      !hasPermission('products.delete') ||
+      pageLoading.value ||
+      loading.value ||
+      retiring.value ||
+      replacementSearching.value ||
+      !retirementReady.value
+  ) return
+
+  const target = replacementId.value.trim().toLowerCase()
+
+  if (target && !publicIdPattern.test(target)) {
+    alert('Please select a valid replacement product.')
+    return
+  }
+
+  if (target && target === product.publicId.toLowerCase()) {
+    alert('A product cannot replace itself.')
+    return
+  }
+
+  if (target && !replacementApproved.value) {
+    alert('Confirm that the replacement is equivalent.')
+    return
+  }
+
+  retiring.value = true
+
+  try {
+    let consequence = 'The product URL will be permanently retired without a replacement.'
+
+    if (target) {
+      const { data } = await api.get('/store/products', {
+        params: { publicId: target }
+      })
+
+      const matches = Array.isArray(data?.data)
+          ? data.data.filter(candidate =>
+              candidate.public_id?.toLowerCase() === target
+          )
+          : []
+
+      if (matches.length !== 1) {
+        alert('The replacement must be an eligible storefront product.')
+        return
+      }
+
+      consequence = 'The retired URL will redirect to ' +
+          matches[0].item_name + '.'
+    }
+
+    if (
+        loadedProduct.value !== product ||
+        replacementId.value.trim().toLowerCase() !== target ||
+        (target && !replacementApproved.value) ||
+        !retirementReady.value ||
+        String(itemId.value) !== String(product.id) ||
+        !hasPermission('products.delete')
+    ) return
+
+    const message = [
+      'Permanently retire ' + product.name + '?',
+      consequence,
+      'This action cannot be reversed through the editor.',
+      'Unsaved product changes will not be saved.'
+    ].join('\n\n')
+
+    if (!window.confirm(message)) return
+
+    await api.post('/items/' + product.id + '/retire', {
+      confirmed: true,
+      replacement_public_id: target || null
+    })
+
+    loadedProduct.value = null
+    await router.push('/admin/products/items')
+  } catch (error) {
+    alert(
+        error.response?.data?.message ||
+        'Could not retire this product.'
+    )
+  } finally {
+    retiring.value = false
+  }
+}
 import RichTextEditor from "@/components/common/RichTextEditor.vue"
 
 const router = useRouter()
 const route = useRoute()
+
+watch(() => route.params.id, (next, previous) => {
+  if (next === previous) return
+  loadedProduct.value = null
+  replacementMode.value = ''
+  replacementSearch.value = ''
+  resetReplacementSearch()
+  window.location.reload()
+})
 
 /* =========================================================
    MODE
@@ -1135,20 +1365,12 @@ const closeUnitModal = () => {
   resetUnitForm()
 }
 
-const getShippingWeightRange = (weight, unit = "kg") => {
-  if (weight === null || weight === undefined || weight === "") return "preserve"
+const validShippingWeight = (value) => {
+  const text = String(value ?? "").trim()
 
-  const weightKg = unit === "g"
-    ? Number(weight) / 1000
-    : Number(weight)
-
-  if (!Number.isFinite(weightKg) || weightKg <= 0) return "preserve"
-  if (weightKg < 1) return "0.5"
-  if (weightKg < 2) return "1.5"
-  if (weightKg < 3) return "2.5"
-  if (weightKg < 4) return "3.5"
-  if (weightKg < 5) return "4.5"
-  return "custom"
+  return /^\d{1,7}(?:\.\d{1,3})?$/.test(text) &&
+      Number(text) > 0 &&
+      Number(text) <= 9999999.999
 }
 
 /* =========================================================
@@ -1168,10 +1390,8 @@ item_name: "",
 
   shipping_weight: "",
   shipping_weight_unit: "kg",
-  shipping_weight_range: "",
-  shipping_weight_range_changed: false,
-  shipping_weight_min: "",
-  shipping_weight_max: "",
+  shipping_weight_changed: false,
+  shipping_weight_verified: false,
 
   condition: "new",
   is_serialized: false,
@@ -1183,6 +1403,53 @@ item_name: "",
 
   specifications: []
 })
+
+const normalizedShippingWeight = computed(() => {
+  if (!validShippingWeight(form.value.shipping_weight)) return ""
+
+  const weight = Number(form.value.shipping_weight)
+
+  return Number((
+    form.value.shipping_weight_unit === "g"
+      ? weight / 1000
+      : weight
+  ).toFixed(6))
+})
+
+function changeShippingWeightUnit(event) {
+  const nextUnit = event.target.value
+  const oldUnit = form.value.shipping_weight_unit
+
+  if (nextUnit === oldUnit) return
+
+  if (validShippingWeight(form.value.shipping_weight)) {
+    const oldWeight = Number(form.value.shipping_weight)
+
+    const converted = oldUnit === "kg"
+        ? oldWeight * 1000
+        : oldWeight / 1000
+
+    const nextValue = Number(converted.toFixed(6))
+
+    if (!validShippingWeight(nextValue)) {
+      event.target.value = oldUnit
+
+      alert(
+        "This weight cannot be represented exactly in the selected unit. " +
+        "Keep the original unit or enter a new weight."
+      )
+
+      return
+    }
+
+    form.value.shipping_weight = String(nextValue)
+  }
+
+  form.value.shipping_weight_unit = nextUnit
+  form.value.shipping_weight_changed = true
+}
+
+
 
 
 /* =========================================================
@@ -1633,6 +1900,8 @@ const handleItemTypeChange = async () => {
 ========================================================= */
 
 const loadItem = async () => {
+  loadedProduct.value = null
+  const requestedId = itemId.value
   if (!itemId.value) {
     return
   }
@@ -1642,6 +1911,10 @@ const loadItem = async () => {
   )
 
   const item = response.data.data
+
+  if (String(requestedId) !== String(itemId.value)) {
+    throw new Error("Product changed during loading.")
+  }
 
   if (!item) {
     throw new Error("Item not found.")
@@ -1682,30 +1955,10 @@ const loadItem = async () => {
   form.value.shipping_weight_unit =
       item.shipping_weight_unit ?? "kg"
 
-  form.value.shipping_weight_range =
-      getShippingWeightRange(
-          item.shipping_weight,
-          item.shipping_weight_unit ?? "kg"
-      )
-
-  const existingWeightKg =
-      item.shipping_weight_unit === "g"
-          ? Number(item.shipping_weight) / 1000
-          : Number(item.shipping_weight)
-
-  if (
-      Number.isFinite(existingWeightKg) &&
-      existingWeightKg >= 5
-  ) {
-      form.value.shipping_weight_min = Math.floor(existingWeightKg)
-      form.value.shipping_weight_max = Math.floor(existingWeightKg) + 1
-  } else {
-      form.value.shipping_weight_min = ""
-      form.value.shipping_weight_max = ""
-  }
-
-  // Preserve the original exact weight unless the admin changes the range.
-  form.value.shipping_weight_range_changed = false
+  form.value.shipping_weight_changed = false
+  form.value.shipping_weight_verified =
+      item.shipping_weight_verified === true ||
+      Number(item.shipping_weight_verified) === 1
 
   form.value.condition =
       item.condition ?? "new"
@@ -1774,6 +2027,22 @@ const loadItem = async () => {
 
   }
 
+  if (
+      String(item.id) !== String(requestedId) ||
+      typeof item.public_id !== 'string' ||
+      !publicIdPattern.test(item.public_id) ||
+      typeof item.permanently_retired !== 'boolean'
+  ) {
+    throw new Error("Could not verify product lifecycle state.")
+  }
+
+  loadedProduct.value = {
+    id: item.id,
+    publicId: item.public_id,
+    name: item.item_name,
+    retired: item.permanently_retired
+  }
+
 }
 
 /* =========================================================
@@ -1781,46 +2050,52 @@ const loadItem = async () => {
 ========================================================= */
 
 const submitForm = async () => {
+  if (retiring.value || loading.value || pageLoading.value) return
+
+  if (isEditMode.value && loadedProduct.value?.retired) {
+    alert("Permanently retired products cannot be edited.")
+    return
+  }
+
+  if (
+      isEditMode.value &&
+      (
+          !loadedProduct.value ||
+          String(loadedProduct.value.id) !== String(itemId.value)
+      )
+  ) {
+    alert("Reload the product before saving.")
+    return
+  }
+
+  if (
+      loadedProduct.value?.retired &&
+      (
+          form.value.is_active ||
+          form.value.item_name !== loadedProduct.value.name
+      )
+  ) {
+    alert("Retired products cannot be renamed or reactivated.")
+    return
+  }
+
   errorMessage.value = ""
 
-  if (
-    !isEditMode.value &&
-    (
-      !form.value.shipping_weight_range ||
-      form.value.shipping_weight_range === "preserve"
-    )
-  ) {
-    errorMessage.value = "Please select a shipping weight range."
-    alert(errorMessage.value)
-    return
-  }
+  const includeShippingWeight =
+      !isEditMode.value || form.value.shipping_weight_changed
 
   if (
-    isEditMode.value &&
-    form.value.shipping_weight_range === "preserve" &&
-    form.value.shipping_weight_range_changed
+      includeShippingWeight &&
+      (
+          !validShippingWeight(form.value.shipping_weight) ||
+          !["kg", "g"].includes(form.value.shipping_weight_unit)
+      )
   ) {
-    errorMessage.value = "Please select a valid shipping weight range."
+    errorMessage.value =
+        "Enter a valid positive shipping weight and select kg or g."
+
     alert(errorMessage.value)
     return
-  }
-
-  if (form.value.shipping_weight_range === "custom") {
-    const min = Number(form.value.shipping_weight_min)
-    const max = Number(form.value.shipping_weight_max)
-
-    if (
-      form.value.shipping_weight_min === "" ||
-      form.value.shipping_weight_max === "" ||
-      !Number.isFinite(min) ||
-      !Number.isFinite(max) ||
-      min < 0 ||
-      max <= min
-    ) {
-      errorMessage.value = "Enter a valid custom weight range. The maximum must be greater than the minimum."
-      alert(errorMessage.value)
-      return
-    }
   }
 
   try {
@@ -1856,24 +2131,11 @@ qb_item_code: null,
       description:
           (form.value.description || "").trim() || null,
 
-      shipping_weight:
-          form.value.shipping_weight_range_changed
-              ? (
-                  form.value.shipping_weight_range === "custom"
-                      ? Number((
-                          Number(form.value.shipping_weight_min) +
-                          Number(form.value.shipping_weight_max)
-                      ) / 2)
-                      : Number(form.value.shipping_weight_range)
-                )
-              : (form.value.shipping_weight !== ""
-                  ? Number(form.value.shipping_weight)
-                  : null),
-
-      shipping_weight_unit:
-          form.value.shipping_weight_range_changed
-              ? "kg"
-              : form.value.shipping_weight_unit,
+      ...(includeShippingWeight ? {
+        shipping_weight: String(form.value.shipping_weight),
+        shipping_weight_unit: form.value.shipping_weight_unit,
+        shipping_weight_verified: true
+      } : {}),
 
       condition:
       form.value.condition,
@@ -1975,6 +2237,7 @@ qb_item_code: null,
 ========================================================= */
 
 const goBack = () => {
+  if (retiring.value || loading.value) return
   router.push("/admin/products/items")
 }
 
@@ -2001,7 +2264,6 @@ onMounted(async () => {
     if (isEditMode.value) {
 
       await loadItem()
-
     }
 
   } catch (error) {
@@ -2628,4 +2890,52 @@ textarea:focus {
     width: 100%;
   }
 }
+
+/* Permanent retirement panel, scoped to this editor section only. */
+.retirement-section { padding: 0; border-color: #fecaca; }
+.retirement-details > summary { display: flex; align-items: center; gap: 12px; padding: 16px 20px; cursor: pointer; list-style: none; }
+.retirement-details > summary::-webkit-details-marker { display: none; }
+.retirement-details > summary:focus-visible { outline: 2px solid #b91c1c; outline-offset: 3px; border-radius: 8px; }
+.retirement-icon { display: grid; place-items: center; flex: 0 0 32px; height: 32px; border-radius: 50%; background: #fef2f2; color: #b91c1c; font-weight: 800; }
+.retirement-summary-text { display: grid; gap: 4px; flex: 1; min-width: 0; }
+.retirement-summary-text strong { color: #b91c1c; font-size: 15px; }
+.retirement-summary-text small, .retirement-choice small, .retirement-search-message, .retirement-footer p { color: var(--color-text-secondary, #64748b); font-size: 13px; line-height: 1.5; }
+.retirement-chevron { color: #b91c1c; font-size: 20px; }
+.retirement-details[open] .retirement-chevron { transform: rotate(180deg); }
+.retirement-body { border-top: 1px solid #fee2e2; padding: 20px; display: grid; gap: 18px; }
+.retirement-warning { background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; border-radius: 8px; padding: 12px 14px; font-size: 13px; line-height: 1.55; }
+.retirement-warning p { margin: 5px 0 0; }
+.retirement-product { display: grid; gap: 4px; padding: 12px 14px; background: var(--color-surface, #fff); border: 1px solid var(--color-border-light, #e5e7eb); border-radius: 8px; overflow-wrap: anywhere; }
+.retirement-product span { color: var(--color-text-secondary, #64748b); font-size: 12px; }
+.retirement-product strong { font-size: 14px; }
+.retirement-options { min-width: 0; border: 0; margin: 0; padding: 0; display: grid; gap: 9px; }
+.retirement-options legend { font-size: 14px; font-weight: 650; margin-bottom: 10px; padding: 0; }
+.retirement-choice { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; border: 1px solid var(--color-border-light, #e5e7eb); border-radius: 8px; cursor: pointer; }
+.retirement-choice > input[type="checkbox"], .retirement-choice > input[type="radio"] { appearance: auto; flex: 0 0 16px; width: 16px; height: 16px; min-width: 16px; max-width: 16px; padding: 0; margin: 3px 0 0; accent-color: #b91c1c; cursor: pointer; }
+.retirement-choice > span { display: grid; gap: 3px; min-width: 0; font-size: 13px; line-height: 1.45; }
+.retirement-choice:focus-within { border-color: #b91c1c; }
+.retirement-choice:has(input:checked) { border-color: #fca5a5; background: #fef2f2; color: #7f1d1d; }
+.retirement-search { display: grid; gap: 8px; padding: 10px 0; }
+.retirement-search label { font-size: 13px; font-weight: 600; }
+.retirement-search-row { display: flex; align-items: center; gap: 8px; }
+.retirement-search-row input { flex: 1; min-width: 0; }
+.retirement-search-button { flex: 0 0 auto; height: 40px; padding: 0 16px; background: var(--color-surface, #fff); color: var(--color-text-primary, #111827); border: 1px solid var(--color-border, #d1d5db); border-radius: 8px; font: inherit; cursor: pointer; }
+.retirement-result { display: grid; gap: 6px; min-width: 0; }
+.retirement-result select { max-width: 100%; }
+.retirement-search-message { margin: 0; }
+.retirement-confirmation { margin-top: 3px; }
+.retirement-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; border-top: 1px solid #fee2e2; padding-top: 16px; }
+.retirement-footer p { margin: 0; flex: 1 1 240px; }
+.retirement-danger-button { border: 1px solid #b91c1c; background: #b91c1c; color: white; border-radius: 8px; padding: 11px 16px; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
+.retirement-danger-button:hover:not(:disabled) { background: #991b1b; }
+.retirement-danger-button:disabled, .retirement-search-button:disabled { opacity: .48; cursor: not-allowed; }
+.retirement-danger-button:focus-visible, .retirement-search-button:focus-visible { outline: 2px solid #b91c1c; outline-offset: 3px; }
+@media (max-width: 600px) {
+  .retirement-details > summary, .retirement-body { padding: 14px; }
+  .retirement-danger-button { width: 100%; }
+  .retirement-search-row { flex-wrap: wrap; }
+  .retirement-search-row input { flex-basis: 100%; }
+  .retirement-search-button { width: 100%; }
+}
+
 </style>

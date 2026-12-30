@@ -1,5 +1,17 @@
 'use strict';
 
+const {
+    requiresStagingProtection
+} = require('../src/config/stagingEnvironment');
+
+if (requiresStagingProtection()) {
+    throw new Error('STAGING_STANDALONE_WORKER_BLOCKED');
+}
+require('dotenv').config({ quiet: true });
+if (requiresStagingProtection()) {
+    throw new Error('STAGING_STANDALONE_WORKER_BLOCKED');
+}
+
 // Bind only to loopback. Terminate TLS at the worker's authenticated ingress.
 const http = require('node:http');
 const crypto = require('node:crypto');

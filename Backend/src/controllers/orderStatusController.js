@@ -1,5 +1,13 @@
 'use strict';
 
+const { presentOrder, emailOrderItems } = require('../services/orderPresentation');
+const { orderHasCombos } = require('../services/comboCheckout');
+const {
+    createGatewayFinancialGuard,
+    operationForOrderStatus
+} = require('../services/gatewayFinancialGuard');
+
+
 const crypto = require('crypto');
 
 const {
@@ -71,10 +79,12 @@ async function getStatusEmailDetails(snapshot) {
         finalOnly: true
     });
     return {
+        orderDate: order.order_date,
         paymentMethod: payment?.payment_method || 'Not provided',
         paymentStatus: order.payment_status,
         totalAmount: `LKR ${Number(order.total_amount || 0).toFixed(2)}`,
         items: (order.items || []).map(item => ({
+            itemId: item.item_id,
             name: item.item?.item_name || 'Product',
             variantName: item.variant?.variant_name || '',
             quantity: item.quantity,
@@ -273,6 +283,14 @@ exports.updateOrderStatus = async (req, res) => {
             });
         }
 
+        if (['cancelled', 'returned', 'partially_shipped'].includes(nextStatus) &&
+            await orderHasCombos(require('../models'), order.id, transaction)) {
+            await transaction.rollback();
+            transaction = null;
+            return res.status(409).json({ message: nextStatus === 'partially_shipped' ? 'Partial shipment of a combo order is unavailable.'
+                : 'Combo cancellation and returns require the approved stock restoration workflow.' });
+        }
+
         const previousStatus = order.status;
 
         if (previousStatus === nextStatus) {
@@ -302,6 +320,29 @@ exports.updateOrderStatus = async (req, res) => {
                     `Cannot change order status from ${previousStatus} to ${nextStatus}.`,
                 current_status: previousStatus,
                 allowed_statuses: allowedNextStatuses
+            });
+        }
+
+        // Financial validation must occur while the order is locked,
+        // before delivery, invoice or order mutations.
+        const financialGuard = createGatewayFinancialGuard({
+            models: require('../models')
+        });
+
+        const financialDecision = await financialGuard.inspect({
+            order,
+            operation: operationForOrderStatus(nextStatus),
+            transaction
+        });
+
+        if (!financialDecision.allowed) {
+            await transaction.rollback();
+            transaction = null;
+
+            return res.status(409).json({
+                message: 'Order transition requires financial review.',
+                code: 'ORDER_FINANCIAL_REVIEW_REQUIRED',
+                reason: financialDecision.reason
             });
         }
 
@@ -524,6 +565,37 @@ exports.updateOrderStatus = async (req, res) => {
                     });
                 }
 
+            }
+        }
+
+        if (
+            nextStatus === 'cancelled' &&
+            financialDecision.reason === 'PAYMENT_NOT_INITIATED'
+        ) {
+            const releaseError = await require(
+                '../services/gatewayStockReservationService'
+            ).releaseReservations({
+                models: require('../models'),
+                order,
+                transaction
+            });
+
+            if (releaseError) {
+                await transaction.rollback();
+                transaction = null;
+
+                return res.status(409).json({
+                    code: releaseError,
+                    message: 'Stock reservations require reconciliation before this order can be cancelled.'
+                });
+            }
+        }
+
+        if (nextStatus === 'cancelled' || nextStatus === 'returned') {
+            const targetDeliveryStatus =
+                nextStatus === 'cancelled' ? 'cancelled' : 'returned';
+
+            for (const delivery of deliveries) {
                 if (delivery.delivery_status !== targetDeliveryStatus) {
                     delivery.delivery_status = targetDeliveryStatus;
 
@@ -550,6 +622,28 @@ exports.updateOrderStatus = async (req, res) => {
             { status: nextStatus },
             { transaction, fields: ['status'] }
         );
+
+        if (
+            nextStatus === 'delivered' &&
+            process.env.REVIEW_EMAIL_ENABLED === 'true'
+        ) {
+            const reviewOrderId = order.id;
+
+            transaction.afterCommit(async () => {
+                try {
+                    const { scheduleReviewInvitation } = require(
+                        '../services/reviewInvitationService'
+                    );
+
+                    await scheduleReviewInvitation(reviewOrderId);
+                } catch {
+                    console.error(
+                        '[REVIEW EMAIL] Scheduling failed for order:',
+                        reviewOrderId
+                    );
+                }
+            });
+        }
 
         await notifyAdmins({ type: 'customer_request', title: 'Customer order updated', message: `Order ${order.order_number} changed to ${STATUS_LABELS[nextStatus]}.`, referenceType: 'order', referenceId: order.id, transaction });
 
@@ -619,16 +713,16 @@ exports.updateOrderStatus = async (req, res) => {
             Payment.findAll({ where: { order_id: order.id }, transaction })
         ]);
         const selectedPayment = statusPayments.find(payment => payment.payment_status === 'paid') || statusPayments[0];
+        const statusOrder = await presentOrder({ ...(typeof order.toJSON === 'function' ? order.toJSON() : order), items: statusItems },
+            { models: require('../models'), transaction });
+        orderSnapshot.hasCombos = statusOrder.has_combos;
         orderSnapshot.orderDetails = {
+            orderDate: order.order_date,
             paymentMethod: selectedPayment?.payment_method || 'Not provided',
             paymentStatus: order.payment_status,
+            ...(statusOrder.has_combos ? { subtotal: order.subtotal, shippingAmount: order.shipping_amount } : {}),
             totalAmount: `LKR ${Number(order.total_amount || 0).toFixed(2)}`,
-            items: statusItems.map(item => ({
-                name: item.item?.item_name || 'Product',
-                variantName: item.variant?.variant_name || '',
-                quantity: item.quantity,
-                lineTotal: `LKR ${Number(item.line_total || 0).toFixed(2)}`
-            }))
+            items: emailOrderItems(statusOrder.items, { formatted: true })
         };
 
         await transaction.commit();
@@ -637,7 +731,8 @@ exports.updateOrderStatus = async (req, res) => {
 
         let emailStatus = 'skipped_missing_customer_email';
 
-        if (orderSnapshot.email) {
+        if (orderSnapshot.hasCombos) emailStatus = 'suppressed_combo_order';
+        if (orderSnapshot.email && !orderSnapshot.hasCombos) {
             try {
                 if (trackingEmail) {
                     await sendDeliveryTrackingEmail({

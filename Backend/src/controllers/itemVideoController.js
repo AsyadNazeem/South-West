@@ -2,6 +2,11 @@
 
 const { ItemVideo, Item, sequelize } = require('../models');
 const { removeStoredFile } = require('../utils/fileStorage');
+const {
+    isVideoR2Enabled,
+    uploadVideo,
+    deleteVideo
+} = require('../services/videoR2StorageService');
 const { HttpError, toBool } = require('../utils/requestHelpers');
 const { recordAuditLog } = require('../services/auditLogService');
 
@@ -97,6 +102,8 @@ const createItemVideo = async (req, res) => {
     }
 
     const transaction = await sequelize.transaction();
+    let uploadedR2Key = null;
+    const storageDriver = isVideoR2Enabled() ? 'r2' : 'local';
 
     try {
         const { item_id, is_active } = req.body;
@@ -126,11 +133,28 @@ const createItemVideo = async (req, res) => {
             );
         }
 
+        let storedFilePath = file.relativePath;
+
+        if (storageDriver === 'r2') {
+            if (!file.path) {
+                throw new Error('Temporary video upload path is unavailable');
+            }
+
+            const uploaded = await uploadVideo(
+                file.relativePath,
+                file.path,
+                file.mimetype
+            );
+            uploadedR2Key = uploaded.key;
+            storedFilePath = uploaded.key;
+        }
+
         const video = await ItemVideo.create(
             {
                 item_id,
                 file_name: file.filename,
-                file_path: file.relativePath,
+                file_path: storedFilePath,
+                storage_driver: storageDriver,
                 mime_type: file.mimetype,
                 file_size: file.size,
                 is_active: toBool(is_active, true)
@@ -150,6 +174,7 @@ const createItemVideo = async (req, res) => {
                 file_name: video.file_name,
                 mime_type: video.mime_type,
                 file_size: video.file_size,
+                storage_driver: video.storage_driver,
                 is_active: video.is_active
             },
             ipAddress: req.ip || null,
@@ -160,6 +185,17 @@ const createItemVideo = async (req, res) => {
 
         await transaction.commit();
 
+        if (storageDriver === 'r2') {
+            try {
+                const cleanup = await removeStoredFile(file.relativePath);
+                if (cleanup.status === 'failed' || cleanup.status === 'invalid_path') {
+                    console.error('Temporary video file cleanup requires follow-up.');
+                }
+            } catch (cleanupError) {
+                console.error('Temporary video file cleanup requires follow-up.');
+            }
+        }
+
         return res.status(201).json({
             message: 'Item video created successfully',
             data: video
@@ -167,13 +203,22 @@ const createItemVideo = async (req, res) => {
     } catch (error) {
         await rollbackQuietly(transaction);
 
-        const cleanup = await removeStoredFile(file.relativePath);
+        if (uploadedR2Key) {
+            try {
+                await deleteVideo(uploadedR2Key);
+            } catch (cleanupError) {
+                console.error('R2 video upload cleanup requires follow-up.');
+            }
+        }
 
-        if (cleanup.status === 'failed') {
-            console.error(
-                'Video upload cleanup required:',
-                file.relativePath
-            );
+        try {
+            const cleanup = await removeStoredFile(file.relativePath);
+
+            if (cleanup.status === 'failed' || cleanup.status === 'invalid_path') {
+                console.error('Temporary video upload cleanup requires follow-up.');
+            }
+        } catch (cleanupError) {
+            console.error('Temporary video upload cleanup requires follow-up.');
         }
 
         // Unique key on item_id (race between two uploads)
@@ -270,12 +315,14 @@ const deleteItemVideo = async (req, res) => {
         }
 
         const filePath = video.file_path;
+        const storageDriver = video.storage_driver || 'local';
 
         const oldValues = {
             item_id: video.item_id,
             file_name: video.file_name,
             mime_type: video.mime_type,
             file_size: video.file_size,
+            storage_driver: storageDriver,
             is_active: video.is_active
         };
 
@@ -297,12 +344,16 @@ const deleteItemVideo = async (req, res) => {
 
         await transaction.commit();
 
-        const cleanup = await removeStoredFile(filePath);
+        try {
+            const cleanup = storageDriver === 'r2'
+                ? await deleteVideo(filePath)
+                : await removeStoredFile(filePath);
 
-        if (cleanup.status === 'failed') {
-            console.error(
-                `Video file cleanup required for video ID ${video.id}`
-            );
+            if (cleanup.status === 'failed' || cleanup.status === 'invalid_path') {
+                console.error(`Video file cleanup requires follow-up for video ID ${video.id}`);
+            }
+        } catch (cleanupError) {
+            console.error(`Video file cleanup requires follow-up for video ID ${video.id}`);
         }
 
         return res.status(200).json({

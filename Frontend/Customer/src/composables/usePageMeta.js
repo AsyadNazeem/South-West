@@ -23,7 +23,7 @@ export function setPageMeta({ title = 'South West | Online Store', description =
   const url = new URL(safePath.startsWith('/') ? safePath : `/${safePath}`, SITE_URL).href
   document.title = title
   setMeta('meta[name="description"]', 'name', 'description', description)
-  setMeta('meta[name="robots"]', 'name', 'robots', index ? 'index, follow' : 'noindex, nofollow')
+  setMeta('meta[name="robots"]', 'name', 'robots', index && import.meta.env?.MODE !== 'staging' ? 'index, follow' : 'noindex, nofollow')
   setMeta('meta[property="og:type"]', 'property', 'og:type', type)
   setMeta('meta[property="og:site_name"]', 'property', 'og:site_name', 'South West')
   setMeta('meta[property="og:title"]', 'property', 'og:title', title)

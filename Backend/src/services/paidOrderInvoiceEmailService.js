@@ -15,7 +15,9 @@ const plain = record => typeof record?.toJSON === 'function'
     ? record.toJSON()
     : record;
 
-function emailDetails(order, invoice, payment, attachment) {
+async function emailDetails(order, invoice, payment, attachment) {
+    const { getOrderEmailImages } = require('./orderEmailImageService');
+    const images = await getOrderEmailImages((order.items || []).map(item => item.item_id));
     const shipping = (order.addresses || []).find(
         address => address.address_type === 'shipping'
     ) || order.addresses?.[0] || {};
@@ -26,12 +28,14 @@ function emailDetails(order, invoice, payment, attachment) {
 
     return {
         orderNumber: order.order_number,
+        orderDate: order.order_date,
         customerName,
         customerEmail: order.customer_email || order.customer?.email || null,
         phone: shipping.phone || null,
         address: shipping,
         items: (order.items || []).map(entry => ({
             name: entry.item?.item_name || entry.name || 'Product',
+            imageUrl: images.get(String(entry.item_id)) || null,
             variantName: entry.variant?.variant_name || entry.variant_name || '',
             quantity: entry.quantity,
             unitPrice: entry.unit_price,
@@ -104,7 +108,7 @@ async function sendPaidOrderConfirmationWithInvoice(orderId) {
     }
 
     try {
-        await sendOrderConfirmationEmail(emailDetails(order, invoice, payment, {
+        await sendOrderConfirmationEmail(await emailDetails(order, invoice, payment, {
             filename: document.filename,
             content: document.content,
             contentType: document.contentType

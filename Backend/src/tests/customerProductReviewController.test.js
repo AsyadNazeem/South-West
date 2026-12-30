@@ -108,10 +108,99 @@ function createHarness(options = {}) {
     return { controller, req, res, calls };
 }
 
-test('guest can submit a review without providing identity details', async () => {
-    const h = createHarness();
 
-    await h.controller.createCustomerReview(h.req, h.res);
+function createInvitationHarness(options = {}) {
+    const h = createHarness(options);
+    const transaction = {};
+    const calls = h.calls;
+
+    calls.invitationUpdates = [];
+    calls.createAttempts = 0;
+
+    class ReviewInvitationError extends Error {
+        constructor(message, status = 400) {
+            super(message);
+            this.status = status;
+        }
+    }
+
+    const service = proxyquire(
+        '../services/reviewInvitationSubmissionService',
+        {
+            '../models': {
+                sequelize: {
+                    async transaction(callback) {
+                        return callback(transaction);
+                    },
+                },
+                ProductReview: {
+                    async create(values, query) {
+                        assert.equal(query.transaction, transaction);
+                        calls.createAttempts++;
+
+                        if (
+                            options.guestCollision &&
+                            calls.createAttempts === 1
+                        ) {
+                            const error = new Error('Duplicate guest number');
+                            error.name = 'SequelizeUniqueConstraintError';
+                            error.fields = { guest_number: true };
+                            throw error;
+                        }
+
+                        calls.create.push(values);
+                        return { id: 101, ...values };
+                    },
+                },
+                ProductReviewImage: {},
+            },
+            './reviewInvitationValidationService': {
+                ReviewInvitationError,
+                async validateReviewInvitation(token, query) {
+                    assert.equal(token, 'test-invitation-token');
+                    assert.equal(query.transaction, transaction);
+
+                    return {
+                        order: { id: 80, customer_id: null },
+                        item: { id: 10 },
+                        invitationItem: {
+                            async update(values, query) {
+                                assert.equal(query.transaction, transaction);
+                                calls.invitationUpdates.push(values);
+                            },
+                        },
+                    };
+                },
+            },
+        }
+    );
+
+    h.submit = async () => {
+        try {
+            const review = await service.submitInvitationReview({
+                token: 'test-invitation-token',
+                body: h.req.body,
+            });
+
+            h.res.status(201).json({ data: review });
+        } catch (error) {
+            if (!(error instanceof ReviewInvitationError)) {
+                throw error;
+            }
+
+            h.res.status(error.status).json({
+                message: error.message,
+            });
+        }
+    };
+
+    return h;
+}
+
+test('guest can submit a review without providing identity details', async () => {
+    const h = createInvitationHarness();
+
+    await h.submit();
 
     assert.equal(h.res.statusCode, 201);
     assert.equal(h.calls.create.length, 1);
@@ -122,13 +211,12 @@ test('guest can submit a review without providing identity details', async () =>
     assert.match(saved.guest_number, /^\d{6}$/);
     assert.equal(saved.display_name, false);
     assert.equal(saved.status, 'pending');
-    assert.equal(saved.is_verified_purchase, false);
-    assert.equal(saved.order_id, null);
-    assert.match(h.res.body.data.reviewer_name, /^Guest #\d{6}$/);
+    assert.equal(saved.is_verified_purchase, true);
+    assert.equal(saved.order_id, 80);
 });
 
 test('guest cannot choose identity, approval status or verification', async () => {
-    const h = createHarness({
+    const h = createInvitationHarness({
         body: {
             guest_number: '123456',
             display_name: true,
@@ -138,7 +226,7 @@ test('guest cannot choose identity, approval status or verification', async () =
         },
     });
 
-    await h.controller.createCustomerReview(h.req, h.res);
+    await h.submit();
 
     assert.equal(h.res.statusCode, 201);
 
@@ -148,25 +236,25 @@ test('guest cannot choose identity, approval status or verification', async () =
     assert.equal(saved.display_name, false);
     assert.equal(saved.customer_id, null);
     assert.equal(saved.status, 'pending');
-    assert.equal(saved.is_verified_purchase, false);
+    assert.equal(saved.is_verified_purchase, true);
 });
 
-test('guest number generation checks for an existing number', async () => {
-    const h = createHarness();
+test('invited guest number generation retries a database collision', async () => {
+    const h = createInvitationHarness({ guestCollision: true });
 
-    await h.controller.createCustomerReview(h.req, h.res);
+    await h.submit();
 
     assert.equal(h.res.statusCode, 201);
-    assert.equal(h.calls.guestNumberQueries.length, 1);
-    assert.deepEqual(
-        h.calls.guestNumberQueries[0].where,
-        { guest_number: h.calls.create[0].guest_number }
-    );
+    assert.equal(h.calls.createAttempts, 2);
+    assert.equal(h.calls.create.length, 1);
+    assert.match(h.calls.create[0].guest_number, /^\d{6}$/);
+    assert.equal(h.calls.invitationUpdates.length, 1);
 });
 
 test('authenticated customer defaults to masked name', async () => {
     const h = createHarness({
         customer: { id: 25 },
+        purchasedOrderItem: { order_id: 80 },
     });
 
     await h.controller.createCustomerReview(h.req, h.res);
@@ -181,6 +269,7 @@ test('authenticated customer defaults to masked name', async () => {
 test('authenticated customer can opt to display full name', async () => {
     const h = createHarness({
         customer: { id: 25 },
+        purchasedOrderItem: { order_id: 80 },
         body: { display_name: true },
     });
 
@@ -221,7 +310,7 @@ test('delivered purchase is marked as verified', async () => {
     assert.equal(h.calls.purchaseQueries[0].include[0].where.status, 'delivered');
 });
 
-test('customer without a delivered purchase is not verified', async () => {
+test('customer without a delivered purchase cannot submit a review', async () => {
     const h = createHarness({
         customer: { id: 25 },
         purchasedOrderItem: null,
@@ -229,9 +318,8 @@ test('customer without a delivered purchase is not verified', async () => {
 
     await h.controller.createCustomerReview(h.req, h.res);
 
-    assert.equal(h.res.statusCode, 201);
-    assert.equal(h.calls.create[0].order_id, null);
-    assert.equal(h.calls.create[0].is_verified_purchase, false);
+    assert.equal(h.res.statusCode, 403);
+    assert.equal(h.calls.create.length, 0);
 });
 
 test('public guest review exposes guest label but not internal guest number', async () => {
@@ -388,14 +476,14 @@ test('my reviews joins photos by review ID and returns public images or an empty
 // Guest reviewer name regression tests
 
 test('named guest review stores and returns the supplied name', async () => {
-    const h = createHarness({
+    const h = createInvitationHarness({
         body: {
             guest_name: '  John Smith  ',
             display_name: 'true',
         },
     });
 
-    await h.controller.createCustomerReview(h.req, h.res);
+    await h.submit();
 
     assert.equal(h.res.statusCode, 201);
     assert.equal(h.calls.create.length, 1);
@@ -407,92 +495,79 @@ test('named guest review stores and returns the supplied name', async () => {
     assert.equal(saved.customer_id, null);
     assert.match(saved.guest_number, /^\d{6}$/);
     assert.equal(saved.status, 'pending');
-    assert.equal(saved.is_verified_purchase, false);
-    assert.equal(h.res.body.data.reviewer_name, 'John Smith');
+    assert.equal(saved.is_verified_purchase, true);
 });
 
 test('unchecked guest name is discarded', async () => {
-    const h = createHarness({
+    const h = createInvitationHarness({
         body: {
             guest_name: 'John Smith',
             display_name: 'false',
         },
     });
 
-    await h.controller.createCustomerReview(h.req, h.res);
+    await h.submit();
 
     assert.equal(h.res.statusCode, 201);
     assert.equal(h.calls.create[0].guest_name, null);
     assert.equal(h.calls.create[0].display_name, false);
-    assert.match(
-        h.res.body.data.reviewer_name,
-        /^Guest #\d{6}$/
-    );
 });
 
 test('empty guest name falls back to guest number', async () => {
-    const h = createHarness({
+    const h = createInvitationHarness({
         body: {
             guest_name: '',
             display_name: true,
         },
     });
 
-    await h.controller.createCustomerReview(h.req, h.res);
+    await h.submit();
 
     assert.equal(h.res.statusCode, 201);
     assert.equal(h.calls.create[0].guest_name, null);
     assert.equal(h.calls.create[0].display_name, false);
-    assert.match(
-        h.res.body.data.reviewer_name,
-        /^Guest #\d{6}$/
-    );
 });
 
 test('whitespace-only guest name falls back to guest number', async () => {
-    const h = createHarness({
+    const h = createInvitationHarness({
         body: {
             guest_name: '   ',
             display_name: true,
         },
     });
 
-    await h.controller.createCustomerReview(h.req, h.res);
+    await h.submit();
 
     assert.equal(h.res.statusCode, 201);
     assert.equal(h.calls.create[0].guest_name, null);
     assert.equal(h.calls.create[0].display_name, false);
-    assert.match(
-        h.res.body.data.reviewer_name,
-        /^Guest #\d{6}$/
-    );
 });
 
 test('guest name of exactly 100 characters is accepted', async () => {
     const name = 'A'.repeat(100);
 
-    const h = createHarness({
+    const h = createInvitationHarness({
         body: {
             guest_name: name,
             display_name: true,
         },
     });
 
-    await h.controller.createCustomerReview(h.req, h.res);
+    await h.submit();
 
     assert.equal(h.res.statusCode, 201);
     assert.equal(h.calls.create[0].guest_name, name);
 });
 
 test('guest name exceeding 100 characters is rejected', async () => {
-    const h = createHarness({
+    const h = createInvitationHarness({
         body: {
             guest_name: 'A'.repeat(101),
             display_name: true,
         },
     });
 
-    await h.controller.createCustomerReview(h.req, h.res);
+    await h.submit();
 
     assert.equal(h.res.statusCode, 400);
     assert.equal(h.calls.create.length, 0);
@@ -500,14 +575,14 @@ test('guest name exceeding 100 characters is rejected', async () => {
 
 test('invalid guest name data types are rejected', async () => {
     for (const name of [123, {}, ['John'], true]) {
-        const h = createHarness({
+        const h = createInvitationHarness({
             body: {
                 guest_name: name,
                 display_name: true,
             },
         });
 
-        await h.controller.createCustomerReview(h.req, h.res);
+        await h.submit();
 
         assert.equal(h.res.statusCode, 400);
         assert.equal(h.calls.create.length, 0);
@@ -515,13 +590,13 @@ test('invalid guest name data types are rejected', async () => {
 });
 
 test('guest name without explicit display consent is discarded', async () => {
-    const h = createHarness({
+    const h = createInvitationHarness({
         body: {
             guest_name: 'John Smith',
         },
     });
 
-    await h.controller.createCustomerReview(h.req, h.res);
+    await h.submit();
 
     assert.equal(h.res.statusCode, 201);
     assert.equal(h.calls.create[0].guest_name, null);
@@ -531,6 +606,7 @@ test('guest name without explicit display consent is discarded', async () => {
 test('registered customer cannot override account name with guest name', async () => {
     const h = createHarness({
         customer: { id: 25 },
+        purchasedOrderItem: { order_id: 80 },
         body: {
             guest_name: 'Different Name',
             guest_number: '123456',
@@ -553,6 +629,7 @@ test('registered customer cannot override account name with guest name', async (
 test('registered customer can explicitly disable full name display', async () => {
     const h = createHarness({
         customer: { id: 25 },
+        purchasedOrderItem: { order_id: 80 },
         body: {
             display_name: 'false',
         },
@@ -642,4 +719,56 @@ test('historical guest review retains its original guest number', async () => {
         h.res.body.data.reviews[0].reviewer_name,
         'Guest #654321'
     );
+});
+
+
+test('guest without an invitation cannot submit a review', async () => {
+    const h = createHarness();
+
+    await h.controller.createCustomerReview(h.req, h.res);
+
+    assert.equal(h.res.statusCode, 403);
+    assert.equal(h.calls.create.length, 0);
+});
+
+test('guest cannot bypass purchase verification using forged identity', async () => {
+    const h = createHarness({
+        body: {
+            customer_id: 25,
+            order_id: 80,
+            status: 'approved',
+            is_verified_purchase: true,
+        },
+    });
+
+    await h.controller.createCustomerReview(h.req, h.res);
+
+    assert.equal(h.res.statusCode, 403);
+    assert.equal(h.calls.create.length, 0);
+});
+
+test('invitation submission links the review to its purchased item', async () => {
+    const h = createInvitationHarness();
+
+    await h.submit();
+
+    assert.equal(h.res.statusCode, 201);
+    assert.equal(h.calls.create[0].item_id, 10);
+    assert.equal(h.calls.create[0].order_id, 80);
+    assert.equal(h.calls.create[0].is_verified_purchase, true);
+    assert.equal(h.calls.invitationUpdates.length, 1);
+    assert.equal(h.calls.invitationUpdates[0].review_id, 101);
+    assert.ok(h.calls.invitationUpdates[0].reviewed_at instanceof Date);
+});
+
+test('invitation cannot be used to review a different product', async () => {
+    const h = createInvitationHarness({
+        body: { item_id: 999 },
+    });
+
+    await h.submit();
+
+    assert.equal(h.res.statusCode, 400);
+    assert.equal(h.calls.create.length, 0);
+    assert.equal(h.calls.invitationUpdates.length, 0);
 });

@@ -3,6 +3,8 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import AppPagination from '@/components/common/AppPagination.vue'
 import { useRouter } from 'vue-router'
+import api from '@/api/axios'
+import { hasPermission } from '@/auth/authorization'
 import {
     getDiscountCampaigns,
     updateDiscountCampaignStatus,
@@ -19,6 +21,70 @@ const error = ref('')
 const search = ref('')
 const statusFilter = ref('all')
 const updatingId = ref(null)
+const countdownUpdating = ref(false)
+
+const canManageCountdown = computed(() =>
+    hasPermission('discount_campaigns.update')
+)
+
+function isFeatured(campaign) {
+    return Number(campaign.countdown_featured_slot) === 1
+}
+
+function countdownAvailable(campaign) {
+    return Boolean(
+        ['active', 'scheduled'].includes(campaign.status) &&
+        Number.isFinite(Date.parse(campaign.start_date)) &&
+        Number.isFinite(Date.parse(campaign.end_date)) &&
+        Date.parse(campaign.end_date) >= Date.now()
+    )
+}
+
+async function toggleFeaturedCountdown(campaign) {
+    if (
+        countdownUpdating.value ||
+        updatingId.value !== null ||
+        !canManageCountdown.value
+    ) return
+
+    const featured = !isFeatured(campaign)
+
+    if (featured && !countdownAvailable(campaign)) {
+        editCampaign(campaign)
+        return
+    }
+
+    const confirmed = window.confirm(
+        featured
+            ? `Feature "${campaign.campaign_name}"? This replaces the previously featured countdown.`
+            : `Remove "${campaign.campaign_name}" from the storefront countdown?`
+    )
+
+    if (!confirmed) return
+
+    countdownUpdating.value = true
+    error.value = ''
+
+    try {
+        await api.patch(
+            `/discount-campaigns/${campaign.id}/countdown`,
+            {
+                overlay_opacity: Number(
+                    campaign.countdown_overlay_opacity ?? 45
+                ),
+                featured
+            }
+        )
+
+        await loadCampaigns()
+    } catch (err) {
+        error.value =
+            err.response?.data?.message ||
+            'Unable to update featured countdown.'
+    } finally {
+        countdownUpdating.value = false
+    }
+}
 const page = ref(1); const pageSize = ref(25); const pagination = ref({ total: 0, totalPages: 1 })
 
 const statuses = [
@@ -60,7 +126,8 @@ function formatDate(value) {
     return new Intl.DateTimeFormat('en-GB', {
         day: '2-digit',
         month: 'short',
-        year: 'numeric'
+        year: 'numeric',
+        timeZone: 'Asia/Colombo'
     }).format(new Date(value))
 }
 
@@ -333,6 +400,31 @@ onMounted(loadCampaigns)
                                 </div>
                                 <div class="campaign-id">
                                     ID #{{ campaign.id }}
+                                </div>
+
+                                <div class="countdown-list-controls">
+                                    <span
+                                        v-if="isFeatured(campaign)"
+                                        class="countdown-featured-label"
+                                    >
+                                        {{ countdownAvailable(campaign)
+                                            ? 'Featured countdown'
+                                            : 'Featured · currently hidden' }}
+                                    </span>
+
+                                    <button
+                                        v-if="canManageCountdown"
+                                        type="button"
+                                        class="countdown-list-button"
+                                        :disabled="countdownUpdating || updatingId !== null || loading"
+                                        @click="toggleFeaturedCountdown(campaign)"
+                                    >
+                                        {{ isFeatured(campaign)
+                                            ? 'Remove featured countdown'
+                                            : countdownAvailable(campaign)
+                                                ? 'Feature countdown'
+                                                : 'Configure countdown' }}
+                                    </button>
                                 </div>
                             </td>
 
@@ -888,5 +980,49 @@ tbody tr:hover {
     .filters select {
         width: 100%;
     }
+}
+</style>
+
+
+<style scoped>
+.countdown-list-controls {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 7px;
+    margin-top: 8px;
+}
+
+.countdown-featured-label {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid #bbf7d0;
+    background: #f0fdf4;
+    color: #166534;
+    padding: 4px 8px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.countdown-list-button {
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    padding: 6px 9px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: left;
+}
+
+.countdown-list-button:hover:not(:disabled) {
+    background: #f1f5f9;
+}
+
+.countdown-list-button:disabled {
+    opacity: .5;
+    cursor: not-allowed;
 }
 </style>

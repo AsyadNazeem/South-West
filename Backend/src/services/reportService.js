@@ -8,10 +8,14 @@ const REPORT_TIMEZONE = 'Asia/Colombo';
 // Checkout stores product prices before order discounts, with delivery and tax separate.
 const PRODUCT_SALES_SQL = 'subtotal - discount_amount';
 
+const { confirmedSalesSql } = require('./salesOrderScope');
+const dashboardSalesSql = confirmedSalesSql('Order');
+const confirmedSalesFilter = literal(dashboardSalesSql);
+
 async function getDashboardSales() {
     const result = await Order.findOne({
         attributes: [[literal(`SUM(${PRODUCT_SALES_SQL})`), 'totalSales']],
-        where: { status: { [Op.notIn]: ['cancelled', 'returned'] } },
+        where: { status: { [Op.notIn]: ['cancelled', 'returned'] }, [Op.and]: confirmedSalesFilter },
         raw: true
     });
     return money(result?.totalSales);
@@ -95,9 +99,10 @@ async function getGroupedOnlineSales(query = {}, grouping = 'day') {
             COALESCE(SUM(tax_amount), 0) AS taxAmount,
             COALESCE(SUM(shipping_amount), 0) AS shippingAmount,
             COALESCE(SUM(${PRODUCT_SALES_SQL}), 0) AS totalSales
-        FROM orders
+        FROM orders AS \`Order\`
         WHERE order_type = 'online'
           AND status NOT IN ('cancelled', 'returned')
+          AND ${dashboardSalesSql}
           AND order_date >= :start
           AND order_date < :endExclusive
         GROUP BY period
@@ -143,6 +148,7 @@ async function getOnlineSalesSummary(query = {}) {
     const orders = await Order.findAll({
         where: {
             order_type: 'online',
+            [Op.and]: confirmedSalesFilter,
             status: {
                 [Op.notIn]: ['cancelled', 'returned']
             },
@@ -204,6 +210,7 @@ async function getMonthlyOnlineSales(query = {}) {
 }
 
 module.exports = {
+    confirmedSalesFilter,
     getDashboardSales,
     getOnlineSalesSummary,
     getDailyOnlineSales,

@@ -14,6 +14,7 @@ import {
   Warehouse,
   ShoppingCart,
   Banknote,
+  CreditCard,
   BarChart3,
   Megaphone,
   LayoutTemplate,
@@ -99,12 +100,30 @@ const menuDefinitions = [
     ]
   },
   {
+    key: 'gateway',
+    label: 'Payment Gateway',
+    icon: CreditCard,
+    children: [
+      { label: 'Overview', to: '/admin/gateway/overview', permissions: ['payments.view'] },
+      { label: 'Transactions', to: '/admin/gateway/transactions', permissions: ['payments.view'] },
+      { label: 'Payment Attempts', to: '/admin/gateway/attempts', permissions: ['payments.view'] },
+      { label: 'Unresolved Payments', to: '/admin/gateway/unresolved', permissions: ['payments.view'] },
+      { label: 'Reconciliation', to: '/admin/gateway/reconciliation', permissions: ['payments.view'] },
+      { label: 'Refund Management', to: '/admin/gateway/refunds', permissions: ['payments.view'] },
+      { label: 'Notifications', to: '/admin/gateway/notifications', permissions: ['payments.view'] },
+      { label: 'Audit Log', to: '/admin/gateway/audit', permissions: ['payments.view'] },
+      { label: 'Integration Status', to: '/admin/gateway/integration', permissions: ['payments.view'] }
+    ]
+  },
+  {
     key: 'marketing',
     label: 'Marketing',
     icon: Megaphone,
     children: [
+      { label: 'Merchant Center', to: '/admin/marketing/merchant-center', permissions: ['products.view'] },
       { label: 'Promotions', to: '/admin/marketing/promotions', permissions: ['promotions.view'] },
       { label: 'Campaign Frames', to: '/admin/marketing/campaign-frames', permissions: ['discount_campaigns.view']},
+      { label: 'Combo Offers', to: '/admin/marketing/combo-offers', permissions: ['combo_offers.view'] },
       { label: 'Discount Campaigns', to: '/admin/marketing/discount-campaigns', permissions: ['discount_campaigns.view']},
     ]
   },
@@ -309,6 +328,8 @@ const emit = defineEmits([
                 :key="child.to"
                 :to="child.to"
                 class="submenu-item"
+                :class="{ 'submenu-current': child.to === '/admin/marketing/combo-offers' && route.path.startsWith(child.to + '/') }"
+                :aria-current="child.to === '/admin/marketing/combo-offers' && route.path.startsWith(child.to + '/') ? 'location' : undefined"
                 @click="emit('close-mobile')"
             >
               <span class="submenu-dot"></span>
@@ -676,7 +697,8 @@ const emit = defineEmits([
   color: var(--color-text-light);
 }
 
-.submenu-item.router-link-exact-active {
+.submenu-item.router-link-exact-active,
+.submenu-item.submenu-current {
   background: var(--color-sidebar-hover);
   color: var(--color-text-light);
 
@@ -694,7 +716,8 @@ const emit = defineEmits([
   flex-shrink: 0;
 }
 
-.submenu-item.router-link-exact-active .submenu-dot {
+.submenu-item.router-link-exact-active .submenu-dot,
+.submenu-item.submenu-current .submenu-dot {
   background: var(--color-primary);
 }
 

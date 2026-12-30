@@ -1,15 +1,18 @@
 <script setup>
+import { mergePendingGuestCombos } from '@/services/comboCart'
 import { ref } from 'vue'
-import { useRouter, RouterLink } from 'vue-router'
+import { useRouter, useRoute, RouterLink } from 'vue-router'
 import api from '@/services/api.js'
+import { getGoogleAuthStartUrl, getGoogleAuthErrorMessage } from '@/utils/googleAuth.js'
 
 const router = useRouter()
+const route = useRoute()
 
 const identifier = ref('')
 const password = ref('')
 const loading = ref(false)
 const googleLoading = ref(false)
-const errorMessage = ref('')
+const errorMessage = ref(getGoogleAuthErrorMessage(route.query.google_error))
 const showPassword = ref(false)
 const verificationEmail = ref('')
 const resendLoading = ref(false)
@@ -51,8 +54,16 @@ async function login() {
 
     // Let the header refresh in the same tab.
     window.dispatchEvent(new Event('customer-auth-changed'))
+    try { await mergePendingGuestCombos() } catch {
+      await router.replace('/cart')
+      return
+    }
 
-    await router.push('/')
+    const returnPath = route.query.redirect
+    const safePath = typeof returnPath === 'string' && /^\/(?![\\/])/.test(returnPath) &&
+      !/[\\\u0000-\u001f]/.test(returnPath)
+    const destination = safePath ? router.resolve(returnPath) : null
+    await router.push(destination?.matched.length && destination.name !== route.name ? destination.fullPath : '/')
   } catch (error) {
     if (error.response?.data?.verification_required) {
       verificationEmail.value = error.response.data.email || identifier.value.trim().toLowerCase()
@@ -84,15 +95,15 @@ async function resendVerificationCode() {
 function loginWithGoogle() {
   errorMessage.value = ''
 
-  const apiBaseUrl = import.meta.env.VITE_API_URL
+  const googleAuthStartUrl = getGoogleAuthStartUrl()
 
-  if (!apiBaseUrl) {
+  if (!googleAuthStartUrl) {
     errorMessage.value = 'Google sign-in is not configured yet.'
     return
   }
 
   googleLoading.value = true
-  window.location.assign(`${apiBaseUrl.replace(/\/+$/, '')}/customer-auth/google`)
+  window.location.assign(googleAuthStartUrl)
 }
 </script>
 
@@ -113,6 +124,7 @@ function loginWithGoogle() {
 
       <button
           type="button"
+          v-if="getGoogleAuthStartUrl()"
           class="google-button"
           :disabled="googleLoading || loading"
           @click="loginWithGoogle"
@@ -126,7 +138,7 @@ function loginWithGoogle() {
         {{ googleLoading ? 'Redirecting to Google…' : 'Continue with Google' }}
       </button>
 
-      <div class="divider" aria-hidden="true">
+      <div v-if="getGoogleAuthStartUrl()" class="divider" aria-hidden="true">
         <span></span>
         <span class="divider-text">or</span>
         <span></span>
