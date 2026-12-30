@@ -329,7 +329,11 @@ module.exports = {
             await image.destroy({ transaction });
             return { audit: { image_id: image.id } };
         });
-        await media.removeUnreferencedComboImage(key);
+        try {
+            await media.removeUnreferencedComboImage(key);
+        } catch (error) {
+            console.error('Combo image cleanup deferred:', error.message);
+        }
         return data(result);
     }),
     imageContent: handle(async (req, res, next) => {

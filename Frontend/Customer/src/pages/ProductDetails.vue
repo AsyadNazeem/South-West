@@ -31,7 +31,7 @@ const router = useRouter()
 
 const product = ref(null)
 const wholesaleWhatsAppLink = computed(() => getWhatsAppLink(
-  `Hi South West, I'm interested in buying ${product.value?.name || 'this product'} wholesale. Could you please share your pricing and minimum order quantity?`
+  `Hi South West, I'm interested in buying ${product.value?.name || 'this product'} wholesale. Could you please share your pricing and minimum order quantity?\nProduct link: ${typeof window === 'undefined' ? '' : window.location.origin}${product.value ? productPathFor(product.value) : (typeof window === 'undefined' ? '' : window.location.pathname)}`
 ))
 const loading = ref(true)
 const usingStaticProductData = ref(false)

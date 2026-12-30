@@ -230,31 +230,6 @@ const stockChip = computed(() => {
   opacity: 0.55;
 }
 
-/* "+" between the two products of a pair combo */
-.combo-card.is-pair .image-wrap::after {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  z-index: 1;
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  margin: -15px 0 0 -15px;
-  padding-bottom: 2px;
-  box-sizing: border-box;
-  border: 1px solid var(--color-border);
-  border-radius: 50%;
-  background: var(--color-surface);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
-  color: var(--color-primary);
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 1;
-  content: '+';
-  pointer-events: none;
-}
-
 /* ---------- Tags ---------- */
 .tag {
   position: absolute;
@@ -553,13 +528,6 @@ const stockChip = computed(() => {
   .image-wrap {
     margin: 4px 4px 0;
     border-radius: 9px;
-  }
-
-  .combo-card.is-pair .image-wrap::after {
-    width: 22px;
-    height: 22px;
-    margin: -11px 0 0 -11px;
-    font-size: 16px;
   }
 
   .tag {
